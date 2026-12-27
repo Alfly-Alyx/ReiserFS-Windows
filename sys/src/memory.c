@@ -1392,6 +1392,7 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
 
             SetFlag(Vcb->StreamObj->Flags, FO_NO_INTERMEDIATE_BUFFERING);
         } else {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
             __leave;
         }
 
@@ -1537,6 +1538,8 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
                             FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_NORMAL);
 
         if (!Vcb->McbTree) {
+            FsRtlUninitializeLargeMcb(&(Vcb->DirtyMcbs));
+            Status = STATUS_INSUFFICIENT_RESOURCES;
             __leave;
         }
 
@@ -1576,6 +1579,16 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
     } __finally {
 
         if (!NT_SUCCESS(Status)) {
+
+            // The caller deletes the device: no cache may still refer to it
+            if (Vcb->StreamObj) {
+                if (Vcb->StreamObj->PrivateCacheMap) {
+                    RfsdSyncUninitializeCacheMap(Vcb->StreamObj);
+                }
+                Vcb->StreamObj->FsContext = NULL;     // Its close has nothing to do
+                ObDereferenceObject(Vcb->StreamObj);
+                Vcb->StreamObj = NULL;
+            }
 
             if (NotifySyncInitialized) {
                 FsRtlNotifyUninitializeSync(&Vcb->NotifySync);
