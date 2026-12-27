@@ -12,6 +12,7 @@ Unicode true
 !include "LogicLib.nsh"
 
 !define NOM "rfsd"
+!define AFFICHE "ReiserFS for Windows"
 !define VERSION "0.28"
 !define DESINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NOM}"
 !define FORMATS "Software\VolFormat\FileSystems"
@@ -21,7 +22,7 @@ Unicode true
 !define VF_ADRESSE "https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.0/VolFormat-setup.exe"
 !define VF_SHA256 "69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea"
 
-Name "rfsd ${VERSION} (ReiserFS)"
+Name "${AFFICHE}"
 OutFile "${SORTIE}"
 RequestExecutionLevel admin
 ShowInstDetails show
@@ -34,8 +35,8 @@ ShowUninstDetails show
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "French"
 
-LangString WINDOWS ${LANG_ENGLISH} "rfsd needs Windows 10 version 2004 or later, 64-bit (x64)."
-LangString WINDOWS ${LANG_FRENCH} "rfsd demande Windows 10 version 2004 ou plus récent, en 64 bits (x64)."
+LangString WINDOWS ${LANG_ENGLISH} "${AFFICHE} needs Windows 10 version 2004 or later, 64-bit (x64)."
+LangString WINDOWS ${LANG_FRENCH} "${AFFICHE} demande Windows 10 version 2004 ou plus récent, en 64 bits (x64)."
 LangString FICHIERS ${LANG_ENGLISH} "The files could not be written."
 LangString FICHIERS ${LANG_FRENCH} "Les fichiers n'ont pas pu être écrits."
 LangString DEMARRAGE ${LANG_ENGLISH} "Everything is installed, but Windows did not start the driver (sc.exe code $1). If the driver is only test-signed, Windows refuses it unless test signing is enabled. If an older version was running, restart Windows."
@@ -106,7 +107,7 @@ Section
     ${EndIf}
 
     WriteRegStr HKLM "Software\${NOM}" "Dossier" "$INSTDIR"
-    WriteRegStr HKLM "${DESINST}" "DisplayName" "rfsd (ReiserFS)"
+    WriteRegStr HKLM "${DESINST}" "DisplayName" "${AFFICHE}"
     WriteRegStr HKLM "${DESINST}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKLM "${DESINST}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKLM "${DESINST}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -126,7 +127,7 @@ Section
     ${EndIf}
 
     ; Demarrage avec Windows : les volumes ReiserFS sont alors reconnus des le branchement.
-    nsExec::Exec '"$WINDIR\System32\sc.exe" create ${NOM} type= filesys start= system error= normal group= "File System" binPath= \SystemRoot\System32\drivers\rfsd.sys DisplayName= "ReiserFS"'
+    nsExec::Exec '"$WINDIR\System32\sc.exe" create ${NOM} type= filesys start= system error= normal group= "File System" binPath= \SystemRoot\System32\drivers\rfsd.sys DisplayName= "${AFFICHE}"'
     Pop $0
     nsExec::Exec '"$WINDIR\System32\sc.exe" start ${NOM}'
     Pop $1
