@@ -7,6 +7,8 @@
  *         lecture.exe -image IMAGE DOSSIER   (dossier prepare par lire_image.py)
  *         lecture.exe -hasard DOSSIER        (arbre abime au hasard : aucun plantage permis)
  *         lecture.exe -coupures IMAGE DOSSIER [REISERFSCK]   (ecriture arrachee a tout moment)
+ *         lecture.exe -arbre IMAGE DOSSIER [REISERFSCK [TIRAGE]] (creer, renommer, supprimer, avec coupures)
+ *         lecture.exe -nombreux IMAGE [REISERFSCK]           (gros dossiers, gros fichiers, disque plein)
  */
 #include <windows.h>
 #include <stdio.h>
@@ -20,6 +22,8 @@ static FILE *Image;
 static unsigned char *Memory;    /* image abimee, a la place du fichier */
 static size_t MemorySize;
 static unsigned long Seed;
+static unsigned long RandomState = 2463534242UL;
+static long Allocated;           /* blocs de memoire que le pilote n'a pas rendus */
 
 void *host_alloc(size_t size)
 {
@@ -29,6 +33,7 @@ void *host_alloc(size_t size)
     if (!body) body = 4096;
     base = VirtualAlloc(NULL, body + 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (!base) return NULL;
+    Allocated++;
     memset(base, 0xCD, body);
     VirtualProtect(base + body, 4096, PAGE_NOACCESS, &old);
     return base + body - size;
@@ -38,7 +43,7 @@ void host_free(void *p)
 {
     MEMORY_BASIC_INFORMATION info;
     if (p && VirtualQuery(p, &info, sizeof(info)))
-        VirtualFree(info.AllocationBase, 0, MEM_RELEASE);
+        if (VirtualFree(info.AllocationBase, 0, MEM_RELEASE)) Allocated--;
 }
 
 int host_read(unsigned __int64 offset, void *buffer, unsigned long size)
@@ -104,9 +109,8 @@ static int check_image(const char *image, const char *dir)
 
 static unsigned long next_random(void)
 {
-    static unsigned long state = 2463534242UL;
-    state ^= state << 13; state ^= state >> 17; state ^= state << 5;
-    return state;
+    RandomState ^= RandomState << 13; RandomState ^= RandomState >> 17; RandomState ^= RandomState << 5;
+    return RandomState;
 }
 
 /* Abime les blocs de l'arbre (racine 40, feuilles 41 et 42), puis lit tous les fichiers. */
@@ -165,6 +169,7 @@ long k_stop(void);
 int  k_state(void);
 unsigned long k_mtime(unsigned long, unsigned long);
 long k_write(unsigned long, unsigned long, unsigned __int64, void *, unsigned long, unsigned long);
+unsigned long k_map(unsigned long);
 
 enum { SECTOR = 512, FILES = 60, WRITES = 150, CUTS = 3000, CHECKS = 40, FIRST_TIME = 2000000000 };
 
@@ -181,6 +186,7 @@ typedef struct { int file; unsigned long offset, length; unsigned char *old, *da
 static REQUEST *Requests;
 static unsigned long RequestCount, RequestMax, WritesLeft = ~0UL;
 static int Step;
+static int KeepLog = 1;       /* 0 : trop d'ecritures pour les garder */
 
 static void add_request(unsigned __int64 offset, const void *buffer, unsigned long size)
 {
@@ -209,14 +215,14 @@ int host_write(unsigned __int64 offset, const void *buffer, unsigned long size)
     if (offset % SECTOR || size % SECTOR || offset + size > MemorySize) return 0;
     if (!WritesLeft) return 0;      /* le disque a disparu */
     WritesLeft--;
-    add_request(offset, buffer, size);
+    if (KeepLog) add_request(offset, buffer, size);
     memcpy(Memory + offset, buffer, size);
     return 1;
 }
 
 void host_flush(void)
 {
-    add_request(0, NULL, 0);
+    if (KeepLog) add_request(0, NULL, 0);
 }
 
 /* Remet le disque comme avant la demande `from`, et oublie la suite. */
@@ -454,6 +460,8 @@ static int check_cuts(const char *image, const char *dir, const char *fsck)
     return 0;
 }
 
+#include "arbre.c"
+
 int main(int argc, char **argv)
 {
     char path[MAX_PATH], group[32];
@@ -464,6 +472,9 @@ int main(int argc, char **argv)
     SetUnhandledExceptionFilter(on_crash);
     if (argc == 4 && !strcmp(argv[1], "-image")) return check_image(argv[2], argv[3]);
     if (argc >= 4 && !strcmp(argv[1], "-coupures")) return check_cuts(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
+    if (argc >= 6) RandomState += strtoul(argv[5], NULL, 10) * 2654435761UL;       /* autre tirage */
+    if (argc >= 4 && !strcmp(argv[1], "-arbre")) return check_changes(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
+    if (argc >= 3 && !strcmp(argv[1], "-nombreux")) return check_many(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
     if (argc != 3) return 2;
     if (!strcmp(argv[1], "-hasard")) return check_damaged(argv[2]);
     snprintf(path, sizeof(path), "%s\\reiserfs.img", argv[1]);

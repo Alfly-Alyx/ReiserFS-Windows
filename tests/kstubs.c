@@ -76,6 +76,7 @@ NTSTATUS RfsdFlushDisk(PRFSD_VCB Vcb)
 
 int k_mount(void)
 {
+    TestVcb.JournalReady = FALSE;
     RfsdFreeReplay(&TestVcb);
     if (TestVcb.SuperBlock)
         ExFreePool(TestVcb.SuperBlock);
@@ -109,7 +110,7 @@ long k_read(unsigned long DirId, unsigned long ObjectId, unsigned __int64 Offset
     return RfsdReadInode(NULL, &TestVcb, &Key, &Inode, Offset, Buffer, Length, Returned);
 }
 
-long k_start(void) { return RfsdStartWriting(&TestVcb); }
+long k_start(void) { TestVcb.JournalReady = FALSE; return RfsdStartWriting(&TestVcb); }
 long k_stop(void)  { return RfsdStopWriting(&TestVcb); }
 int  k_state(void) { return TestVcb.SuperBlock->s_umount_state; }
 
@@ -124,5 +125,61 @@ unsigned long k_mtime(unsigned long DirId, unsigned long ObjectId)
 long k_write(unsigned long DirId, unsigned long ObjectId, unsigned __int64 Offset, void *Data, unsigned long Length, unsigned long Time)
 {
     RFSD_KEY_IN_MEMORY Key = { DirId, ObjectId };
-    return RfsdOverwriteFile(&TestVcb, &Key, Offset, Data, Length, Time);
+    return RfsdWriteToFile(&TestVcb, &Key, Offset, Data, Length, Time);
+}
+
+/* Un objet est designe par les deux premiers nombres de sa cle. */
+#define KEY_OF(k) { (k)[0], (k)[1] }
+
+/* Les recherches de blocs libres repartent du debut du disque. */
+void k_rewind(void) { TestVcb.NextFreeBlock = 0; }
+
+unsigned long k_links(const unsigned long *Object)
+{
+    RFSD_KEY_IN_MEMORY Key = KEY_OF(Object);
+    RFSD_INODE Inode;
+    return RfsdLoadInode(&TestVcb, &Key, &Inode) ? Inode.i_links_count : 0;
+}
+
+unsigned long k_free(void) { return TestVcb.SuperBlock->s_free_blocks_count; }
+
+long k_lookup(const unsigned long *Dir, const char *Name, unsigned long *Found)
+{
+    RFSD_KEY_IN_MEMORY Directory = KEY_OF(Dir), Key = { 0, 0 };
+    BOOLEAN Ready = TestVcb.JournalReady;
+    long Status;
+
+    TestVcb.JournalReady = TRUE;        /* passe par une transaction, sans rien ecrire */
+    Status = RfsdLookupName(&TestVcb, &Directory, Name, (ULONG) strlen(Name), &Key);
+    TestVcb.JournalReady = Ready;
+    Found[0] = Key.k_dir_id;
+    Found[1] = Key.k_objectid;
+    return Status;
+}
+
+long k_create(const unsigned long *Dir, const char *Name, int IsDir, unsigned long Time, unsigned long *Created)
+{
+    RFSD_KEY_IN_MEMORY Directory = KEY_OF(Dir), Key = { 0, 0 };
+    long Status = RfsdCreateObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), (BOOLEAN) IsDir, Time, &Key);
+    Created[0] = Key.k_dir_id;
+    Created[1] = Key.k_objectid;
+    return Status;
+}
+
+long k_remove(const unsigned long *Dir, const char *Name, unsigned long Time)
+{
+    RFSD_KEY_IN_MEMORY Directory = KEY_OF(Dir);
+    return RfsdRemoveObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), Time);
+}
+
+long k_rename(const unsigned long *From, const char *Old, const unsigned long *To, const char *New, int Replace, unsigned long Time)
+{
+    RFSD_KEY_IN_MEMORY A = KEY_OF(From), B = KEY_OF(To);
+    return RfsdRenameObject(&TestVcb, &A, Old, (ULONG) strlen(Old), &B, New, (ULONG) strlen(New), (BOOLEAN) Replace, Time);
+}
+
+long k_resize(const unsigned long *Object, unsigned __int64 Size, unsigned long Time)
+{
+    RFSD_KEY_IN_MEMORY Key = KEY_OF(Object);
+    return RfsdSetFileSize(&TestVcb, &Key, Size, Time);
 }

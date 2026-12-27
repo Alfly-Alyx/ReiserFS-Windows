@@ -33,17 +33,22 @@
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, RfsdBeginTransaction)
+#pragma alloc_text(PAGE, RfsdTransactionRoom)
+#pragma alloc_text(PAGE, RfsdTransactionMemory)
+#pragma alloc_text(PAGE, RfsdGetBlockToRead)
 #pragma alloc_text(PAGE, RfsdGetBlockToChange)
+#pragma alloc_text(PAGE, RfsdGetNewBlock)
+#pragma alloc_text(PAGE, RfsdForgetBlock)
+#pragma alloc_text(PAGE, RfsdCommitStep)
 #pragma alloc_text(PAGE, RfsdEndTransaction)
 #pragma alloc_text(PAGE, RfsdCommitTransaction)
 #pragma alloc_text(PAGE, RfsdStartWriting)
 #pragma alloc_text(PAGE, RfsdStopWriting)
-#pragma alloc_text(PAGE, RfsdOverwriteFile)
 #endif
 
 /* FUNCTIONS ****************************************************************/
 
-static NTSTATUS
+NTSTATUS
 RfsdWriteBlock (IN PRFSD_VCB Vcb, IN ULONG Block, IN PVOID Buffer)
 {
     return RfsdWriteDisk(Vcb, (ULONGLONG) Block * Vcb->BlockSize, Vcb->BlockSize, Buffer);
@@ -78,6 +83,19 @@ RfsdWriteJournalHeader (IN PRFSD_VCB Vcb, IN ULONG LastTransaction, IN ULONG Off
     return Status;
 }
 
+/* How many blocks a transaction may still touch. */
+ULONG
+RfsdTransactionRoom (IN PRFSD_TRANSACTION Transaction)
+{
+    PRFSD_SUPER_BLOCK   Sb = Transaction->Vcb->SuperBlock;
+    ULONG               Limit = min(RFSD_TRANSACTION_MAX, (ULONG) JOURNAL_TRANS_HALF(Transaction->Vcb->BlockSize));
+
+    PAGED_CODE();
+
+    Limit = min(Limit, min(Sb->s_journal.jp_journal_trans_max, Sb->s_journal.jp_journal_size - 2));
+    return Limit > Transaction->Count ? Limit - Transaction->Count : 0;
+}
+
 NTSTATUS
 RfsdBeginTransaction (IN PRFSD_VCB Vcb, OUT PRFSD_TRANSACTION Transaction)
 {
@@ -85,24 +103,49 @@ RfsdBeginTransaction (IN PRFSD_VCB Vcb, OUT PRFSD_TRANSACTION Transaction)
 
     RtlZeroMemory(Transaction, sizeof(*Transaction));
     Transaction->Vcb = Vcb;
-    return Vcb->JournalReady ? STATUS_SUCCESS : STATUS_MEDIA_WRITE_PROTECTED;
+    if (!Vcb->JournalReady) {
+        return STATUS_MEDIA_WRITE_PROTECTED;
+    }
+    Transaction->Entry = ExAllocatePoolWithTag(PagedPool, RFSD_TRANSACTION_MAX * sizeof(RFSD_TRANSACTION_BLOCK), RFSD_POOL_TAG);
+    return Transaction->Entry ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
 }
 
-/* The copy of a block that the transaction may change. */
-NTSTATUS
-RfsdGetBlockToChange (IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Block, OUT PUCHAR *Buffer)
+/* Memory that lasts until the end of the transaction. */
+PVOID
+RfsdTransactionMemory (IN OUT PRFSD_TRANSACTION Transaction, IN SIZE_T Size)
 {
-    PRFSD_VCB   Vcb = Transaction->Vcb;
-    ULONG       First = Vcb->SuperBlock->s_journal.jp_journal_1st_block;
-    ULONG       i;
+    PRFSD_TRANSACTION_MEMORY Memory;
 
     PAGED_CODE();
 
-    *Buffer = NULL;
+    Memory = ExAllocatePoolWithTag(PagedPool, sizeof(*Memory) + Size, RFSD_POOL_TAG);
+    if (!Memory) {
+        return NULL;
+    }
+    Memory->Next = Transaction->Memory;
+    Transaction->Memory = Memory;
+    return Memory + 1;
+}
+
+/*
+ * The block as this transaction sees it, with its own changes.  With New, the block has
+ * just been allocated: it is not read, and starts as zeros.
+ */
+static NTSTATUS
+RfsdFindBlock (IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Block, IN BOOLEAN New, OUT PRFSD_TRANSACTION_BLOCK *Entry)
+{
+    PRFSD_VCB               Vcb = Transaction->Vcb;
+    ULONG                   First = Vcb->SuperBlock->s_journal.jp_journal_1st_block;
+    PRFSD_TRANSACTION_BLOCK Found;
+    ULONG                   i;
 
     for (i = 0; i < Transaction->Count; i++) {
-        if (Transaction->Block[i] == Block) {
-            *Buffer = Transaction->Buffer[i];
+        if (Transaction->Entry[i].Block == Block) {
+            *Entry = &Transaction->Entry[i];
+            if (New) {
+                RtlZeroMemory((*Entry)->Buffer, Vcb->BlockSize);
+                (*Entry)->Checked = FALSE;
+            }
             return STATUS_SUCCESS;
         }
     }
@@ -111,38 +154,128 @@ RfsdGetBlockToChange (IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Block, OUT 
         (Block >= First && Block <= First + Vcb->SuperBlock->s_journal.jp_journal_size)) {
         return STATUS_FILE_CORRUPT_ERROR;
     }
-    if (Transaction->Count == RFSD_TRANSACTION_MAX) {
+    if (RfsdTransactionRoom(Transaction) == 0) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    *Buffer = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
-    if (!*Buffer) {
+    Found = &Transaction->Entry[Transaction->Count];
+    RtlZeroMemory(Found, sizeof(*Found));
+    Found->Block = Block;
+    Found->Buffer = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
+    if (!Found->Buffer) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    if (!RfsdLoadBlock(Vcb, Block, *Buffer)) {
-        ExFreePool(*Buffer);
-        *Buffer = NULL;
+    if (New) {
+        RtlZeroMemory(Found->Buffer, Vcb->BlockSize);
+    } else if (!RfsdLoadBlock(Vcb, Block, Found->Buffer)) {
+        ExFreePool(Found->Buffer);
         return STATUS_IO_DEVICE_ERROR;
     }
 
-    Transaction->Block[Transaction->Count] = Block;
-    Transaction->Buffer[Transaction->Count] = *Buffer;
     Transaction->Count++;
+    *Entry = Found;
     return STATUS_SUCCESS;
 }
 
-/* Frees the copies.  Without a commit before, the volume is unchanged. */
+NTSTATUS
+RfsdGetBlockToRead (IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Block, OUT PRFSD_TRANSACTION_BLOCK *Entry)
+{
+    PAGED_CODE();
+
+    return RfsdFindBlock(Transaction, Block, FALSE, Entry);
+}
+
+/* The copy of a block that the transaction may change. */
+NTSTATUS
+RfsdGetBlockToChange (IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Block, OUT PUCHAR *Buffer)
+{
+    PRFSD_TRANSACTION_BLOCK Entry;
+    NTSTATUS                Status;
+
+    PAGED_CODE();
+
+    Status = RfsdFindBlock(Transaction, Block, FALSE, &Entry);
+    if (!NT_SUCCESS(Status)) {
+        *Buffer = NULL;
+        return Status;
+    }
+    Entry->Dirty = TRUE;
+    *Buffer = Entry->Buffer;
+    return STATUS_SUCCESS;
+}
+
+/* A block just allocated for the tree. */
+NTSTATUS
+RfsdGetNewBlock (IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Block, OUT PUCHAR *Buffer)
+{
+    PRFSD_TRANSACTION_BLOCK Entry;
+    NTSTATUS                Status;
+
+    PAGED_CODE();
+
+    Status = RfsdFindBlock(Transaction, Block, TRUE, &Entry);
+    if (!NT_SUCCESS(Status)) {
+        *Buffer = NULL;
+        return Status;
+    }
+    Entry->Dirty = TRUE;
+    *Buffer = Entry->Buffer;
+    return STATUS_SUCCESS;
+}
+
+/* A block of the tree is no longer used: its last contents need not be written. */
 VOID
-RfsdEndTransaction (IN OUT PRFSD_TRANSACTION Transaction)
+RfsdForgetBlock (IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Block)
 {
     ULONG i;
 
     PAGED_CODE();
 
     for (i = 0; i < Transaction->Count; i++) {
-        ExFreePool(Transaction->Buffer[i]);
+        if (Transaction->Entry[i].Block == Block) {
+            Transaction->Entry[i].Dirty = FALSE;
+        }
+    }
+}
+
+/* Frees the copies.  Without a commit before, the volume is unchanged. */
+VOID
+RfsdEndTransaction (IN OUT PRFSD_TRANSACTION Transaction)
+{
+    PRFSD_TRANSACTION_MEMORY    Memory;
+    ULONG                       i;
+
+    PAGED_CODE();
+
+    for (i = 0; i < Transaction->Count; i++) {
+        ExFreePool(Transaction->Entry[i].Buffer);
+        if (Transaction->Entry[i].Original) {
+            ExFreePool(Transaction->Entry[i].Original);
+        }
+    }
+    while ((Memory = Transaction->Memory) != NULL) {
+        Transaction->Memory = Memory->Next;
+        ExFreePool(Memory);
+    }
+    if (Transaction->Entry) {
+        ExFreePool(Transaction->Entry);
+        Transaction->Entry = NULL;
     }
     Transaction->Count = 0;
+}
+
+/* Makes what was done so far permanent, and goes on with an empty transaction. */
+NTSTATUS
+RfsdCommitStep (IN OUT PRFSD_TRANSACTION Transaction)
+{
+    PRFSD_VCB   Vcb = Transaction->Vcb;
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    Status = RfsdCommitTransaction(Transaction);
+    RfsdEndTransaction(Transaction);
+    return NT_SUCCESS(Status) ? RfsdBeginTransaction(Vcb, Transaction) : Status;
 }
 
 /*
@@ -154,7 +287,8 @@ NTSTATUS
 RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction)
 {
     PRFSD_VCB               Vcb = Transaction->Vcb;
-    ULONG                   Count = Transaction->Count;
+    PRFSD_TRANSACTION_BLOCK Entry = Transaction->Entry;
+    ULONG                   Count = 0;
     ULONG                   First = Vcb->SuperBlock->s_journal.jp_journal_1st_block;
     ULONG                   Size = Vcb->SuperBlock->s_journal.jp_journal_size;
     ULONG                   Start = Vcb->JournalOffset;
@@ -167,16 +301,24 @@ RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction)
 
     PAGED_CODE();
 
+    // The changed blocks first; the others were only read
+    for (i = 0; i < Transaction->Count; i++) {
+        if (Entry[i].Dirty) {
+            RFSD_TRANSACTION_BLOCK Swap = Entry[Count];
+            Entry[Count++] = Entry[i];
+            Entry[i] = Swap;
+        }
+    }
+
     if (Count == 0) {
         return STATUS_SUCCESS;
     }
 
-    ASSERT(RFSD_TRANSACTION_MAX <= JOURNAL_TRANS_HALF(512));
-
     if (!Vcb->JournalReady) {
         return STATUS_MEDIA_WRITE_PROTECTED;
     }
-    if (Count + 2 > Size || Count > Vcb->SuperBlock->s_journal.jp_journal_trans_max) {
+    if (Count + 2 > Size || Count > Vcb->SuperBlock->s_journal.jp_journal_trans_max ||
+        Count > JOURNAL_TRANS_HALF(Vcb->BlockSize)) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
@@ -196,20 +338,22 @@ RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction)
     Desc->TransactionId = Vcb->JournalTransaction;
     Desc->Length = Count;
     Desc->MountId = Vcb->JournalMountId;
-    RtlCopyMemory(Desc->RealBlock, Transaction->Block, Count * sizeof(ULONG));
+    for (i = 0; i < Count; i++) {
+        Desc->RealBlock[i] = Entry[i].Block;
+    }
     RtlCopyMemory((PUCHAR) Desc + Vcb->BlockSize - JOURNAL_MAGIC_FROM_END, JOURNAL_DESC_MAGIC, 8);
 
     Status = RfsdWriteBlock(Vcb, First + Start, Desc);
     for (i = 0; NT_SUCCESS(Status) && i < Count; i++) {
         ULONG JournalBlock = First + (Start + 1 + i) % Size;
 
-        Status = RfsdWriteBlock(Vcb, JournalBlock, Transaction->Buffer[i]);
+        Status = RfsdWriteBlock(Vcb, JournalBlock, Entry[i].Buffer);
 
         // Sorted, for RfsdMapBlock
-        for (j = i; j > 0 && Replay[j - 1].Block > Transaction->Block[i]; j--) {
+        for (j = i; j > 0 && Replay[j - 1].Block > Entry[i].Block; j--) {
             Replay[j] = Replay[j - 1];
         }
-        Replay[j].Block = Transaction->Block[i];
+        Replay[j].Block = Entry[i].Block;
         Replay[j].JournalBlock = JournalBlock;
         Replay[j].Order = i;
     }
@@ -238,14 +382,14 @@ RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction)
     Vcb->ReplayCount = Count;
     Replay = NULL;
     for (i = 0; i < Count; i++) {
-        if (Transaction->Block[i] == SuperBlock) {
-            RtlCopyMemory(Vcb->SuperBlock, Transaction->Buffer[i] + SUPER_BLOCK_OFFSET % Vcb->BlockSize, SUPER_BLOCK_SIZE);
+        if (Entry[i].Block == SuperBlock) {
+            RtlCopyMemory(Vcb->SuperBlock, Entry[i].Buffer + SUPER_BLOCK_OFFSET % Vcb->BlockSize, SUPER_BLOCK_SIZE);
         }
     }
 
     // 3. In place
     for (i = 0; NT_SUCCESS(Status) && i < Count; i++) {
-        Status = RfsdWriteBlock(Vcb, Transaction->Block[i], Transaction->Buffer[i]);
+        Status = RfsdWriteBlock(Vcb, Entry[i].Block, Entry[i].Buffer);
     }
 
     // 4. Header
@@ -347,146 +491,6 @@ RfsdStopWriting (IN PRFSD_VCB Vcb)
 
     Status = RfsdSetVolumeState(Vcb, REISERFS_VALID_FS);
     Vcb->JournalReady = FALSE;
-    return Status;
-}
-
-/*
- * Replaces a part of a file with data of the same length.  The size of the file and the
- * blocks it uses do not change: a hole, or a position after the end, is refused before
- * anything is written.  Time is in seconds since 1970.
- *
- * The end of a small file lives in the tree and changes together with the times.  Whole
- * blocks are written in place first: unplugged at that point, the file can hold a part
- * of the new data, as on any system that does not log file contents.
- */
-NTSTATUS
-RfsdOverwriteFile (
-    IN PRFSD_VCB            Vcb,
-    IN PRFSD_KEY_IN_MEMORY  Key,
-    IN ULONGLONG            Offset,
-    IN PVOID                Data,
-    IN ULONG                Length,
-    IN ULONG                Time )
-{
-    RFSD_TRANSACTION    Transaction;
-    RFSD_KEY_IN_MEMORY  StatKey = *Key;
-    RFSD_INODE          Inode;
-    PRFSD_ITEM_HEAD     Header = NULL;
-    PUCHAR              Item = NULL, Leaf = NULL, Buffer;
-    PRFSD_BDL           Bdl = NULL;
-    ULONG               Count = 0, Block, Location, Pass, i;
-    ULONGLONG           End = Offset + Length, Covered;
-    NTSTATUS            Status;
-
-    PAGED_CODE();
-
-    Status = RfsdBeginTransaction(Vcb, &Transaction);
-    if (!NT_SUCCESS(Status)) {
-        return Status;
-    }
-    if (Length == 0) {
-        return STATUS_SUCCESS;
-    }
-
-    // Times, in the stat data
-    StatKey.k_offset = 0;
-    StatKey.k_type = RFSD_KEY_TYPE_v2_STAT_DATA;
-    Status = RfsdLoadItem(Vcb, &StatKey, &Header, &Item, &Leaf, &Block, &CompareKeys);
-    if (!NT_SUCCESS(Status)) {
-        goto errorout;
-    }
-    if (Header->ih_item_len != sizeof(RFSD_INODE)) {
-        Status = STATUS_NOT_SUPPORTED;      // Format 3.5
-        goto errorout;
-    }
-    RtlCopyMemory(&Inode, Item, sizeof(Inode));
-    Location = Header->ih_item_location;
-
-    if ((Inode.i_mode & 0xF000) != 0x8000) {
-        Status = STATUS_INVALID_PARAMETER;  // Not a regular file
-        goto errorout;
-    }
-    if (End < Offset || End > Inode.i_size) {
-        Status = STATUS_END_OF_FILE;
-        goto errorout;
-    }
-
-    Status = RfsdGetBlockToChange(&Transaction, Block, &Buffer);
-    if (!NT_SUCCESS(Status)) {
-        goto errorout;
-    }
-    ((PRFSD_INODE) (Buffer + Location))->i_mtime = Time;
-    ((PRFSD_INODE) (Buffer + Location))->i_ctime = Time;
-
-    Status = RfsdBuildBDL2(Vcb, Key, &Inode, &Count, &Bdl);
-    if (!NT_SUCCESS(Status)) {
-        goto errorout;
-    }
-
-    // First pass: check that every byte has a place, and change the copies of the tree.
-    // Second pass: write the whole blocks.
-    for (Pass = 0; Pass < 2; Pass++) {
-        for (Covered = Offset, i = 0; i < Count; i++) {
-
-            ULONGLONG   Start = max(Offset, (ULONGLONG) Bdl[i].Offset);
-            ULONGLONG   Stop = min(End, (ULONGLONG) Bdl[i].Offset + Bdl[i].Length);
-            ULONG       InBlock;
-
-            if (Start >= Stop) {
-                continue;
-            }
-            if (Start != Covered) {
-                break;
-            }
-            if (Bdl[i].Lba == 0) {
-                Status = STATUS_NOT_SUPPORTED;      // A hole: a block must be found first
-                goto errorout;
-            }
-            Covered = Stop;
-
-            Block = (ULONG) (Bdl[i].Lba / Vcb->BlockSize);
-            InBlock = (ULONG) (Bdl[i].Lba % Vcb->BlockSize) + (ULONG) (Start - Bdl[i].Offset);
-
-            // Whole blocks start at zero, and items of the tree never do
-            if (Bdl[i].Lba % Vcb->BlockSize != 0) {
-                if (Pass == 0) {
-                    Status = RfsdGetBlockToChange(&Transaction, Block, &Buffer);
-                    if (!NT_SUCCESS(Status)) {
-                        goto errorout;
-                    }
-                    RtlCopyMemory(Buffer + InBlock, (PUCHAR) Data + (Start - Offset), (SIZE_T) (Stop - Start));
-                }
-            } else if (Pass == 1) {
-                if (Stop - Start < Vcb->BlockSize && !RfsdLoadBlock(Vcb, Block, Leaf)) {
-                    Status = STATUS_IO_DEVICE_ERROR;
-                    goto errorout;
-                }
-                RtlCopyMemory(Leaf + InBlock, (PUCHAR) Data + (Start - Offset), (SIZE_T) (Stop - Start));
-                Status = RfsdWriteBlock(Vcb, Block, Leaf);
-                if (!NT_SUCCESS(Status)) {
-                    goto errorout;
-                }
-            }
-        }
-        if (Covered != End) {
-            Status = STATUS_FILE_CORRUPT_ERROR;
-            goto errorout;
-        }
-    }
-
-    // The contents must be on the disk before the tree says that they are new: the commit
-    // empties the cache of the disk before it writes the commit block
-    Status = RfsdCommitTransaction(&Transaction);
-
-errorout:
-
-    RfsdEndTransaction(&Transaction);
-    if (Bdl) {
-        ExFreePool(Bdl);
-    }
-    if (Leaf) {
-        ExFreePool(Leaf);
-    }
     return Status;
 }
 
