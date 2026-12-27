@@ -175,6 +175,35 @@ Fsck $d 'apres les operations'
 $r = Rattache $d
 foreach ($g in 1, 2, 3) { $c = Pareil "${r}hasard$g\" "$t\miroir$g\"; Verifie "tirage $g relu apres remontage" ($c -eq '') $c }
 
+Note '[ecriture] optimisation'
+$x = $r.Substring(0, 2); $opt = "$outils\rfsdopt.exe"
+$null = New-Item -ItemType Directory "${r}morceaux"
+$h = [Diagnostics.Stopwatch]::StartNew(); 1..1000 | ForEach-Object { [IO.File]::WriteAllText("${r}morceaux\petit$_", "$_") }; Note "         1000 petits fichiers : $($h.ElapsedMilliseconds) ms"
+$z = New-Object byte[] 9000; $al = New-Object Random 5
+foreach ($i in 1..120) { foreach ($k in 1..5) { $al.NextBytes($z); $s = New-Object IO.FileStream "${r}morceaux\grand$k", 'Append'; $s.Write($z, 0, 9000); $s.Close() } }
+$avant = 1..5 | ForEach-Object { (Get-FileHash "${r}morceaux\grand$_").Hash }
+$o = Lance $opt @($x, '/A'); Verifie 'rfsdopt /A' ($LASTEXITCODE -eq 0) $o; Note "         $o"
+$o = Lance $opt @("$env:SystemDrive", '/O'); Verifie 'rfsdopt refuse un volume NTFS' ($LASTEXITCODE -eq 2) "$LASTEXITCODE $o"
+$n = (Get-Partition -DriveLetter $r[0]).DiskNumber
+$cree = $false; $mutex = New-Object Threading.Mutex $true, "Global\VolFormatOptimize-Disk$n", ([ref]$cree)
+$o = Lance $opt @($x, '/D', '/ANYDISK'); Verifie 'rfsdopt attend son tour' ($cree -and $LASTEXITCODE -eq 3) "$LASTEXITCODE $o"
+$mutex.ReleaseMutex(); $mutex.Dispose()
+$o = Lance $opt @($x, '/O'); Verifie 'rfsdopt /O : fait, ou sans objet pour ce disque' ($LASTEXITCODE -in 0, 4) "$LASTEXITCODE $o"; Note "         code $LASTEXITCODE $o"
+$o = Lance $opt @($x, '/D', '/ANYDISK'); Verifie 'rfsdopt /D' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"; Note "         $o"
+$o = "$(Lance $opt @($x, '/A'))"; Verifie 'plus aucun fichier en morceaux' ($o -match ' 0 fragment') $o
+$o = Lance $opt @($x, '/L'); Verifie 'rfsdopt /L : fait, ou pas de TRIM' ($LASTEXITCODE -in 0, 4) "$LASTEXITCODE $o"; Note "         code $LASTEXITCODE $o"
+$apres = 1..5 | ForEach-Object { (Get-FileHash "${r}morceaux\grand$_").Hash }
+Verifie 'contenu inchange' ("$avant" -eq "$apres")
+$o = Lance 'schtasks.exe' @('/Create', '/F', '/TN', 'ReiserFS for Windows\Optimize', '/XML', "$root\outils\installation\optimisation.xml"); Verifie 'tache de maintenance creee' ($LASTEXITCODE -eq 0) $o
+Get-ScheduledTask -TaskPath '\ReiserFS for Windows\' | ForEach-Object { Note "         $($_.TaskName) $($_.Settings.MaintenanceSettings.Period) $($_.Principal.UserId)" }
+$o = Lance 'schtasks.exe' @('/Delete', '/F', '/TN', 'ReiserFS for Windows\Optimize')
+Detache $d
+Fsck $d 'apres l''optimisation'
+$r = Rattache $d
+$apres = 1..5 | ForEach-Object { (Get-FileHash "${r}morceaux\grand$_").Hash }
+Verifie 'contenu inchange apres remontage' ("$avant" -eq "$apres")
+$null = Lance 'cmd.exe' @('/c', "rd /s /q ${r}morceaux")
+
 Note '[ecriture] disque plein'
 $libre = (Get-PSDrive $r.Substring(0, 1)).Free
 Refuse 'un fichier trop grand' { [IO.File]::WriteAllBytes("${r}trop", (New-Object byte[] 170MB)) }
