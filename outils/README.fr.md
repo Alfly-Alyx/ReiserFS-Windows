@@ -27,7 +27,7 @@ outils\windows\out\reiserfsck.exe --check image.img
 - `reiserfsck --check X:` contrôle sans rien écrire ;
 - `reiserfsck --fix-fixable X:` répare les erreurs simples.
 
-`urfsd.dll` fait la même chose avec sa fonction `ChkdskEx`, qui suit l'interface de ce module commun (`volformat/volchk.h`, encore provisoire). Avec `chkdsk /x`, un volume utilisé est démonté avant la réparation. Pas encore essayé à travers le module. Elle contrôle d'abord, en lecture seule, que le volume est bien du ReiserFS et qu'il ne porte pas la marque d'un autre système. Sinon elle rend la main sans rien écrire. `--rebuild-tree` reste à lancer à la main.
+`urfsd.dll` fait la même chose avec sa fonction `ChkdskEx`, qui suit l'interface de ce module commun (`volformat/volchk.h`, publié par VolFormat mais pas encore déclaré définitif). Avec `chkdsk /x`, un volume utilisé est démonté avant la réparation. Pas encore essayé à travers le module. Elle contrôle d'abord, en lecture seule, que le volume est bien du ReiserFS et qu'il ne porte pas la marque d'un autre système. Sinon elle rend la main sans rien écrire. `--rebuild-tree` reste à lancer à la main.
 
 `format`, lui, charge bien `urfsd.dll`, qui doit être dans `System32` :
 
@@ -61,15 +61,15 @@ C'est le pilote qui fait chaque changement, par petites étapes qui passent par 
 
 | Code de sortie | |
 |---|---|
-| 0 | fait |
+| 0 | fait ; aussi sans `/A`, `/D` ni `/L` quand il n'y a rien à faire pour ce disque |
 | 1 | arguments faux |
 | 2 | pas un volume de ce pilote |
 | 3 | le disque est déjà en cours d'optimisation |
-| 4 | ne convient pas à ce disque |
+| 4 | `/D` ou `/L` ne convient pas à ce disque |
 | 5 | lecture seule, verrouillé, ou écriture éteinte dans le pilote |
 | 6 | échec |
 
-Une seule optimisation à la fois par disque : le programme tient `Global\VolFormatOptimize-Disk<n>`, le même nom que VolFormat. L'installateur ajoute la tâche `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), avec les mêmes réglages que la tâche `ScheduledDefrag` de Windows : maintenance automatique, tous les 7 jours, pas sur batterie. Il ne remplace jamais `defrag.exe`. **Pas encore essayé sur un volume.**
+Une seule optimisation à la fois par disque : le programme tient `Global\VolFormatOptimize-Disk<n>`, le même nom que VolFormat. L'installateur ajoute la tâche `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), avec les mêmes réglages que la tâche `ScheduledDefrag` de Windows : maintenance automatique, tous les 7 jours, pas sur batterie. Il ne remplace jamais `defrag.exe`. Pour le `defrag.com` commun de VolFormat, il écrit les valeurs `Optimize...` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS` (`volformat/volopt.h`, un brouillon pas encore déclaré définitif). Essayé sous Windows Server 2022, sauf le TRIM et le lancement automatique.
 
 ## Tests
 

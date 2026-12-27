@@ -16,13 +16,14 @@
 #include <stdio.h>
 #include <wchar.h>
 #include "../../sys/inc/rfsdopt.h"
+#include "../volformat/volopt.h"
 
 enum {  /* Codes de sortie */
     DONE = 0,
     BAD_ARGUMENTS = 1,
     NOT_REISERFS = 2,
     BUSY = 3,               /* Une autre optimisation du meme disque est en cours */
-    NOT_FOR_THIS_DISK = 4,  /* Pas de TRIM, ou pas un disque dur connu comme tel */
+    NOT_FOR_THIS_DISK = 4,  /* /L sans TRIM, ou /D sur un disque qui n'est pas connu comme disque dur */
     NOT_WRITABLE = 5,       /* Lecture seule, verrouille, ou ecriture eteinte dans le driver */
     FAILED = 6
 };
@@ -94,7 +95,7 @@ static int lock_disks(HANDLE volume, HANDLE *locks, DWORD *count)
         wchar_t name[64];
         for (j = 0; j < i && extents->Extents[j].DiskNumber != extents->Extents[i].DiskNumber; j++);
         if (j < i) continue;
-        swprintf_s(name, ARRAYSIZE(name), L"Global\\VolFormatOptimize-Disk%lu", extents->Extents[i].DiskNumber);
+        swprintf_s(name, ARRAYSIZE(name), VOLOPT_MUTEX L"%lu", extents->Extents[i].DiskNumber);
         locks[*count] = CreateMutexW(&access, FALSE, name);
         if (!locks[*count] && GetLastError() == ERROR_ACCESS_DENIED) locks[*count] = OpenMutexW(SYNCHRONIZE, FALSE, name);
         if (!locks[*count]) {
@@ -182,7 +183,7 @@ static int optimize(const wchar_t *name, ULONG action, ULONG flags)
         if (action == 0) {
             say(L"Nothing to do: this disk has no TRIM, and is not known to be a hard disk.\n",
                 L"Rien à faire : ce disque n'a pas de TRIM, et n'est pas connu comme disque dur.\n");
-            result = NOT_FOR_THIS_DISK;
+            /* Rien n'etait demande de precis : c'est fait. defrag.com attend 0 ici. */
         } else {
             result = run(volume, action, flags, &o);
         }

@@ -34,6 +34,8 @@ RequestExecutionLevel admin
 ShowInstDetails show
 ShowUninstDetails show
 
+!define MUI_ICON "..\..\setup\reiserfs.ico"
+!define MUI_UNICON "..\..\setup\reiserfs.ico"
 !insertmacro MUI_PAGE_LICENSE "..\..\COPYING.TXT"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -120,6 +122,7 @@ Section
     WriteRegStr HKLM "Software\${NOM}" "Dossier" "$INSTDIR"
     WriteRegStr HKLM "${DESINST}" "DisplayName" "${AFFICHE}"
     WriteRegStr HKLM "${DESINST}" "DisplayVersion" "${VERSION}"
+    WriteRegStr HKLM "${DESINST}" "DisplayIcon" "$INSTDIR\Uninstall.exe"      ; son icone est MUI_UNICON
     WriteRegStr HKLM "${DESINST}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKLM "${DESINST}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegStr HKLM "${DESINST}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
@@ -130,6 +133,13 @@ Section
     ; qui peut etre installe plus tard : la cle est sans effet en attendant.
     WriteRegStr HKLM "${VERIFS}\ReiserFS" "Library" "$WINDIR\System32\urfsd.dll"
     WriteRegStr HKLM "${VERIFS}\ReiserFS" "Signatures" "${MARQUES}"
+
+    ; Pour "defrag X:", par le defrag.com de VolFormat, que nous n'installons pas non plus ; voir volformat/volopt.h.
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeProgram" "$INSTDIR\rfsdopt.exe"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeArguments" "%1 /O"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeAnalyze" "%1 /A"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeDefrag" "%1 /D"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeTrim" "%1 /L"
 
     ; ReiserFS n'est ajoute a VolFormat que si VolFormat est la.
     Call VolFormat

@@ -21,6 +21,8 @@ Les tests `arbre` et `nombreux` passent une seconde fois avec des changements gr
 
 Parmi les opérations d'`arbre` se trouvent des étapes de défragmentation et de TRIM, qui ne doivent rien changer de visible. Un bloc annoncé libre est rempli de n'importe quoi, comme un disque peut le faire. `nombreux` écrit huit fichiers à tour de rôle, en plus de 2 000 morceaux, puis remet chacun d'un seul tenant.
 
+Après chaque opération, le PC est censé avoir dormi : le pilote contrôle donc chaque fois que le disque est resté comme il l'a laissé. `nombreux` finit par un volume monté par un autre système pendant la veille : plus rien ne doit être écrit avant le montage suivant.
+
 Avec `-Vide VIDE`, une image vide de 256 Mo faite par `mkreiserfs`, `nombreux` crée puis supprime 20000 noms dans un dossier, des noms de même empreinte, un gros fichier avec des trous, et remplit le disque.
 
 L'image vient de `make_image.py`, écrit d'après le format décrit dans `sys/inc/reiserfs.h`. Elle ne remplace pas un essai sur une image créée par `mkreiserfs`, ni un essai du pilote dans Windows.

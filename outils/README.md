@@ -13,7 +13,7 @@ Build with `pwsh outils/windows/build.ps1`. `mkreiserfs` erases the target. `--c
 
 ## `chkdsk` and `format`
 
-**`chkdsk X:` does not work on a ReiserFS volume.** Seen on Windows Server 2022: `chkdsk` does not ask the driver for its name, sees "RAW" and does not call `urfsd.dll`, whatever the partition type. Until VolFormat brings its shared module, use `reiserfsck --check X:`, which writes nothing, and `reiserfsck --fix-fixable X:` for simple errors. `urfsd.dll` does the same with its `ChkdskEx` function, which follows the interface of that module (`volformat/volchk.h`, still a draft). With `chkdsk /x`, a volume in use is dismounted before the repair. Not yet tried through the module. It first checks, read-only, that the volume is ReiserFS and does not carry the signature of another file system; if not, it returns without writing anything. `--rebuild-tree` stays a manual command.
+**`chkdsk X:` does not work on a ReiserFS volume.** Seen on Windows Server 2022: `chkdsk` does not ask the driver for its name, sees "RAW" and does not call `urfsd.dll`, whatever the partition type. Until VolFormat brings its shared module, use `reiserfsck --check X:`, which writes nothing, and `reiserfsck --fix-fixable X:` for simple errors. `urfsd.dll` does the same with its `ChkdskEx` function, which follows the interface of that module (`volformat/volchk.h`, published by VolFormat but not declared final yet). With `chkdsk /x`, a volume in use is dismounted before the repair. Not yet tried through the module. It first checks, read-only, that the volume is ReiserFS and does not carry the signature of another file system; if not, it returns without writing anything. `--rebuild-tree` stays a manual command.
 
 `format X: /fs:rfsd /q` does load `urfsd.dll`, from `System32`, and runs `mkreiserfs`. This interface is not documented by Microsoft; it was read from Windows 10 (19045) and Windows 11 (26100).
 
@@ -37,15 +37,15 @@ The driver makes every change, in short steps that go through the journal: the p
 
 | Exit code | |
 |---|---|
-| 0 | done |
+| 0 | done; also without `/A`, `/D` or `/L` when there is nothing to do for this disk |
 | 1 | wrong arguments |
 | 2 | not a volume of this driver |
 | 3 | the disk is already being optimized |
-| 4 | does not suit this disk |
+| 4 | `/D` or `/L` does not suit this disk |
 | 5 | read-only, locked, or writing off in the driver |
 | 6 | failure |
 
-Only one optimization runs per disk: the program holds `Global\VolFormatOptimize-Disk<n>`, the same name as VolFormat. The installer adds the task `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), with the same settings as the `ScheduledDefrag` task of Windows: automatic maintenance, every 7 days, not on battery. It never replaces `defrag.exe`. **Not yet tried on a volume.**
+Only one optimization runs per disk: the program holds `Global\VolFormatOptimize-Disk<n>`, the same name as VolFormat. The installer adds the task `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), with the same settings as the `ScheduledDefrag` task of Windows: automatic maintenance, every 7 days, not on battery. It never replaces `defrag.exe`. For the shared `defrag.com` of VolFormat, it writes the `Optimize...` values in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS` (`volformat/volopt.h`, a draft that is not declared final yet). Tried on Windows Server 2022, except TRIM and the automatic start.
 
 ## Tests
 

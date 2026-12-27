@@ -339,8 +339,7 @@ RfsdCopyBlocks (IN PRFSD_VCB Vcb, IN PULONG From, IN PULONG To, IN ULONG Count)
     }
     for (i = 0; NT_SUCCESS(Status) && i < Count; i += n) {
         n = min(Part, Count - i);
-        Vcb->DataWritten = TRUE;
-        Status = RfsdWriteDisk(Vcb, (ULONGLONG) To[i] * Size, n * Size, Buffer + (SIZE_T) i * Size);
+        Status = RfsdWriteBlocks(Vcb, To[i], n, Buffer + (SIZE_T) i * Size);
     }
     ExFreePool(Buffer);
     return Status;

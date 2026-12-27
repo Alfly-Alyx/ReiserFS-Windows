@@ -616,6 +616,10 @@ typedef struct _RFSD_VCB {
     ULONG                       GroupReleased;          // Blocks freed, but not to be given again yet
     BOOLEAN                     GroupFailed;            // The disk refused them: nothing more is written
     BOOLEAN                     DataWritten;            // Contents of files since the last flush of the disk
+    BOOLEAN                     DiskKnown;              // The next three are set
+    LONGLONG                    DiskSleep;              // RfsdSleepTime when the disk was last known to be ours
+    struct _RFSD_JOURNAL_HEADER *DiskHeader;            // As we left them on the disk
+    PRFSD_SUPER_BLOCK           DiskSuper;
     BOOLEAN                     SyncOnClose;            // The disk may be unplugged at any time
     BOOLEAN                     CanTrim;                // The disk wants to know which blocks are free
     BOOLEAN                     TrimFreed;              // At once, as Windows does by default
@@ -2050,6 +2054,13 @@ NTSTATUS
 RfsdCommitStep (IN OUT PRFSD_TRANSACTION Transaction);
 
 NTSTATUS
+RfsdWriteBlocks (
+        IN PRFSD_VCB    Vcb,
+        IN ULONG        Block,
+        IN ULONG        Count,
+        IN PVOID        Buffer);
+
+NTSTATUS
 RfsdWriteBlock (
         IN PRFSD_VCB    Vcb,
         IN ULONG        Block,
@@ -2284,6 +2295,9 @@ RfsdStartCommits (VOID);
 
 VOID
 RfsdStopCommits (VOID);
+
+LONGLONG
+RfsdSleepTime (VOID);
 
 NTSTATUS
 RfsdSyncChanges (IN PRFSD_VCB Vcb);
