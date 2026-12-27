@@ -95,9 +95,16 @@ int Grouped = 0;
 unsigned long FewBlocks = 4096;
 
 long k_sync(void) { return RfsdSyncVolume(&TestVcb); }
+/* Le PC dort deux secondes apres chaque operation : le disque est donc controle a chaque fois */
+static LONGLONG SleepTime = 0;
+LONGLONG RfsdSleepTime(VOID) { return SleepTime; }
+
+void k_sleep(void) { SleepTime += 20000000; }
+
 static long done(long Status)
 {
     long Sync = Grouped ? 0 : k_sync();
+    k_sleep();
     return Status < 0 ? Status : Sync < 0 ? Sync : Status;
 }
 

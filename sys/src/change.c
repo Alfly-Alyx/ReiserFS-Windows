@@ -246,6 +246,18 @@ RfsdSetSizes (IN PRFSD_FCB Fcb, IN LONGLONG Size)
 
 /* COMMITS ******************************************************************/
 
+/*
+ * How long the PC has slept since it started.  Hibernation counts, and so does the fast
+ * startup of Windows, which hibernates it instead of stopping it.  Callable at any IRQL.
+ */
+LONGLONG
+RfsdSleepTime (VOID)
+{
+    ULONGLONG Awake = KeQueryUnbiasedInterruptTime();
+
+    return (LONGLONG) (KeQueryInterruptTime() - Awake);
+}
+
 VOID
 RfsdStartCommits (VOID)
 {
