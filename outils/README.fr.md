@@ -61,7 +61,7 @@ L'installateur allume l'écriture : `WritingSupport` = 1 dans `HKLM\SYSTEM\Curre
 reg add HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters /v WritingSupport /t REG_DWORD /d 0 /f
 ```
 
-Une valeur déjà présente est gardée lors d'une mise à jour. Le pilote seul, sans cet installateur, reste en lecture seule. Certains volumes aussi : volume abîmé, format 3.5, noms qui ne sont pas classés par `r5`, journal non pris en charge, disque protégé en écriture.
+Une valeur déjà présente est gardée lors d'une mise à jour. Le pilote seul, sans cet installateur, reste en lecture seule. Certains volumes aussi : volume marqué abîmé par `reiserfsck`, format 3.5, noms qui ne sont pas classés par `r5`, journal non pris en charge, disque protégé en écriture.
 
 Quand le pilote vient de démarrer, l'installateur lance `rfsdopt /MOUNT` : un volume ReiserFS déjà branché, que Windows avait ouvert comme « RAW », est démonté pour que le pilote le prenne. Un volume utilisé à ce moment demande un redémarrage. Cette commande n'a pas encore été essayée sous Windows.
 
