@@ -530,13 +530,27 @@ RfsdWriteDisk (
          IN PVOID       Buffer)
 {
     LARGE_INTEGER   Position;
+    PVOID           Copy = NULL;
     NTSTATUS        Status;
 
     PAGED_CODE();
 
     ASSERT(Offset % SECTOR_SIZE == 0 && Size % SECTOR_SIZE == 0);
 
-    Status = RfsdSendSync(Vcb, IRP_MJ_WRITE, Buffer, Size, Offset);
+    // The buffer of a program can start anywhere, and a disk refuses an odd address.  Memory
+    // from the pool, as for the journal, never needs the copy.
+    if ((ULONG_PTR) Buffer & (Vcb->TargetDeviceObject->AlignmentRequirement | (MEMORY_ALLOCATION_ALIGNMENT - 1))) {
+        Copy = ExAllocatePoolWithTag(PagedPool, max(Size, PAGE_SIZE), RFSD_POOL_TAG);   // Starts a page
+        if (!Copy) {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        RtlCopyMemory(Copy, Buffer, Size);
+    }
+
+    Status = RfsdSendSync(Vcb, IRP_MJ_WRITE, Copy ? Copy : Buffer, Size, Offset);
+    if (Copy) {
+        ExFreePool(Copy);
+    }
 
     Position.QuadPart = (LONGLONG) Offset;
     if (!CcPurgeCacheSection(&Vcb->SectionObject, &Position, Size, FALSE) && NT_SUCCESS(Status)) {
