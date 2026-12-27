@@ -522,6 +522,10 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         Status = RfsdInvalidateVolumes(IrpContext);
         break;
 
+    case FSCTL_GET_REPARSE_POINT:
+        Status = RfsdGetReparsePoint(IrpContext);
+        break;
+
 #if (_WIN32_WINNT >= 0x0500)
     case FSCTL_ALLOW_EXTENDED_DASD_IO:
         Status = RfsdAllowExtendedDasdIo(IrpContext);

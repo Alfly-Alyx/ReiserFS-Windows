@@ -208,7 +208,8 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                     (PFILE_FS_ATTRIBUTE_INFORMATION) Buffer;
                 
                 FsAttrInfo->FileSystemAttributes =
-                    FILE_CASE_SENSITIVE_SEARCH | FILE_CASE_PRESERVED_NAMES;
+                    FILE_CASE_SENSITIVE_SEARCH | FILE_CASE_PRESERVED_NAMES |
+                    FILE_SUPPORTS_REPARSE_POINTS;
                 
                 FsAttrInfo->MaximumComponentNameLength = RFSD_NAME_LEN;
                 

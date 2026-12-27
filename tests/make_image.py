@@ -225,11 +225,13 @@ objects = {     # numero : mode, nombre de noms, contenu, peripherique
     27: (LNK, 1, b"boucle2", 0), 28: (LNK, 1, b"boucle1", 0), 29: (LNK, 1, b"../../dehors", 0), 30: (LNK, 1, b"dossier", 0),
     31: (LNK, 1, b"l" * 600, 0), 32: (FIFO, 1, b"", 0), 33: (CHR, 1, b"", 0x0103), 34: (BLK, 1, b"", 0x0801), 35: (SOCK, 1, b"", 0),
     36: (REG, 1, b"simple", 0),
+    37: (LNK, 1, b"vers dossier", 0), 38: (LNK, 1, b"/dossier/../dossier//./", 0), 39: (LNK, 1, b"dossier/dedans", 0),
 }
 names = {
     b"Makefile": 20, b"makefile": 21, b"nom1": 22, b"nom2": 22, b"NOM1": 22, b"raccourci.lnk": 23,
     b"relatif": 24, b"absolu": 25, b"casse": 26, b"boucle1": 27, b"boucle2": 28, b"sort": 29, b"vers dossier": 30, b"long": 31,
     b"tube": 32, b"peripherique": 33, b"disque": 34, b"prise": 35, b"dossier": 40,
+    b"double": 37, b"rond": 38, b"vers dedans": 39,
     "\u00e9t\u00e9 \u20ac".encode(): 36, "rire \U0001F600".encode(): 36, b"latin\xe9": 36, b"a:b*c?": 36, b"antislash\\ici": 36, b"point.": 36,
     b"espace ": 36, "\uf03a".encode(): 36, "\uf041".encode(): 36, b"\xed\xa0\x80": 36, b"\xc0\xafx": 36, b"fin\xe2\x82": 36, b"ctrl\x01": 36,
 }
