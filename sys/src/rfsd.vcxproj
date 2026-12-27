@@ -259,6 +259,7 @@
     <ClCompile Include="init.c" />
     <ClCompile Include="journal.c" />
     <ClCompile Include="link.c" />
+    <ClCompile Include="optimize.c" />
     <ClCompile Include="lockctl.c" />
     <ClCompile Include="memory.c" />
     <ClCompile Include="misc.c" />

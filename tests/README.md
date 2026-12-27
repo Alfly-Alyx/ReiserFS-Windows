@@ -19,6 +19,8 @@ With `-Image IMAGE`, every file of a real ReiserFS image is read too, and `coupu
 
 The tests `arbre` and `nombreux` run a second time with grouped changes, as in the driver: the commits come at random moments. After a cut, the volume must be exactly as after one of the operations made since the last commit. A file changed since then may already hold newer contents.
 
+Among the operations of `arbre` are steps of defragmentation and TRIM, which must not change anything that can be seen. A block told to be free is filled with junk, as a disk may do. `nombreux` writes eight files in turn, in more than 2,000 pieces, then puts each one back in one piece.
+
 With `-Vide EMPTY`, an empty image of 256 MB made by `mkreiserfs`, `nombreux` creates and deletes 20000 names in one folder, names with the same hash, a large file with holes, and fills the disk.
 
 The image comes from `make_image.py`, written from the format described in `sys/inc/reiserfs.h`. It does not replace a test on an image made by `mkreiserfs`, nor a test of the driver inside Windows.

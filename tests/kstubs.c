@@ -74,6 +74,20 @@ NTSTATUS RfsdFlushDisk(PRFSD_VCB Vcb)
     return STATUS_SUCCESS;
 }
 
+/* Un disque peut rendre n'importe quoi pour un bloc qu'on lui a dit libre : ici, 0xDD */
+NTSTATUS RfsdTrimDisk(PRFSD_VCB Vcb, PRFSD_RUN Runs, ULONG Count)
+{
+    static UCHAR Junk[65536];
+    ULONG i, b, n;
+    if (!Junk[0]) memset(Junk, 0xDD, sizeof(Junk));
+    for (i = 0; i < Count; i++)
+        for (b = 0; b < Runs[i].Count; b += n) {
+            n = min(Runs[i].Count - b, sizeof(Junk) / Vcb->BlockSize);
+            if (!host_write((ULONGLONG) (Runs[i].Block + b) * Vcb->BlockSize, Junk, n * Vcb->BlockSize)) return STATUS_IO_DEVICE_ERROR;
+        }
+    return STATUS_SUCCESS;
+}
+
 /* 0 : chaque operation est aussitot validee. 1 : elles restent groupees jusqu'a k_sync. */
 int Grouped = 0;
 
@@ -89,6 +103,33 @@ static long done(long Status)
 
 /* Le bloc tel que les operations groupees l'ont laisse, ou NULL s'il est sur le disque */
 const unsigned char *k_changed(unsigned long Block) { return RfsdGroupBlock(&TestVcb, Block); }
+
+static RFSD_OPTIMIZE Optimize;
+
+/* Une etape. Action : 1 analyse, 2 defragmentation, 3 TRIM ; 0 : continue. Renvoie 1 a la fin. */
+long k_optimize(unsigned long Action)
+{
+    long Status;
+    if (Action) { memset(&Optimize, 0, sizeof(Optimize)); Optimize.Action = Action; }
+    if (Optimize.Done || !Optimize.Action) return 1;
+    Status = done(Optimize.Action == RFSD_OPTIMIZE_TRIM ? RfsdTrimFreeBlocks(&TestVcb, &Optimize) : RfsdOptimizeFiles(&TestVcb, &Optimize));
+    return Status < 0 ? Status : Optimize.Done != 0;
+}
+/* 0 fichiers, 1 en morceaux, 2 sans place, 3 morceaux, 4 blocs, 5 deplaces, 6 TRIM */
+unsigned __int64 k_total(int Which)
+{
+    unsigned __int64 Totals[] = { Optimize.Files, Optimize.Fragmented, Optimize.Skipped, Optimize.Pieces, Optimize.Blocks, Optimize.Moved, Optimize.Trimmed };
+    return Totals[Which];
+}
+/* TRIM de tout l'espace libre, sans deranger la defragmentation en cours */
+long k_trim(void)
+{
+    RFSD_OPTIMIZE Trim = { RFSD_OPTIMIZE_TRIM };
+    long Status = 0;
+    while (Status >= 0 && !Trim.Done) Status = RfsdTrimFreeBlocks(&TestVcb, &Trim);
+    return done(Status);
+}
+void k_trim_freed(int On) { TestVcb.TrimFreed = (BOOLEAN) On; }
 
 int k_mount(void)
 {

@@ -79,6 +79,7 @@ static NTSTATUS RfsdGetBitmap(IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Blo
 #pragma alloc_text(PAGE, RfsdGetBitmap)
 #pragma alloc_text(PAGE, RfsdAllocateBlock)
 #pragma alloc_text(PAGE, RfsdReleaseBlock)
+#pragma alloc_text(PAGE, RfsdFindFreeBlocks)
 #endif
 
 /* KEYS *********************************************************************/
@@ -971,6 +972,50 @@ RfsdAllocateBlock (IN OUT PRFSD_TRANSACTION Transaction, OUT PULONG Block)
             if (Transaction->Entry[Transaction->Count].Released) {
                 ExFreePool(Transaction->Entry[Transaction->Count].Released);
             }
+        }
+    }
+    return STATUS_DISK_FULL;
+}
+
+/* The first free blocks that follow one another, all in one bitmap, or STATUS_DISK_FULL. */
+NTSTATUS
+RfsdFindFreeBlocks (IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Count, OUT PULONG Block)
+{
+    PRFSD_VCB               Vcb = Transaction->Vcb;
+    ULONG                   Bits = Vcb->BlockSize * 8;
+    ULONG                   Blocks = Vcb->SuperBlock->s_blocks_count;
+    PRFSD_TRANSACTION_BLOCK Entry;
+    ULONG                   Base, Known, Bit, End, Free;
+    NTSTATUS                Status;
+
+    PAGED_CODE();
+
+    for (Base = 0; Base < Blocks; Base += Bits) {
+        End = min(Bits, Blocks - Base);
+        Known = Transaction->Count;
+
+        Status = RfsdGetBitmap(Transaction, Base, &Entry);
+        if (!NT_SUCCESS(Status)) {
+            return Status;
+        }
+        for (Bit = 0, Free = 0; Bit < End && Free < Count; Bit++) {
+            UCHAR Mask = (UCHAR) (1 << (Bit % 8));
+
+            Free = (Entry->Buffer[Bit / 8] & Mask) || (Entry->Released && (Entry->Released[Bit / 8] & Mask)) ? 0 : Free + 1;
+        }
+        if (Transaction->Count > Known) {
+            Transaction->Count--;
+            ExFreePool(Transaction->Entry[Transaction->Count].Buffer);
+            if (Transaction->Entry[Transaction->Count].Released) {
+                ExFreePool(Transaction->Entry[Transaction->Count].Released);
+            }
+        }
+        if (Free == Count) {
+            *Block = Base + Bit - Count;
+            return STATUS_SUCCESS;
+        }
+        if (Blocks - Base <= Bits) {
+            break;
         }
     }
     return STATUS_DISK_FULL;

@@ -537,6 +537,10 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
     case FSCTL_SET_REPARSE_POINT:
         Status = RfsdSetReparsePoint(IrpContext);
         break;
+
+    case FSCTL_RFSD_OPTIMIZE:
+        Status = RfsdOptimize(IrpContext);
+        break;
 #endif
 
     case FSCTL_GET_REPARSE_POINT:

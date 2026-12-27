@@ -44,6 +44,7 @@
 #pragma alloc_text(PAGE, RfsdGroupBlock)
 #pragma alloc_text(PAGE, RfsdFreeGroup)
 #pragma alloc_text(PAGE, RfsdSyncVolume)
+#pragma alloc_text(PAGE, RfsdTrimFreeBlocks)
 #pragma alloc_text(PAGE, RfsdCommitStep)
 #pragma alloc_text(PAGE, RfsdEndTransaction)
 #pragma alloc_text(PAGE, RfsdCommitTransaction)
@@ -370,6 +371,117 @@ RfsdFreeGroup (IN PRFSD_VCB Vcb)
     Vcb->DataWritten = FALSE;
 }
 
+#define RFSD_TRIM_RUNS      256             // Told at once to the disk
+
+/*
+ * Tells the disk about the blocks whose bit is set in Bits, from From on.  Returns the bit
+ * after the last one told, or Count at the end.  A failure is not reported: a TRIM is only
+ * advice, and the next complete one will do it.
+ */
+static ULONG
+RfsdTrimBits (IN PRFSD_VCB Vcb, IN ULONG Base, IN PUCHAR Bits, IN ULONG From, IN ULONG Count, IN OUT PULONGLONG Told)
+{
+    PRFSD_RUN   Runs;
+    ULONG       Used = 0, Bit;
+
+    PAGED_CODE();
+
+    Runs = ExAllocatePoolWithTag(PagedPool, RFSD_TRIM_RUNS * sizeof(RFSD_RUN), RFSD_POOL_TAG);
+    if (!Runs) {
+        return Count;
+    }
+    for (Bit = From; Bit < Count; Bit++) {
+        if (!(Bits[Bit / 8] & (1 << (Bit % 8)))) {
+            continue;
+        }
+        if (Used > 0 && Runs[Used - 1].Block + Runs[Used - 1].Count == Base + Bit) {
+            Runs[Used - 1].Count++;
+        } else if (Used == RFSD_TRIM_RUNS) {
+            break;
+        } else {
+            Runs[Used].Block = Base + Bit;
+            Runs[Used++].Count = 1;
+        }
+    }
+    if (Used > 0 && NT_SUCCESS(RfsdTrimDisk(Vcb, Runs, Used))) {
+        while (Used-- > 0) {
+            *Told += Runs[Used].Count;
+        }
+    }
+    ExFreePool(Runs);
+    return Bit;
+}
+
+/* The group is on the disk: what it has freed is no longer of any use, even for a replay. */
+static VOID
+RfsdTrimGroup (IN PRFSD_VCB Vcb)
+{
+    ULONG       First = SUPER_BLOCK_OFFSET / Vcb->BlockSize + 1;
+    ULONG       Bits = Vcb->BlockSize * 8, i, Bit;
+    ULONGLONG   Told = 0;
+
+    PAGED_CODE();
+
+    for (i = 0; i < Vcb->GroupCount; i++) {
+        PRFSD_TRANSACTION_BLOCK Entry = &Vcb->Group[i];
+
+        if (Entry->Released) {
+            for (Bit = 0; Bit < Vcb->BlockSize; Bit++) {
+                Entry->Released[Bit] &= ~Entry->Buffer[Bit];
+            }
+            for (Bit = 0; Bit < Bits; ) {
+                Bit = RfsdTrimBits(Vcb, Entry->Block == First ? 0 : Entry->Block, Entry->Released, Bit, Bits, &Told);
+            }
+        }
+    }
+}
+
+/* The free blocks of one bitmap, or a part of them.  The caller holds Vcb->TreeResource exclusively. */
+NTSTATUS
+RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
+{
+    ULONG       Blocks = Vcb->SuperBlock->s_blocks_count;
+    ULONG       Bits = Vcb->BlockSize * 8;
+    ULONG       Base = Optimize->Block - Optimize->Block % Bits, Count, i;
+    PUCHAR      Buffer;
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    if (Optimize->Block >= Blocks) {
+        Optimize->Done = TRUE;
+        return STATUS_SUCCESS;
+    }
+
+    // Until then, some free blocks still belong to what is on the disk
+    Status = RfsdSyncVolume(Vcb);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    Buffer = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
+    if (!Buffer) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (!RfsdLoadBlock(Vcb, Base ? Base : SUPER_BLOCK_OFFSET / Vcb->BlockSize + 1, Buffer)) {
+        ExFreePool(Buffer);
+        return STATUS_IO_DEVICE_ERROR;
+    }
+    for (i = 0; i < Vcb->BlockSize; i++) {
+        Buffer[i] = ~Buffer[i];
+    }
+    Count = min(Bits, Blocks - Base);
+    i = RfsdTrimBits(Vcb, Base, Buffer, Optimize->Block - Base, Count, &Optimize->Trimmed);
+    ExFreePool(Buffer);
+
+    if (i >= Blocks - Base) {
+        Optimize->Block = Blocks;
+        Optimize->Done = TRUE;
+    } else {
+        Optimize->Block = Base + i;
+    }
+    return STATUS_SUCCESS;
+}
+
 /*
  * If this fails before the commit block, the disk has not changed.  If it fails later, the
  * change is made and the next mount finishes it.  Either way nothing more can be written: the
@@ -478,6 +590,9 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
         Vcb->JournalTransaction++;
         Vcb->JournalReady = TRUE;
         Vcb->DataWritten = FALSE;
+        if (Vcb->TrimFreed && Vcb->GroupReleased > 0) {
+            RfsdTrimGroup(Vcb);
+        }
         RfsdEmptyGroup(Vcb);
     }
 

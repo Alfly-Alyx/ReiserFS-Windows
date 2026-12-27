@@ -45,6 +45,8 @@ static PVOID    CommitThread;   // Without it, every change is committed at once
 
 static KSTART_ROUTINE RfsdCommitThread;
 static BOOLEAN RfsdCanBeUnplugged(IN PRFSD_VCB Vcb);
+static BOOLEAN RfsdDiskSays(IN PRFSD_VCB Vcb, IN STORAGE_PROPERTY_ID Property);
+static BOOLEAN RfsdIsTrimAllowed(VOID);
 static ULONG RfsdNow(VOID);
 static NTSTATUS RfsdEndChange(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
 static NTSTATUS RfsdNameToDisk(IN PUNICODE_STRING Name, OUT POEM_STRING Disk);
@@ -71,6 +73,9 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdCommitThread)
 #pragma alloc_text(PAGE, RfsdSyncChanges)
 #pragma alloc_text(PAGE, RfsdCanBeUnplugged)
+#pragma alloc_text(PAGE, RfsdDiskSays)
+#pragma alloc_text(PAGE, RfsdIsTrimAllowed)
+#pragma alloc_text(PAGE, RfsdOptimize)
 #pragma alloc_text(PAGE, RfsdNow)
 #pragma alloc_text(PAGE, RfsdEndChange)
 #pragma alloc_text(PAGE, RfsdNameToDisk)
@@ -334,6 +339,42 @@ RfsdSyncChanges (IN PRFSD_VCB Vcb)
 
 /* VOLUME *******************************************************************/
 
+/* Both answers begin in the same way.  FALSE when the disk does not know. */
+static BOOLEAN
+RfsdDiskSays (IN PRFSD_VCB Vcb, IN STORAGE_PROPERTY_ID Property)
+{
+    STORAGE_PROPERTY_QUERY  Query = { Property, PropertyStandardQuery };
+    DEVICE_TRIM_DESCRIPTOR  Answer = { 0 };
+    ULONG                   Size = sizeof(Answer);
+
+    C_ASSERT(sizeof(DEVICE_TRIM_DESCRIPTOR) == sizeof(DEVICE_SEEK_PENALTY_DESCRIPTOR) &&
+             FIELD_OFFSET(DEVICE_TRIM_DESCRIPTOR, TrimEnabled) == FIELD_OFFSET(DEVICE_SEEK_PENALTY_DESCRIPTOR, IncursSeekPenalty));
+
+    PAGED_CODE();
+
+    return NT_SUCCESS(RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_STORAGE_QUERY_PROPERTY, &Query, sizeof(Query), &Answer, &Size)) &&
+           Size >= sizeof(Answer) && Answer.TrimEnabled;
+}
+
+/* The setting of "fsutil behavior set DisableDeleteNotify" is for every file system. */
+static BOOLEAN
+RfsdIsTrimAllowed (VOID)
+{
+    RTL_QUERY_REGISTRY_TABLE    Table[2] = { 0 };
+    ULONG                       Disabled = 0;
+
+    PAGED_CODE();
+
+    Table[0].Flags = RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_REQUIRED | RTL_QUERY_REGISTRY_TYPECHECK;
+    Table[0].Name = L"DisableDeleteNotification";
+    Table[0].EntryContext = &Disabled;
+    Table[0].DefaultType = REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT;
+    if (!NT_SUCCESS(RtlQueryRegistryValues(RTL_REGISTRY_CONTROL, L"FileSystem", Table, NULL, NULL))) {
+        return TRUE;
+    }
+    return Disabled == 0;
+}
+
 /* Only the disks that are normally inside the computer, or say that they stay, cannot. */
 static BOOLEAN
 RfsdCanBeUnplugged (IN PRFSD_VCB Vcb)
@@ -402,6 +443,9 @@ RfsdAllowWriting (IN PRFSD_VCB Vcb)
     SetFlag(Vcb->StreamObj->Flags, FO_RANDOM_ACCESS);
 
     Vcb->SyncOnClose = RfsdCanBeUnplugged(Vcb);
+    Vcb->IsHardDisk = RfsdDiskSays(Vcb, StorageDeviceSeekPenaltyProperty);
+    Vcb->CanTrim = RfsdDiskSays(Vcb, StorageDeviceTrimProperty);
+    Vcb->TrimFreed = Vcb->CanTrim && RfsdIsTrimAllowed();
     SetFlag(Vcb->Flags, VCB_CAN_WRITE);
     RfsdResumeWriting(Vcb);
 }
@@ -1626,6 +1670,58 @@ RfsdSetReparsePoint (IN PRFSD_IRP_CONTEXT IrpContext)
 
     if (Target.Buffer) ExFreePool(Target.Buffer);
     if (Name.Buffer) ExFreePool(Name.Buffer);
+
+complete:
+
+    RfsdCompleteIrpContext(IrpContext, Status);
+    return Status;
+}
+
+/* OPTIMIZATION *************************************************************/
+
+/* One step for the program that optimizes the volume: see rfsdopt.h. */
+NTSTATUS
+RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext)
+{
+    PIRP                Irp = IrpContext->Irp;
+    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PRFSD_VCB           Vcb = (PRFSD_VCB) IrpSp->FileObject->FsContext;
+    PRFSD_OPTIMIZE      Optimize = Irp->AssociatedIrp.SystemBuffer;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    Irp->IoStatus.Information = 0;
+
+    if (!Vcb || Vcb->Identifier.Type != RFSDVCB || !IrpSp->FileObject->FsContext2 || !Optimize ||
+        IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(*Optimize) ||
+        IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(*Optimize)) {
+        Status = STATUS_INVALID_PARAMETER;
+        goto complete;
+    }
+
+    FsRtlEnterFileSystem();
+    ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
+
+    if (FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED | VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING)) {
+        Status = STATUS_MEDIA_WRITE_PROTECTED;
+    } else if ((Optimize->Action == RFSD_OPTIMIZE_TRIM && !Vcb->CanTrim) ||
+               (Optimize->Action == RFSD_OPTIMIZE_DEFRAG && !Vcb->IsHardDisk && !FlagOn(Optimize->Flags, RFSD_OPTIMIZE_ANY_DISK))) {
+        Status = STATUS_NOT_SUPPORTED;
+    } else if (Optimize->Action < RFSD_OPTIMIZE_ANALYZE || Optimize->Action > RFSD_OPTIMIZE_TRIM) {
+        Status = STATUS_INVALID_PARAMETER;
+    } else {
+        RfsdBeginChange(Vcb);
+        Optimize->BlockSize = Vcb->BlockSize;
+        Status = RfsdEndChange(Vcb, Optimize->Action == RFSD_OPTIMIZE_TRIM ? RfsdTrimFreeBlocks(Vcb, Optimize) : RfsdOptimizeFiles(Vcb, Optimize));
+    }
+
+    ExReleaseResourceLite(&Vcb->MainResource);
+    FsRtlExitFileSystem();
+
+    if (NT_SUCCESS(Status)) {
+        Irp->IoStatus.Information = sizeof(*Optimize);
+    }
 
 complete:
 
