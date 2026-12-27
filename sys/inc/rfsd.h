@@ -470,7 +470,7 @@ typedef struct {
 typedef struct _RFSD_FCBVCB {
     
     // FCB header required by NT
-    FSRTL_COMMON_FCB_HEADER         CommonFCBHeader;
+    FSRTL_ADVANCED_FCB_HEADER       CommonFCBHeader;
     SECTION_OBJECT_POINTERS         SectionObject;
     ERESOURCE                       MainResource;
     ERESOURCE                       PagingIoResource;
@@ -498,7 +498,7 @@ typedef struct _RFSD_VCB {
     // FCB header required by NT
     // The VCB is also used as an FCB for file objects
     // that represents the volume itself
-    FSRTL_COMMON_FCB_HEADER     Header;
+    FSRTL_ADVANCED_FCB_HEADER   Header;
     SECTION_OBJECT_POINTERS     SectionObject;
     ERESOURCE                   MainResource;
     ERESOURCE                   PagingIoResource;
@@ -530,6 +530,9 @@ typedef struct _RFSD_VCB {
     
     // Pointer to the VPB in the target device object
     PVPB                        Vpb;
+
+    // Named by the header, as in an FCB
+    FAST_MUTEX                  HeaderMutex;
 
     // The FileObject of Volume used to lock the volume
     PFILE_OBJECT                LockFile;
@@ -636,7 +639,7 @@ typedef struct _RFSD_VCB {
 typedef struct _RFSD_FCB {
     
     // FCB header required by NT
-    FSRTL_COMMON_FCB_HEADER         Header;
+    FSRTL_ADVANCED_FCB_HEADER       Header;
     SECTION_OBJECT_POINTERS         SectionObject;
     ERESOURCE                       MainResource;
     ERESOURCE                       PagingIoResource;
@@ -673,6 +676,9 @@ typedef struct _RFSD_FCB {
     // Hint block for next allocation
     ULONG                           BlkHint;
     
+    // Windows takes it when a program maps the file for writing
+    FAST_MUTEX                      HeaderMutex;
+
     // Vcb
 
     PRFSD_VCB                       Vcb;
