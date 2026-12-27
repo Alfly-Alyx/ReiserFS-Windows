@@ -61,12 +61,19 @@ NTSTATUS RfsdReadDisk(PRFSD_VCB Vcb, ULONGLONG Offset, ULONG Size, PVOID Buffer,
 
 int k_mount(void)
 {
+    RfsdFreeReplay(&TestVcb);
     TestVcb.SuperBlock = RfsdLoadSuper(&TestVcb, FALSE);
     if (!TestVcb.SuperBlock || !SuperblockContainsMagicKey(TestVcb.SuperBlock))
         return 0;
     TestVcb.BlockSize = TestVcb.SuperBlock->s_blocksize;
     TestVcb.Header.FileSize.QuadPart = (LONGLONG) TestVcb.SuperBlock->s_blocks_count * TestVcb.BlockSize;
-    return 1;
+    return NT_SUCCESS(RfsdReplayJournal(&TestVcb, TestVcb.SuperBlock));
+}
+
+/* Pour comparer avec un autre outil : bloc du disque lu a la place de Block. */
+unsigned long k_map(unsigned long Block)
+{
+    return RfsdMapBlock(&TestVcb, Block);
 }
 
 /* Renvoie le code NTSTATUS. *Size recoit la taille lue dans les metadonnees. */

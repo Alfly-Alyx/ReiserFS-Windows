@@ -109,6 +109,47 @@ os.makedirs(out, exist_ok=True)
 with open(os.path.join(out, "reiserfs.img"), "wb") as f:
     f.write(image)
 
+# La meme image arrachee : l'arbre n'est bon que dans le journal
+J_FIRST, J_SIZE = 90, 20
+MAGIC = b"ReIsErLB"
+
+
+def log(img, offset, trans, mount, blocks, commit=True):
+    """blocks : liste de (bloc du volume, contenu). Renvoie la position suivante."""
+    where = lambda n: (J_FIRST + (offset + n) % J_SIZE) * BS
+    desc = bytearray(BS)
+    struct.pack_into("<III%dI" % len(blocks), desc, 0, trans, len(blocks), mount, *[b for b, _ in blocks])
+    desc[BS - 12:BS - 4] = MAGIC
+    img[where(0):where(0) + BS] = desc
+    for i, (_, data) in enumerate(blocks):
+        img[where(1 + i):where(1 + i) + BS] = data
+    if commit:
+        img[where(1 + len(blocks)):where(1 + len(blocks)) + 8] = struct.pack("<II", trans, len(blocks))
+    return (offset + len(blocks) + 2) % J_SIZE
+
+
+def torn_image():
+    img = bytearray(image)
+    good = lambda n: bytes(image[n * BS:(n + 1) * BS])
+    junk = b"\xA5" * BS
+    new_sb = bytearray(sb)
+    struct.pack_into("<IIIIII", new_sb, 12, J_FIRST, 0, J_SIZE, 8, 1, 8)
+    old_sb = bytearray(new_sb)
+    struct.pack_into("<I", old_sb, 8, 99)               # racine fausse, corrigee par le journal
+    data_block = FIRST_DATA                             # bloc de donnees du fichier 10
+    for n in (ROOT, LEAF1, LEAF2, data_block):
+        img[n * BS:(n + 1) * BS] = junk
+    img[65536:65536 + 76] = old_sb
+    struct.pack_into("<III", img, (J_FIRST + J_SIZE) * BS, 6, 14, 3)
+    log(img, 0, 2, 2, [(ROOT, junk)])                   # ancienne transaction, a ignorer
+    pos = log(img, 14, 7, 3, [(LEAF1, junk), (LEAF2, good(LEAF2)), (data_block, good(data_block))])
+    # la suivante passe par la fin de la zone et reprend au debut
+    pos = log(img, pos, 8, 3, [(ROOT, good(ROOT)), (LEAF1, good(LEAF1)),
+                               (16, bytes(new_sb) + bytes(BS - 76))])
+    log(img, pos, 9, 3, [(ROOT, junk), (LEAF2, junk)], commit=False)    # coupee avant la fin
+    return img
+
+
 # groupe, objet, taille annoncee, position, longueur demandee
 cases = []
 for obj in (10, 11, 13):
@@ -121,6 +162,15 @@ cases += [("abime", 14, 0, 100)]
 with open(os.path.join(out, "cases.txt"), "w") as f:
     for group, obj, off, length in cases:
         f.write("%s %d %d %d %d\n" % (group, obj, len(files[obj]), off, length))
-for obj, data in files.items():
-    with open(os.path.join(out, "%d.bin" % obj), "wb") as f:
-        f.write(data)
+torn = os.path.join(out, "journal")
+os.makedirs(torn, exist_ok=True)
+with open(os.path.join(torn, "reiserfs.img"), "wb") as f:
+    f.write(torn_image())
+with open(os.path.join(torn, "cases.txt"), "w") as f:
+    for group, obj, off, length in cases:
+        if group != "abime":
+            f.write("journal %d %d %d %d\n" % (obj, len(files[obj]), off, length))
+for d in (out, torn):
+    for obj, data in files.items():
+        with open(os.path.join(d, "%d.bin" % obj), "wb") as f:
+            f.write(data)

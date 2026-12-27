@@ -339,7 +339,7 @@ RfsdLoadBlock (
 
     PAGED_CODE();
 
-    Offset = (LONGLONG) dwBlk;
+    Offset = (LONGLONG) RfsdMapBlock(Vcb, dwBlk);
     Offset = Offset * Vcb->BlockSize;
 
     // The cache manager must not be asked for data after the end of the volume.

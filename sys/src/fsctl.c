@@ -730,6 +730,11 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
 		Vcb->GroupDesc = NULL;						// NOTE: GroupDesc is not used for ReiserFS.  Setting it to NULL will keep other code from barfing.
 		// Vcb->SectorBits = RFSDLog(SECTOR_SIZE);	// NOTE: SectorBits are unused for ReiserFS
         
+		Status = RfsdReplayJournal(Vcb, RfsdSb);
+		if (!NT_SUCCESS(Status)) {
+			__leave;
+		}
+
 		Status = RfsdInitializeVcb(IrpContext, Vcb, RfsdSb, TargetDeviceObject, 
                     VolumeDeviceObject, IoStackLocation->Parameters.MountVolume.Vpb);
 
@@ -768,6 +773,7 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             }
 
             if (VolumeDeviceObject) {
+                RfsdFreeReplay((PRFSD_VCB) VolumeDeviceObject->DeviceExtension);
                 IoStackLocation->Parameters.MountVolume.Vpb->DeviceObject = NULL;
                 IoDeleteDevice(VolumeDeviceObject);
             }
