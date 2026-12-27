@@ -18,7 +18,6 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 /* DEFINITIONS *************************************************************/
 
-static BOOLEAN RfsdIsTreeBlockValid(IN PRFSD_VCB Vcb, IN PUCHAR pBlockBuffer);
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, RfsdIsTreeBlockValid)
@@ -33,7 +32,7 @@ static BOOLEAN RfsdIsTreeBlockValid(IN PRFSD_VCB Vcb, IN PUCHAR pBlockBuffer);
  Checks that everything the other functions follow inside a block of the tree stays within the block.
  On a damaged volume the block can contain anything.
 */
-static BOOLEAN
+BOOLEAN
 RfsdIsTreeBlockValid(
 	IN	PRFSD_VCB			Vcb,
 	IN	PUCHAR				pBlockBuffer)

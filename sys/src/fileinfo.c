@@ -553,6 +553,13 @@ RfsdSetInformation (IN PRFSD_IRP_CONTEXT IrpContext)
         
         Buffer = Irp->AssociatedIrp.SystemBuffer;
 
+#if RFSD_JOURNAL_WRITE
+        if (!IsFlagOn(Vcb->Flags, VCB_READ_ONLY) && FileInformationClass != FilePositionInformation) {
+            Status = RfsdChangeInformation(IrpContext);
+            __leave;
+        }
+#endif
+
         if (IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
 
             if (FileInformationClass == FileDispositionInformation ||

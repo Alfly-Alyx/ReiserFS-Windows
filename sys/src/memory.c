@@ -1320,6 +1320,7 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
         ExInitializeResourceLite(&Vcb->PagingIoResource);
 
         ExInitializeResourceLite(&Vcb->McbResource);
+        ExInitializeResourceLite(&Vcb->TreeResource);
         
         VcbResourceInitialized = TRUE;
 
@@ -1593,6 +1594,8 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
             if (VcbResourceInitialized) {
                 ExDeleteResourceLite(&Vcb->MainResource);
                 ExDeleteResourceLite(&Vcb->PagingIoResource);
+                ExDeleteResourceLite(&Vcb->McbResource);
+                ExDeleteResourceLite(&Vcb->TreeResource);
             }
         }
     }
@@ -1666,6 +1669,8 @@ RfsdFreeVcb (IN PRFSD_VCB Vcb )
     RfsdFreeReplay(Vcb);
 
     ExDeleteResourceLite(&Vcb->McbResource);
+
+    ExDeleteResourceLite(&Vcb->TreeResource);
 
     ExDeleteResourceLite(&Vcb->PagingIoResource);
 

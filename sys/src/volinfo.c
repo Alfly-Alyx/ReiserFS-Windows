@@ -209,7 +209,8 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                 
                 FsAttrInfo->FileSystemAttributes =
                     FILE_CASE_SENSITIVE_SEARCH | FILE_CASE_PRESERVED_NAMES |
-                    FILE_SUPPORTS_REPARSE_POINTS;
+                    FILE_SUPPORTS_REPARSE_POINTS |
+                    (IsFlagOn(Vcb->Flags, VCB_READ_ONLY) ? FILE_READ_ONLY_VOLUME : FILE_SUPPORTS_HARD_LINKS);
                 
                 FsAttrInfo->MaximumComponentNameLength = RFSD_NAME_LEN;
                 

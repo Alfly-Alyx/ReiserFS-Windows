@@ -21,32 +21,6 @@
 
 /* DEFINITIONS **************************************************************/
 
-#define JOURNAL_DESC_MAGIC      "ReIsErLB"
-#define JOURNAL_MAGIC_FROM_END  12          // The magic starts 12 bytes before the end
-
-typedef struct _RFSD_JOURNAL_HEADER {       // In the block that follows the circular area
-    ULONG   LastFlushedTransaction;         // Transactions up to this one are in place
-    ULONG   FirstUnflushedOffset;           // Where the next one starts
-    ULONG   MountId;
-} RFSD_JOURNAL_HEADER, *PRFSD_JOURNAL_HEADER;
-
-typedef struct _RFSD_JOURNAL_DESC {
-    ULONG   TransactionId;
-    ULONG   Length;                         // Number of logged blocks
-    ULONG   MountId;
-    ULONG   RealBlock[1];                   // Continued in the commit block
-} RFSD_JOURNAL_DESC, *PRFSD_JOURNAL_DESC;
-
-typedef struct _RFSD_JOURNAL_COMMIT {
-    ULONG   TransactionId;
-    ULONG   Length;
-    ULONG   RealBlock[1];
-} RFSD_JOURNAL_COMMIT, *PRFSD_JOURNAL_COMMIT;
-
-// Number of real blocks in the description block
-#define JOURNAL_TRANS_HALF(BlockSize) \
-    (((BlockSize) - FIELD_OFFSET(RFSD_JOURNAL_DESC, RealBlock) - JOURNAL_MAGIC_FROM_END) / sizeof(ULONG))
-
 static int __cdecl RfsdCompareReplay(const void *a, const void *b);
 
 #ifdef ALLOC_PRAGMA
@@ -129,6 +103,8 @@ RfsdReplayJournal (IN PRFSD_VCB Vcb, IN OUT PRFSD_SUPER_BLOCK Sb)
 
     Vcb->Replay = NULL;
     Vcb->ReplayCount = 0;
+    Vcb->JournalReady = FALSE;
+    Vcb->JournalTransaction = 0;
 
     if (Size == 0) {
         return STATUS_SUCCESS;
@@ -267,6 +243,11 @@ RfsdReplayJournal (IN PRFSD_VCB Vcb, IN OUT PRFSD_SUPER_BLOCK Sb)
 
         RfsdPrint((DBG_INFO, "RfsdReplayJournal: %u blocks read from the journal\n", Kept));
     }
+
+    // Where RfsdStartWriting goes on.  Linux numbers its first transaction and mount 10.
+    Vcb->JournalOffset = Offset;
+    Vcb->JournalTransaction = Expected ? Expected : 10;
+    Vcb->JournalMountId = Expected ? MountId : 9;
 
     Status = STATUS_SUCCESS;
 

@@ -1,0 +1,798 @@
+/*
+ * Creer, agrandir, raccourcir, renommer et supprimer, au hasard, puis couper a tout moment.
+ * Inclus par host.c.
+ *
+ * Un modele en memoire dit ce que le volume doit contenir apres chaque operation. Apres une
+ * coupure, le volume doit etre exactement dans l'etat d'avant ou d'apres l'operation coupee.
+ *
+ * Deux noms d'un meme fichier sont deux noeuds avec la meme cle et les memes donnees. Un lien
+ * symbolique contient le chemin d'un autre noeud : rien de ce qu'on lui fait ne doit toucher ce noeud.
+ */
+
+unsigned long k_free(void);
+void k_rewind(void);
+unsigned long k_links(const unsigned long *);
+long k_lookup(const unsigned long *, const char *, unsigned long *);
+long k_create(const unsigned long *, const char *, int, unsigned long, unsigned long *);
+long k_symlink(const unsigned long *, const char *, const char *, unsigned long, unsigned long *);
+long k_hardlink(const unsigned long *, const unsigned long *, const char *, int, unsigned long);
+unsigned long k_type(const unsigned long *);
+long k_remove(const unsigned long *, const char *, unsigned long);
+long k_rename(const unsigned long *, const char *, const unsigned long *, const char *, int, unsigned long);
+long k_resize(const unsigned long *, unsigned __int64, unsigned long);
+
+#define NOT_FOUND       ((long) 0xC0000034)
+#define COLLISION       ((long) 0xC0000035)
+#define NOT_EMPTY       ((long) 0xC0000101)
+#define BAD_PARAMETER   ((long) 0xC000000D)
+#define IS_DIRECTORY    ((long) 0xC00000BA)
+
+enum { NODES = 160, OPS = 500, TREE_CUTS = 2500, ADOPTED = 25, FILE_MAX = 300000, NAME = 256 };
+
+typedef struct {
+    char alive, is_dir, is_link, fixed; /* fixed : deja dans l'image, reste en place */
+    int parent;
+    char name[NAME];
+    unsigned long key[2], size;
+    unsigned char *data;            /* jamais modifie : chaque etat garde le sien */
+} NODE;
+
+typedef struct { int file; unsigned long offset, length; const char *what; } OP;
+
+static NODE Model[NODES];
+static NODE (*States)[NODES];
+static OP Ops[OPS + 2];
+static int SameFile;
+
+/* --- Controle de l'arbre et des tables de blocs ----------------------------------- */
+
+typedef struct { unsigned long dir, obj; unsigned __int64 offset; unsigned long type; } KEY;
+
+static unsigned char *Used;
+static unsigned long BlockSize, Blocks, TreeBlocks;
+static const char *TreeError;
+static unsigned long TreeErrorBlock;
+
+#define U16(p) (*(const unsigned short *) (p))
+#define U32(p) (*(const unsigned long *) (p))
+#define U64(p) (*(const unsigned __int64 *) (p))
+
+static const unsigned char *block_at(unsigned long b)
+{
+    return Memory + (unsigned __int64) k_map(b) * BlockSize;
+}
+
+static int tree_error(unsigned long block, const char *what)
+{
+    if (!TreeError) { TreeError = what; TreeErrorBlock = block; }
+    return 0;
+}
+
+static KEY read_key(const unsigned char *p)
+{
+    KEY k;
+    unsigned long type = (unsigned long) (U64(p + 8) >> 60);
+    k.dir = U32(p);
+    k.obj = U32(p + 4);
+    if (type >= 1 && type <= 3) {
+        k.offset = U64(p + 8) & 0x0FFFFFFFFFFFFFFFULL;
+        k.type = type;
+    } else {
+        k.offset = U32(p + 8);
+        k.type = U32(p + 12) == 0 ? 0 : U32(p + 12) == 0xFFFFFFFE ? 1 : U32(p + 12) == 0xFFFFFFFF ? 2 : U32(p + 12) == 500 ? 3 : 15;
+    }
+    return k;
+}
+
+static int compare_keys(const KEY *a, const KEY *b)
+{
+    if (a->dir != b->dir) return a->dir < b->dir ? -1 : 1;
+    if (a->obj != b->obj) return a->obj < b->obj ? -1 : 1;
+    if (a->offset != b->offset) return a->offset < b->offset ? -1 : 1;
+    return a->type == b->type ? 0 : a->type < b->type ? -1 : 1;
+}
+
+static int use_block(unsigned long b)
+{
+    if (b >= Blocks || (Used[b / 8] >> (b % 8) & 1)) return 0;
+    Used[b / 8] |= 1 << (b % 8);
+    return 1;
+}
+
+/* left : cle exacte du premier element ; right : cle que tout doit preceder */
+static int walk(unsigned long b, unsigned long level, const KEY *left, const KEY *right, unsigned long size)
+{
+    const unsigned char *p;
+    unsigned long n, i, j, used;
+    KEY k, before, next;
+
+    if (!use_block(b)) return tree_error(b, "bloc utilise deux fois");
+    TreeBlocks++;
+    p = block_at(b);
+    n = U16(p + 2);
+    used = BlockSize - 24 - U16(p + 4);
+    if (U16(p) != level) return tree_error(b, "niveau");
+    if (size && used != size) return tree_error(b, "taille notee dans le parent");
+
+    if (level > 1) {
+        if (n < 1) return tree_error(b, "noeud avec un seul enfant");
+        if (used != n * 16 + (n + 1) * 8) return tree_error(b, "place libre du noeud");
+        for (i = 0; i <= n; i++) {
+            const unsigned char *ref = p + 24 + n * 16 + i * 8;
+            if (i > 0) k = read_key(p + 24 + (i - 1) * 16);
+            if (i < n) next = read_key(p + 24 + i * 16);
+            if (i > 0 && i < n && compare_keys(&k, &next) >= 0) return tree_error(b, "ordre des cles");
+            if (!walk(U32(ref), level - 1, i > 0 ? &k : left, i < n ? &next : right, U16(ref + 4))) return 0;
+        }
+        return 1;
+    }
+
+    if (n < 1) return tree_error(b, "feuille vide");
+    for (j = 0, i = 0; i < n; i++) {
+        const unsigned char *h = p + 24 + i * 24, *body;
+        unsigned long len = U16(h + 18), location = U16(h + 20);
+        k = read_key(h);
+        if (location + len != (i ? U16(h - 24 + 20) : BlockSize)) return tree_error(b, "place d'un element");
+        body = p + location;
+        j += 24 + len;
+        if (i == 0 && left && compare_keys(&k, left)) return tree_error(b, "cle de gauche");
+        if (i == n - 1 && right && compare_keys(&k, right) >= 0) return tree_error(b, "cle de droite");
+        if (i > 0) {
+            if (compare_keys(&before, &k) >= 0) return tree_error(b, "ordre des elements");
+            if (before.dir == k.dir && before.obj == k.obj && before.type == k.type) return tree_error(b, "elements a reunir");
+        }
+        before = k;
+        if (k.type == 1) {
+            unsigned long u;
+            for (u = 0; u < len / 4; u++)
+                if (U32(body + u * 4) && !use_block(U32(body + u * 4))) return tree_error(b, "bloc de donnees utilise deux fois");
+        }
+        if (k.type == 3) {
+            unsigned long u, count = U16(h + 16), end = len, last = 0;
+            if (!count || U32(body) != k.offset) return tree_error(b, "cle du dossier");
+            for (u = 0; u < count; u++) {
+                unsigned long at = U16(body + u * 16 + 12);
+                if (at >= end || U32(body + u * 16) <= last) return tree_error(b, "entrees du dossier");
+                last = U32(body + u * 16);
+                end = at;
+            }
+            if (end != count * 16) return tree_error(b, "noms du dossier");
+        }
+    }
+    return j == used || tree_error(b, "place libre de la feuille");
+}
+
+/* Tout l'arbre, puis les blocs utilises compares aux tables et au compte du super bloc. */
+static int check_tree(const char *when)
+{
+    const unsigned char *sb;
+    unsigned long i, b, bits, freed = 0, journal;
+
+    BlockSize = U16(Memory + 65536 + 44);
+    sb = block_at(65536 / BlockSize) + 65536 % BlockSize;
+    Blocks = U32(sb);
+    bits = BlockSize * 8;
+    if (!Used) Used = malloc(Blocks / 8 + 1);
+    memset(Used, 0, Blocks / 8 + 1);
+    TreeError = NULL;
+    TreeBlocks = 0;
+    for (b = 0; b <= 65536 / BlockSize; b++) use_block(b);
+    use_block(65536 / BlockSize + 1);
+    for (b = bits; b < Blocks; b += bits) use_block(b);
+    journal = U32(sb + 12);
+    for (i = 0; i <= U32(sb + 20); i++) use_block(journal + i);
+
+    if (walk(U32(sb + 8), U16(sb + 68) - 1, NULL, NULL, 0)) {
+        for (b = 0; b < Blocks; b++) {
+            const unsigned char *map = block_at(b < bits ? 65536 / BlockSize + 1 : b - b % bits);
+            int used = map[b % bits / 8] >> (b % 8) & 1;
+            if (!used) freed++;
+            if (used != (Used[b / 8] >> (b % 8) & 1)) { tree_error(b, used ? "bloc perdu" : "bloc utilise mais libre"); break; }
+        }
+        if (!TreeError && freed != U32(sb + 4)) tree_error(freed, "compte des blocs libres");
+    }
+    if (TreeError) printf("  ECHEC  %s : %s (bloc %lu)\n", when, TreeError, TreeErrorBlock);
+    return !TreeError;
+}
+
+/* --- Modele ------------------------------------------------------------------------ */
+
+static char Why[400];
+
+static int find_node(const NODE *m, int parent, const char *name)
+{
+    int i;
+    for (i = 1; i < NODES; i++)
+        if (m[i].alive && m[i].parent == parent && !strcmp(m[i].name, name)) return i;
+    return 0;
+}
+
+static int is_same(const NODE *a, const NODE *b)
+{
+    return a->key[0] == b->key[0] && a->key[1] == b->key[1];
+}
+
+static int check_content(const NODE *n, const OP *torn, const NODE *after)
+{
+    static unsigned char *buffer;
+    unsigned __int64 size = 0;
+    unsigned long got = 0, k;
+    long status;
+    if (!buffer) buffer = malloc(FILE_MAX * 2);
+    status = k_read(n->key[0], n->key[1], 0, buffer, n->size ? n->size : 1, &size, &got);
+    if (size != n->size || (n->size && (status < 0 || got != n->size))) {
+        snprintf(Why, sizeof(Why), "%s : taille %lu au lieu de %lu, statut %08lx", n->name, (unsigned long) size, n->size, status);
+        return 0;
+    }
+    if (n->size && memcmp(buffer, n->data, n->size)) {
+        for (k = 0; k < n->size; k++)
+            if (buffer[k] != n->data[k] &&
+                !(torn && k >= torn->offset && k < torn->offset + torn->length && k < after->size && buffer[k] == after->data[k])) {
+                snprintf(Why, sizeof(Why), "%s : contenu faux a l'octet %lu", n->name, k);
+                return 0;
+            }
+    }
+    return 1;
+}
+
+/* Le volume est-il exactement `m` ? `other` : l'autre etat possible, dont les noms doivent
+ * manquer.  `torn` : l'ecriture `op` peut etre faite en partie. */
+static int is_model(const NODE *m, const NODE *other, const OP *op, int torn, int all)
+{
+    unsigned long key[2];
+    long status;
+    int i, target = op->file;
+    for (i = 1; i < NODES; i++) {
+        const NODE *n = &m[i];
+        if (n->alive) {
+            status = k_lookup(m[n->parent].key, n->name, key);
+            if (status < 0 || key[0] != n->key[0] || key[1] != n->key[1]) {
+                snprintf(Why, sizeof(Why), "%s : introuvable, statut %08lx", n->name, status);
+                return 0;
+            }
+            if (!n->fixed) {
+                unsigned long links = n->is_dir ? 2 : 1;
+                int j;
+                for (j = 1; j < NODES; j++) if (m[j].alive && j != i && (n->is_dir ? m[j].is_dir && m[j].parent == i : is_same(&m[j], n))) links++;
+                if (k_type(key) != (n->is_dir ? 0x4000u : n->is_link ? 0xA000u : 0x8000u)) {
+                    snprintf(Why, sizeof(Why), "%s : type %lx", n->name, k_type(key));
+                    return 0;
+                }
+                if (k_links(key) != links) {
+                    snprintf(Why, sizeof(Why), "%s : %lu liens au lieu de %lu", n->name, k_links(key), links);
+                    return 0;
+                }
+            }
+            if (!n->is_dir) {
+                int written = target > 0 && is_same(n, &m[target]);
+                if ((all || i == target || written || next_random() % 16 == 0) &&
+                    !check_content(n, written && torn ? op : NULL, &other[i])) return 0;
+            }
+        }
+        n = &other[i];
+        if (n->alive && m[n->parent].alive && m[n->parent].key[1] == other[n->parent].key[1] && !find_node(m, n->parent, n->name)) {
+            status = k_lookup(m[n->parent].key, n->name, key);
+            if (status != NOT_FOUND) {
+                snprintf(Why, sizeof(Why), "%s : ne devrait plus exister, statut %08lx", n->name, status);
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/* Des noms de toutes tailles. "bn" et "cc" donnent le meme r5 : un nom sur trois a des jumeaux. */
+static void make_name(char *name)
+{
+    unsigned long i, len;
+    if (next_random() % 3 == 0) {
+        strcpy(name, "jumeau");
+        for (i = 0; i < 5; i++) strcat(name, next_random() % 2 ? "bn" : "cc");
+        return;
+    }
+    len = next_random() % 5 == 0 ? 100 + next_random() % 156 : 1 + next_random() % 40;
+    for (i = 0; i < len; i++) name[i] = "abcdefghijklmnopqrstuvwxyzABCDEF0123456789._- \xC3\xA9"[next_random() % 48];
+    name[len] = 0;
+    if (name[0] == '.') name[0] = 'x';
+}
+
+static int pick(int is_dir, int movable)
+{
+    int tries, i;
+    for (tries = 0; tries < 2000; tries++) {
+        i = (int) (next_random() % NODES);
+        if (Model[i].alive && Model[i].is_dir == is_dir && !(movable && Model[i].fixed)) return i;
+    }
+    return is_dir ? 0 : -1;
+}
+
+/* Un fichier ordinaire, qui peut etre ecrit */
+static int pick_file(void)
+{
+    int tries, i;
+    for (tries = 0; tries < 100; tries++) if ((i = pick(0, 0)) >= 0 && !Model[i].is_link) return i;
+    return -1;
+}
+
+/* Toutes les entrees du fichier changent ensemble */
+static void set_data(const NODE *file, unsigned long size, unsigned char *data)
+{
+    NODE same = *file;
+    int i;
+    for (i = 1; i < NODES; i++) if (Model[i].alive && !Model[i].is_dir && is_same(&Model[i], &same)) { Model[i].size = size; Model[i].data = data; }
+}
+
+static int free_node(void)
+{
+    int i;
+    for (i = 1; i < NODES && Model[i].alive; i++);
+    return i < NODES ? i : 0;
+}
+
+static int is_inside(int node, int dir)
+{
+    for (; node; node = Model[node].parent) if (node == dir) return 1;
+    return dir == 0;
+}
+
+/* Une operation au hasard, sur le volume et sur le modele. `limit` : taille des ecritures. */
+static int random_op(int step, unsigned long limit)
+{
+    OP *op = &Ops[step <= OPS ? step : 0];
+    unsigned long time = FIRST_TIME + step, what = next_random() % 100, i;
+    char name[NAME];
+    long status, expected = 0;
+    int node, dir, target;
+
+    memset(op, 0, sizeof(*op));
+    make_name(name);
+    if (next_random() % 2) k_rewind();
+    if (step <= 5) what = 65;           /* d'abord des fichiers qui ont leur fin dans l'arbre */
+
+    if (what < 25 && next_random() % 3 == 0) {          /* lien physique, vers un fichier ou un lien symbolique */
+        int replace = next_random() % 2;
+        op->what = "lien physique";
+        i = next_random() % 20 == 0 ? pick(1, 1) : pick(0, 0);
+        node = free_node();
+        if ((int) i <= 0 || !node) return 1;
+        dir = pick(1, 0);
+        if (next_random() % 4 == 0) {
+            target = pick(0, 1);
+            if (target > 0) { dir = Model[target].parent; strcpy(name, Model[target].name); }
+        }
+        target = find_node(Model, dir, name);
+        if (Model[i].is_dir) expected = IS_DIRECTORY;
+        else if (target && (!replace || Model[target].is_dir)) expected = COLLISION;
+        status = k_hardlink(Model[i].key, Model[dir].key, name, replace, time);
+        if (!expected && status >= 0 && !(target && is_same(&Model[target], &Model[i]))) {
+            if (target) Model[target].alive = 0;
+            Model[node] = Model[i];
+            Model[node].fixed = 0;
+            Model[node].parent = dir;
+            strcpy(Model[node].name, name);
+        }
+    } else if (what < 25 && next_random() % 3 == 0) {   /* lien symbolique, casse ou non */
+        static char path[4096];
+        op->what = "lien symbolique";
+        dir = pick(1, 0);
+        node = free_node();
+        if (!node) return 1;
+        i = next_random() % NODES;
+        snprintf(path, sizeof(path), "%s%s", next_random() % 2 ? "/" : "../", Model[i].name[0] ? Model[i].name : ".");
+        if (next_random() % 5 == 0) {
+            unsigned long length = 1 + next_random() % 3976;
+            memset(path, 'l', length);
+            path[length] = 0;
+        }
+        if (find_node(Model, dir, name)) expected = COLLISION;
+        status = k_symlink(Model[dir].key, name, path, time, Model[node].key);
+        if (status >= 0 && !expected) {
+            Model[node].alive = Model[node].is_link = 1;
+            Model[node].is_dir = Model[node].fixed = 0;
+            Model[node].parent = dir;
+            Model[node].size = (unsigned long) strlen(path);
+            Model[node].data = (unsigned char *) _strdup(path);
+            strcpy(Model[node].name, name);
+        }
+    } else if (what < 25) {                             /* creer */
+        int is_dir = next_random() % 4 == 0;
+        op->what = is_dir ? "nouveau dossier" : "nouveau fichier";
+        dir = pick(1, 0);
+        node = free_node();
+        if (!node) return 1;
+        if (find_node(Model, dir, name)) expected = COLLISION;
+        status = k_create(Model[dir].key, name, is_dir, time, Model[node].key);
+        if (status >= 0 && !expected) {
+            Model[node].alive = 1;
+            Model[node].is_dir = (char) is_dir;
+            Model[node].is_link = Model[node].fixed = 0;
+            Model[node].parent = dir;
+            Model[node].size = 0;
+            Model[node].data = NULL;
+            strcpy(Model[node].name, name);
+        }
+    } else if (what < 60) {                             /* ecrire : dedans, a la suite, ou plus loin */
+        unsigned long offset, length, size;
+        unsigned char *data;
+        NODE *n;
+        op->what = "ecriture";
+        node = pick_file();
+        if (node < 0) return 1;
+        n = &Model[node];
+        offset = next_random() % 3 == 0 ? n->size : next_random() % (n->size + (next_random() % 4 ? 1 : 60000));
+        length = 1 + next_random() % (next_random() % 2 ? 500 : limit);
+        if (offset + length > FILE_MAX) return 1;
+        size = max(n->size, offset + length);
+        data = calloc(1, size);
+        if (!data) return 0;
+        if (n->size) memcpy(data, n->data, n->size);
+        for (i = 0; i < length; i++) data[offset + i] = (unsigned char) next_random();
+        op->offset = offset;
+        op->length = length;
+        status = k_write(n->key[0], n->key[1], offset, data + offset, length, time);
+        set_data(n, size, data);
+    } else if (what < 70) {                             /* changer la taille */
+        unsigned long size;
+        unsigned char *data = NULL;
+        NODE *n;
+        op->what = "taille";
+        node = pick_file();
+        if (node < 0) return 1;
+        n = &Model[node];
+        size = step <= 5 || next_random() % 4 == 0 ? 0 : next_random() % (n->size + (next_random() % 3 ? 1 : 80000));
+        if (size > FILE_MAX) return 1;
+        if (size) {
+            data = calloc(1, size);
+            if (!data) return 0;
+            if (n->size) memcpy(data, n->data, min(size, n->size));
+        }
+        status = k_resize(n->key, size, time);
+        set_data(n, size, data);
+    } else if (what < 85) {                             /* renommer, deplacer, remplacer */
+        int replace = next_random() % 2;
+        op->what = "renommage";
+        node = pick(next_random() % 3 == 0, 1);
+        if (node <= 0) return 1;
+        dir = next_random() % 2 ? Model[node].parent : pick(1, 0);
+        if (next_random() % 3 == 0) {
+            i = pick(0, 1);
+            if ((int) i > 0) { dir = Model[i].parent; strcpy(name, Model[i].name); }
+        }
+        if (next_random() % 4 == 0) {                   /* un nom a la place d'un autre nom du meme fichier */
+            int one, two;
+            for (one = 1; one < NODES; one++)
+                for (two = 1; two < NODES; two++)
+                    if (one != two && Model[one].alive && Model[two].alive && !Model[one].is_dir && is_same(&Model[one], &Model[two]) && next_random() % 3 == 0) {
+                        node = one;
+                        dir = Model[two].parent;
+                        strcpy(name, Model[two].name);
+                        op->what = "renommage sur le meme fichier";
+                        one = two = NODES;
+                    }
+        }
+        target = find_node(Model, dir, name);
+        if (Model[node].is_dir && dir != Model[node].parent && is_inside(dir, node)) expected = BAD_PARAMETER;
+        else if (target && target != node && (!replace || Model[node].is_dir || Model[target].is_dir)) expected = COLLISION;
+        status = k_rename(Model[Model[node].parent].key, Model[node].name, Model[dir].key, name, replace, time);
+        if (!expected && status >= 0) {
+            if (target && target != node) Model[target].alive = 0;
+            Model[node].parent = dir;
+            strcpy(Model[node].name, name);
+        }
+    } else {                                            /* supprimer */
+        op->what = "suppression";
+        node = pick(next_random() % 4 == 0, 1);
+        if (node <= 0) return 1;
+        for (i = 1; i < NODES; i++) if (Model[i].alive && Model[i].parent == node) expected = NOT_EMPTY;
+        status = k_remove(Model[Model[node].parent].key, Model[node].name, time);
+        if (!expected && status >= 0) Model[node].alive = 0;
+    }
+    if (status >= 0 && !strcmp(op->what, "renommage sur le meme fichier")) SameFile++;
+    op->file = node;
+    if (status != expected) {
+        printf("  ECHEC  operation %d, %s : statut %08lx au lieu de %08lx\n", step, op->what, status, expected);
+        return 0;
+    }
+    return 1;
+}
+
+/* Prend des fichiers de l'image avec leur chemin : ils ont des fins dans l'arbre. */
+static int adopt_files(const char *dir)
+{
+    char path[1024], line[4096], *part, *end;
+    unsigned long d, o, size, count = 0, row;
+    FILE *list, *names, *f;
+
+    memset(Model, 0, sizeof(Model));
+    Model[0].alive = Model[0].is_dir = Model[0].fixed = 1;
+    Model[0].key[0] = 1;
+    Model[0].key[1] = 2;
+    snprintf(path, sizeof(path), "%s\\fichiers.txt", dir);
+    list = fopen(path, "r");
+    snprintf(path, sizeof(path), "%s\\SHA256.txt", dir);
+    names = fopen(path, "r");
+    if (!list || !names) return 0;
+    for (row = 0; count < ADOPTED && fscanf(list, "%lu %lu %lu", &d, &o, &size) == 3 && fgets(line, sizeof(line), names); row++) {
+        int parent = 0, node = 0;
+        if (row % 37 || !size || size > FILE_MAX / 2) continue;
+        line[strcspn(line, "\r\n")] = 0;
+        part = strchr(line, '/');
+        for (; part && *part; part = end) {
+            part++;
+            end = strchr(part, '/');
+            if (end) *end = 0;
+            node = find_node(Model, parent, part);
+            if (!node) {
+                node = free_node();
+                if (!node) return 0;
+                strcpy(Model[node].name, part);
+                Model[node].parent = parent;
+                Model[node].alive = 1;
+                Model[node].is_dir = Model[node].fixed = end != NULL;
+                if (k_lookup(Model[parent].key, part, Model[node].key) < 0) { printf("  ECHEC  %s introuvable\n", part); return 0; }
+            }
+            parent = node;
+            if (end) *end = '/';
+        }
+        if (Model[node].key[0] != d || Model[node].key[1] != o) { printf("  ECHEC  %s : mauvais objet\n", Model[node].name); return 0; }
+        snprintf(path, sizeof(path), "%s\\%lu_%lu.bin", dir, d, o);
+        f = fopen(path, "rb");
+        Model[node].size = size;
+        Model[node].data = malloc(size);
+        if (!f || !Model[node].data || fread(Model[node].data, 1, size, f) != size) return 0;
+        fclose(f);
+        count++;
+    }
+    fclose(list);
+    fclose(names);
+    return count > 0;
+}
+
+static int load_image(const char *image)
+{
+    FILE *f = fopen(image, "rb");
+    unsigned long *sb, *header;
+    if (!f) return 0;
+    _fseeki64(f, 0, SEEK_END);
+    MemorySize = (size_t) _ftelli64(f);
+    rewind(f);
+    Memory = malloc(MemorySize);
+    if (!Memory || fread(Memory, 1, MemorySize, f) != MemorySize) return 0;
+    fclose(f);
+    sb = (unsigned long *) (Memory + 65536);
+    header = (unsigned long *) (Memory + (unsigned __int64) (sb[3] + sb[5]) * *(unsigned short *) (Memory + 65536 + 44));
+    if (header[1] < sb[5] - 300) header[1] = sb[5] - 300;     /* passer par la fin du journal */
+    return k_mount();
+}
+
+static int fsck_now(const char *fsck, const char *when)
+{
+    int status = fsck ? run_fsck(fsck, "arbre.img") : 0;
+    if (status) printf("  ECHEC  reiserfsck, %s : code %d\n", when, status);
+    return !status;
+}
+
+static int check_changes(const char *image, const char *dir, const char *fsck)
+{
+    unsigned long *cuts, log_count, base, i, j, checked = 0, again = 0, before = 0, after = 0;
+    REQUEST *log;
+    char when[80];
+    int step;
+    long allocated;
+
+    if (!load_image(image) || !adopt_files(dir)) { printf("  ECHEC  image illisible\n"); return 2; }
+    States = malloc((OPS + 2) * sizeof(*States));
+    if (!States || !check_tree("avant de commencer")) return 1;
+    Step = 0;
+    if (k_start() < 0) return 1;
+    allocated = Allocated;
+    memcpy(States[0], Model, sizeof(Model));
+    for (step = 1; step <= OPS; step++) {
+        Step = Seed = step;
+        if (!random_op(step, 40000)) return 1;
+        snprintf(when, sizeof(when), "operation %d, %s", step, Ops[step].what);
+        if (!check_tree(when)) return 1;
+        if (Allocated != allocated) { printf("  ECHEC  %s : %ld blocs de memoire non rendus\n", when, Allocated - allocated); return 1; }
+        memcpy(States[step], Model, sizeof(Model));
+        if (!is_model(Model, States[step - 1], &Ops[step], 0, 0)) { printf("  ECHEC  %s : %s\n", when, Why); return 1; }
+    }
+    memcpy(States[OPS + 1], Model, sizeof(Model));
+    Ops[OPS + 1].what = "arret";
+    Step = OPS + 1;
+    if (k_stop() < 0 || !k_mount() || !is_model(Model, Model, &Ops[0], 0, 1)) { printf("  ECHEC  etat final : %s\n", Why); return 1; }
+    if (!fsck_now(fsck, "etat final")) return 1;
+    log = Requests;
+    log_count = RequestCount;
+    printf("  %d operations, dont %d renommages sur le meme fichier, %lu demandes au disque\n", OPS, SameFile, log_count);
+
+    for (i = log_count; i-- > 0; )
+        if (log[i].size) memcpy(Memory + log[i].offset, log[i].old, log[i].size);
+    Requests = NULL;
+    RequestCount = RequestMax = 0;
+
+    cuts = malloc(TREE_CUTS * sizeof(*cuts));
+    for (i = 0; i < TREE_CUTS; i++) {
+        unsigned long c = next_random() % (log_count + 1);
+        for (j = i; j > 0 && cuts[j - 1] > c; j--) cuts[j] = cuts[j - 1];
+        cuts[j] = c;
+    }
+    for (base = 0, i = 0; i < TREE_CUTS; i++) {
+        unsigned long safe = cuts[i];
+        const NODE *a, *b, *now;
+
+        while (safe > 0 && log[safe - 1].size) safe--;
+        for (; base < safe; base++)
+            if (log[base].size) memcpy(Memory + log[base].offset, log[base].data, log[base].size);
+        step = cuts[i] < log_count ? log[cuts[i]].step : OPS + 1;
+        a = States[step ? step - 1 : 0];
+        b = States[step];
+        Seed = i;
+        for (j = safe; j < cuts[i]; j++) write_torn(&log[j]);
+
+        snprintf(when, sizeof(when), "coupure %lu, operation %d, %s", cuts[i], step, Ops[step].what ? Ops[step].what : "depart");
+        if (!k_mount() || !check_tree(when)) { printf("  ECHEC  %s\n", when); return 1; }
+        if (is_model(b, a, &Ops[step], 0, i % 50 == 0)) {
+            now = b;
+            after++;
+        } else {
+            char first[400];
+            strcpy(first, Why);
+            if (!is_model(a, b, &Ops[step], Ops[step].length > 0, i % 50 == 0)) {
+                printf("  ECHEC  %s : ni apres (%s) ni avant (%s)\n", when, first, Why);
+                return 1;
+            }
+            now = a;
+            before++;
+        }
+        if (i % (TREE_CUTS / CHECKS) == 0) {
+            if (!fsck_now(fsck, when)) return 1;
+            checked++;
+        }
+
+        /* Reprise, une fois sur deux coupee aussi, puis une suite : creer, ecrire, supprimer */
+        if (i % 4 == 0) {
+            unsigned long key[2];
+            int torn = now == a && Ops[step].length > 0;
+            Step = 0;
+            if (i % 8 == 0) {
+                WritesLeft = next_random() % 8;
+                k_start();
+                WritesLeft = ~0UL;
+                if (!k_mount()) return 1;
+            }
+            if (k_start() < 0 || k_create(Model[0].key, "apres la coupure", 0, 1, key) < 0 ||
+                k_write(key[0], key[1], 5000, when, 80, 2) < 0 || !check_tree(when) ||
+                k_remove(Model[0].key, "apres la coupure", 3) < 0 || k_stop() < 0 || !k_mount() || k_state() != 1 ||
+                !check_tree(when)) {
+                printf("  ECHEC  reprise apres %s\n", when);
+                return 1;
+            }
+            if (!is_model(now, now == a ? b : a, &Ops[step], torn, 0)) { printf("  ECHEC  reprise apres %s : %s\n", when, Why); return 1; }
+            again++;
+            if (i % (TREE_CUTS / CHECKS) == 0) {
+                if (!fsck_now(fsck, "reprise")) return 1;
+                checked++;
+            }
+        }
+        undo_from(0);
+    }
+    printf("  %d coupures (%lu avant, %lu apres), %lu reprises, %lu controles par reiserfsck : tout est coherent\n",
+        TREE_CUTS, before, after, again, fsck ? checked : 0);
+    return 0;
+}
+
+/* Beaucoup de noms et de gros fichiers : l'arbre monte d'un etage, puis redescend. */
+static int check_many(const char *image, const char *fsck)
+{
+    enum { MANY = 20000, TWINS = 100, BIG = 24 << 20 };
+    unsigned long root[2] = { 1, 2 }, dir[2], key[2], at, i, start, height, highest, got, turn, ids;
+    unsigned __int64 size;
+    unsigned char *data, *copy;
+    char name[NAME];
+    unsigned char map[400];
+    int *order;
+    long status = 0;
+
+    if (!load_image(image) || !check_tree("avant de commencer") || k_start() < 0) return 1;
+    KeepLog = 0;
+    start = k_free();
+    height = highest = U16(Memory + 65536 + 68);
+    if (k_create(root, "beaucoup", 1, 1, dir) < 0) return 1;
+    memcpy(map, Memory + 65536 + 204, sizeof(map));
+    ids = U16(Memory + 65536 + 48);
+#define TRY(call) if ((status = (call)) < 0) { printf("  ECHEC  %s, statut %08lx\n", #call, status); return 1; }
+#define MUST(test) if (!(test)) { printf("  ECHEC  %s\n", #test); return 1; }
+    /* Assez de noms de meme r5 pour remplir plusieurs elements */
+    for (turn = 0; turn < 3; turn++) {
+        for (i = 0; i < TWINS; i++) {
+            memset(name, 'x', 200);
+            name[200] = 0;
+            for (at = 0; at < 7; at++) strcat(name, i >> at & 1 ? "bn" : "cc");
+            if (turn == 0) { TRY(k_create(dir, name, 0, 1, key)); }
+            else if (turn == 1) { TRY(k_lookup(dir, name, key)); MUST(k_create(dir, name, 0, 1, key) == COLLISION); }
+            else { TRY(k_remove(dir, name, 1)); MUST(k_lookup(dir, name, key) == NOT_FOUND); }
+        }
+        MUST(check_tree("noms jumeaux"));
+    }
+
+    /* Un dossier ne va pas dans lui-meme */
+    {
+        unsigned long a[2], b[2];
+        TRY(k_create(dir, "a", 1, 1, a));
+        TRY(k_create(a, "b", 1, 1, b));
+        MUST(k_rename(dir, "a", b, "c", 0, 1) == BAD_PARAMETER);
+        MUST(k_remove(dir, "a", 1) == NOT_EMPTY);
+        TRY(k_remove(a, "b", 1));
+        TRY(k_remove(dir, "a", 1));
+    }
+
+    MUST(ids == U16(Memory + 65536 + 48) && !memcmp(map, Memory + 65536 + 204, ids * 4));       /* tous les numeros sont rendus */
+
+    order = malloc(MANY * sizeof(int));
+    for (i = 0; i < MANY; i++) {
+        at = next_random() % (i + 1);
+        order[i] = order[at];
+        order[at] = i;
+    }
+    for (turn = 0; turn < 2; turn++) {
+        for (i = 0; status >= 0 && i < MANY; i++) {
+            Seed = i;
+            snprintf(name, sizeof(name), "%0*d fichier", 20 + order[i] % 180, order[i]);
+            if (turn == 0) {
+                status = k_create(dir, name, order[i] % 10 == 0, 1, key);
+                if (status >= 0 && order[i] % 10 == 1) status = k_write(key[0], key[1], order[i] * 3UL, name, 20, 2);
+            } else {
+                status = k_remove(dir, name, 3);
+            }
+            if (status >= 0 && i % 500 == 0 && !check_tree(name)) return 1;
+            highest = max(highest, U16(Memory + 65536 + 68));
+        }
+        if (status < 0) { printf("  ECHEC  %s, statut %08lx\n", name, status); return 1; }
+        if (!check_tree(turn ? "tout supprime" : "tout cree") || !fsck_now(fsck, turn ? "tout supprime" : "tout cree")) return 1;
+        if (turn == 0) printf("  %d noms dans un dossier, hauteur %lu puis %lu, %lu blocs d'arbre\n", MANY, height, highest, TreeBlocks);
+    }
+
+    /* Un gros fichier, en plusieurs transactions, avec un trou */
+    data = malloc(BIG);
+    copy = malloc(BIG);
+    if (!data || !copy) return 2;
+    for (i = 0; i < BIG; i++) data[i] = (unsigned char) (i * 2654435761UL >> 24);
+    memset(data + (3 << 20), 0, 9 << 20);
+    /* Ce qui reste dans le dernier bloc ne revient pas quand le fichier grandit */
+    TRY(k_create(dir, "court", 0, 4, key));
+    TRY(k_write(key[0], key[1], 0, data, 7000, 4));
+    TRY(k_resize(key, 5000, 4));
+    TRY(k_resize(key, 6500, 4));
+    TRY(k_read(key[0], key[1], 0, copy, 6500, &size, &got));
+    MUST(size == 6500 && !memcmp(copy, data, 5000));
+    for (i = 5000; i < 6500; i++) MUST(copy[i] == 0);
+    TRY(k_remove(dir, "court", 4));
+
+    TRY(k_create(dir, "gros", 0, 4, key));
+    TRY(k_write(key[0], key[1], 0, data, 3 << 20, 5));
+    TRY(k_write(key[0], key[1], 12 << 20, data + (12 << 20), 12 << 20, 6));
+    TRY(k_read(key[0], key[1], 0, copy, BIG, &size, &got));
+    for (i = 0; i < BIG && data[i] == copy[i]; i++);
+    if (size != BIG || got != BIG || i < BIG) {
+        printf("  ECHEC  gros fichier : taille %lu, lu %lu, faux a l'octet %lu\n", (unsigned long) size, got, i);
+        return 1;
+    }
+    if (!check_tree("gros fichier") || !fsck_now(fsck, "gros fichier")) return 1;
+    /* Un trou de 2 Go au bout, puis tout retirer */
+    if (k_resize(key, 1ULL << 31, 7) < 0 || !check_tree("trou") || k_resize(key, 12345, 8) < 0 || !check_tree("raccourci") ||
+        k_read(key[0], key[1], 0, copy, 12345, &size, &got) < 0 || size != 12345 || memcmp(data, copy, 12345) ||
+        k_remove(dir, "gros", 9) < 0 || k_remove(root, "beaucoup", 9) < 0 || !check_tree("fin")) {
+        printf("  ECHEC  gros fichier raccourci\n");
+        return 1;
+    }
+
+    /* Disque plein : une erreur propre, et tout revient */
+    if (k_create(root, "plein", 0, 10, key) < 0) return 1;
+    for (i = 0; (status = k_write(key[0], key[1], (unsigned __int64) i * BIG, data, BIG, 11)) >= 0 && i < 4096; i++)
+        if (k_free() == 0) break;
+    if (status != (long) 0xC000007F && k_free() != 0) { printf("  ECHEC  disque plein, statut %08lx\n", status); return 1; }
+    if (!check_tree("disque plein") || !fsck_now(fsck, "disque plein") || k_remove(root, "plein", 12) < 0 || !check_tree("disque vide")) return 1;
+    if (k_stop() < 0 || !fsck_now(fsck, "fin")) return 1;
+    printf("  gros fichier, trou et disque plein : corrects ; blocs libres %lu au depart, %lu a la fin\n", start, k_free());
+    return 0;
+}

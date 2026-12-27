@@ -48,13 +48,17 @@ def direct_item(objid, offset, data):
     return key(objid, offset + 1, DIRECT), data, 0xFFFF
 
 
+# Linux garde la cible d'un lien symbolique dans l'ancien format
+OLD_DIRECT = struct.pack("<I", 0xFFFFFFFF)
+
+
 def write_leaf(block, items):
     buf = bytearray(BS)
     end = BS
     for i, (k, body, extra) in enumerate(items):
         end -= len(body)
         buf[end:end + len(body)] = body
-        struct.pack_into("<16sHHHH", buf, 24 + 24 * i, k, extra, len(body), end, 0 if k[12:] == struct.pack("<I", 500) else 1)
+        struct.pack_into("<16sHHHH", buf, 24 + 24 * i, k, extra, len(body), end, 0 if k[12:] in (struct.pack("<I", 500), OLD_DIRECT) else 1)
     free = end - 24 - 24 * len(items)
     assert free >= 0
     struct.pack_into("<HHHH", buf, 0, 1, len(items), free, 0)
@@ -267,7 +271,10 @@ def names_image():
     for obj, (mode, links, data, rdev) in sorted(objects.items()):
         items.append((key(obj, 0, STAT), struct.pack("<HHIQIIIIIII", mode, 0, links, len(data), 0, 0, 0, 0, 0, 1, rdev), 0xFFFF))
         if data:
-            items.append(direct_item(obj, 0, data + bytes(-len(data) % 8)))
+            item = direct_item(obj, 0, data + bytes(-len(data) % 8))
+            if mode == LNK:
+                item = (struct.pack("<III", 2, obj, 1) + OLD_DIRECT,) + item[1:]
+            items.append(item)
     items.append((key(40, 0, STAT), struct.pack("<HHIQIIIIIII", DIR, 0, 2, 48, 0, 0, 0, 0, 0, 1, 0), 0xFFFF))
     items.append(directory_item((2, 40), [(1, (2, 40), b"."), (2, (1, 2), b".."), (r5(b"dedans"), (2, 36), b"dedans")]))
     saved = bytes(image)
