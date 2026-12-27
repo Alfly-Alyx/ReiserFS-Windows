@@ -102,7 +102,8 @@ Section
     File "${OUTILS}\reiserfsck.exe"
     File /oname=COPYING.txt "..\..\COPYING.TXT"
     File /oname=LICENSE-VolFormat.txt "..\volformat\LICENSE.txt"
-    File /oname=README-reiserfsprogs.txt "..\reiserfsprogs\README"     ; licence et credits des outils
+    File /oname=README-reiserfsprogs.txt "..\reiserfsprogs\README"     ; licence des outils
+    File /oname=CREDITS-reiserfsprogs.txt "..\reiserfsprogs\CREDITS"
     File /oname=$WINDIR\System32\urfsd.dll "${OUTILS}\urfsd.dll"
     File /oname=$WINDIR\System32\drivers\rfsd.sys "${SYS}"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -205,6 +206,7 @@ Section "Uninstall"
     Delete "$INSTDIR\COPYING.txt"
     Delete "$INSTDIR\LICENSE-VolFormat.txt"
     Delete "$INSTDIR\README-reiserfsprogs.txt"
+    Delete "$INSTDIR\CREDITS-reiserfsprogs.txt"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
     ; Seulement nos cles : celles des autres drivers restent.
