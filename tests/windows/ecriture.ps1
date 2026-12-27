@@ -204,6 +204,62 @@ $apres = 1..5 | ForEach-Object { (Get-FileHash "${r}morceaux\grand$_").Hash }
 Verifie 'contenu inchange apres remontage' ("$avant" -eq "$apres")
 $null = Lance 'cmd.exe' @('/c', "rd /s /q ${r}morceaux")
 
+Note '[ecriture] TRIM sur un disque VHDX, qui l''accepte'
+Detache $d
+$vx = "$t\trim.vhdx"; $dp = "$t\dp.txt"
+[IO.File]::WriteAllText($dp, "create vdisk file=$vx source=$d type=expandable`r`n")
+$o = Lance 'diskpart.exe' @('/s', $dp); Verifie 'VHDX cree' (Test-Path $vx) $o
+$null = Mount-DiskImage $vx -StorageType VHDX -Access ReadWrite
+$rx = "$(Lettre $vx):"
+$o = Lance $opt @($rx, '/L'); Verifie 'TRIM de l''espace libre' ($LASTEXITCODE -eq 0 -and $o -notmatch ' 0 MB') "$LASTEXITCODE $o"; Note "         code $LASTEXITCODE $o"
+$o = Lance $opt @($rx, '/O'); Note "         /O : code $LASTEXITCODE $o"
+$o = Lance $opt @('/AUTO'); Verifie 'rfsdopt /AUTO' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"; Note "         $o"
+Essaie 'ecrire et supprimer avec TRIM' { 1..60 | ForEach-Object { [IO.File]::WriteAllBytes("$rx\t$_", (New-Object byte[] 50000)) }; 1..60 | ForEach-Object { if ($_ % 3) { [IO.File]::Delete("$rx\t$_") } } }
+$c = Pareil "$rx\hasard1\" "$t\miroir1\"; Verifie 'contenu inchange apres TRIM' ($c -eq '') $c
+Detache $vx
+$null = Mount-DiskImage $vx -StorageType VHDX -Access ReadWrite; $rx = "$(Lettre $vx):"
+$c = Pareil "$rx\hasard1\" "$t\miroir1\"; Verifie 'contenu inchange apres TRIM et remontage' ($c -eq '') $c
+Detache $vx
+[IO.File]::WriteAllText($dp, "create vdisk file=$t\retour.vhd source=$vx type=fixed`r`n"); $null = Lance 'diskpart.exe' @('/s', $dp)
+Fsck "$t\retour.vhd" 'apres TRIM'
+# Reference : la meme demande de NTFS sur les deux sortes de disques virtuels
+foreach ($k in 'vhd', 'vhdx') {
+    [IO.File]::WriteAllText($dp, "create vdisk file=$t\ntfs.$k maximum=64 type=$(if ($k -eq 'vhd') { 'fixed' } else { 'expandable' })`r`nattach vdisk`r`ncreate partition primary`r`nformat fs=ntfs quick`r`nassign letter=T`r`n")
+    $null = Lance 'diskpart.exe' @('/s', $dp)
+    Note "         NTFS sur ${k} : $(Lance 'defrag.exe' @('T:', '/L') | Select-String 'trim|error|not|0x' | Out-String)"
+    Dismount-DiskImage "$t\ntfs.$k" | Out-Null
+}
+
+Note '[ecriture] validation toutes les secondes, comme sur un disque interne'
+$cle = 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters'
+$null = New-ItemProperty $cle SyncOnClose -PropertyType DWord -Value 0 -Force
+$r = Rattache $d
+$null = New-Item -ItemType Directory "${r}rapide", "${r}hasard4"
+$h = [Diagnostics.Stopwatch]::StartNew(); 1..1000 | ForEach-Object { [IO.File]::WriteAllText("${r}rapide\petit$_", "$_") }; Note "         1000 petits fichiers : $($h.ElapsedMilliseconds) ms"
+$null = New-Item -ItemType Directory "$t\petits"; $h.Restart(); 1..1000 | ForEach-Object { [IO.File]::WriteAllText("$t\petits\petit$_", "$_") }; Note "         les memes sur le disque NTFS de la machine : $($h.ElapsedMilliseconds) ms"
+$m = "$t\miroir4\"; $null = New-Item -ItemType Directory -Force $m
+Essaie '600 operations, validees par groupes' { $null = [Miroir]::Hasard("${r}hasard4\", $m, 4, 600) }
+$f = [IO.File]::Create("${r}vide"); $f.WriteByte(7); $f.Flush($true)      # Flush(true) : tout ce qui precede est sur le disque
+Start-Sleep 3
+Detache $d; try { $f.Dispose() } catch { }
+Fsck $d 'validation par groupes'
+$r = Rattache $d
+$c = Pareil "${r}rapide\" "$t\petits\"; Verifie 'les 1000 fichiers sont la apres 3 secondes' ($c -eq '') $c
+$c = Pareil "${r}hasard4\" $m; Verifie 'les operations groupees aussi' ($c -eq '') $c
+foreach ($g in 5, 6) {
+    $null = New-Item -ItemType Directory "${r}arrache$g"
+    [Miroir]::Demarre("${r}arrache$g\"); Start-Sleep -Milliseconds (600 * $g)
+    Detache $d; $null = [Miroir]::Arrete()
+    Fsck $d "arrachage $g, validation par groupes"
+    $r = Rattache $d
+    Verifie "arrachage ${g} : le dossier se lit" ($null -ne [IO.Directory]::GetFiles("${r}arrache$g")) ; Note "         $([IO.Directory]::GetFiles("${r}arrache$g").Count) fichiers, $([Miroir]::Finis) crees"
+    $c = Pareil "${r}hasard4\" $m; Verifie "arrachage ${g} : les autres sont intacts" ($c -eq '') $c
+}
+$null = Lance 'cmd.exe' @('/c', "rd /s /q ${r}rapide ${r}hasard4 ${r}arrache5 ${r}arrache6")
+Remove-ItemProperty $cle SyncOnClose
+Detache $d
+$r = Rattache $d
+
 Note '[ecriture] disque plein'
 $libre = (Get-PSDrive $r.Substring(0, 1)).Free
 Refuse 'un fichier trop grand' { [IO.File]::WriteAllBytes("${r}trop", (New-Object byte[] 170MB)) }
