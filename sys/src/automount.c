@@ -9,6 +9,11 @@
  * is a ReiserFS one, asks the mount manager for the next free letter.  The mount
  * manager keeps an existing letter, and gives none to a volume whose letter the user
  * has removed.  Nothing is written to the volume.
+ *
+ * Windows even hides these partitions: their volumes only have the "hidden volume"
+ * interface, which neither the mount manager nor Disk Management looks at.  Giving a
+ * ReiserFS one the interface of ordinary volumes makes Windows treat it as it treats an
+ * NTFS one.  Plug and play turns that interface off when the volume goes away.
  */
 
 /* INCLUDES *****************************************************************/
@@ -17,6 +22,7 @@
 #include <initguid.h>
 #include <wdmguid.h>
 #include <mountmgr.h>
+#include <ntddstor.h>
 
 /* GLOBALS ******************************************************************/
 
@@ -31,19 +37,21 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 typedef struct _RFSD_ARRIVAL {
     PIO_WORKITEM    WorkItem;
+    BOOLEAN         Hidden;         // Announced as a hidden volume
     UNICODE_STRING  VolumeName;     // The characters follow the structure
 } RFSD_ARRIVAL, *PRFSD_ARRIVAL;
 
-static PVOID    AutoMountEntry;     // Plug and play registration
+static PVOID    AutoMountEntry[2];  // Plug and play registrations: ordinary and hidden volumes
 static KEVENT   AutoMountStop;      // Set when the driver is about to unload
 static KEVENT   AutoMountIdle;      // Set when AutoMountPending is zero
 static LONG     AutoMountPending;   // Work items not finished, plus one until the stop
 
 DRIVER_NOTIFICATION_CALLBACK_ROUTINE RfsdVolumeArrival;
 IO_WORKITEM_ROUTINE RfsdAutoMountWorker;
-static NTSTATUS RfsdAssignDriveLetter(IN PUNICODE_STRING VolumeName);
+static NTSTATUS RfsdAssignDriveLetter(IN PUNICODE_STRING VolumeName, IN BOOLEAN Hidden);
+static NTSTATUS RfsdShowVolume(IN PDEVICE_OBJECT Volume);
 static NTSTATUS RfsdProbeVolume(IN PDEVICE_OBJECT Volume);
-static BOOLEAN RfsdRefusesLetter(IN PDEVICE_OBJECT Volume);
+static ULONGLONG RfsdGptAttributes(IN PDEVICE_OBJECT Volume);
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(INIT, RfsdStartAutoMount)
@@ -52,7 +60,8 @@ static BOOLEAN RfsdRefusesLetter(IN PDEVICE_OBJECT Volume);
 #pragma alloc_text(PAGE, RfsdAutoMountWorker)
 #pragma alloc_text(PAGE, RfsdAssignDriveLetter)
 #pragma alloc_text(PAGE, RfsdProbeVolume)
-#pragma alloc_text(PAGE, RfsdRefusesLetter)
+#pragma alloc_text(PAGE, RfsdGptAttributes)
+#pragma alloc_text(PAGE, RfsdShowVolume)
 #endif
 
 /* FUNCTIONS ****************************************************************/
@@ -72,40 +81,48 @@ RfsdAutoMountDone (VOID)
 VOID
 RfsdStartAutoMount (VOID)
 {
-    NTSTATUS Status;
+    static const GUID * const   Interface[] = { &MOUNTDEV_MOUNTED_DEVICE_GUID, &GUID_DEVINTERFACE_HIDDEN_VOLUME };
+    NTSTATUS                    Status;
+    ULONG                       i;
 
     KeInitializeEvent(&AutoMountStop, NotificationEvent, FALSE);
     KeInitializeEvent(&AutoMountIdle, NotificationEvent, FALSE);
     AutoMountPending = 1;
 
-    Status = IoRegisterPlugPlayNotification(
-        EventCategoryDeviceInterfaceChange,
-        PNPNOTIFY_DEVICE_INTERFACE_INCLUDE_EXISTING_INTERFACES,
-        (PVOID) &MOUNTDEV_MOUNTED_DEVICE_GUID,
-        RfsdGlobal->DriverObject,
-        RfsdVolumeArrival,
-        NULL,
-        &AutoMountEntry );
+    for (i = 0; i < RTL_NUMBER_OF(AutoMountEntry); i++) {
+        Status = IoRegisterPlugPlayNotification(
+            EventCategoryDeviceInterfaceChange,
+            PNPNOTIFY_DEVICE_INTERFACE_INCLUDE_EXISTING_INTERFACES,
+            (PVOID) Interface[i],
+            RfsdGlobal->DriverObject,
+            RfsdVolumeArrival,
+            NULL,
+            &AutoMountEntry[i] );
 
-    if (!NT_SUCCESS(Status)) {
-        AutoMountEntry = NULL;
-        RfsdPrint((DBG_ERROR, "RfsdStartAutoMount: no notification, status %xh\n", Status));
+        if (!NT_SUCCESS(Status)) {
+            AutoMountEntry[i] = NULL;
+            RfsdPrint((DBG_ERROR, "RfsdStartAutoMount: no notification, status %xh\n", Status));
+        }
     }
 }
 
 /*
- * The registration holds a reference on the driver object, so this must be called
+ * The registrations hold a reference on the driver object, so this must be called
  * before the driver is asked to unload and not from DriverUnload.
  */
 VOID
 RfsdStopAutoMount (VOID)
 {
+    ULONG i;
+
     PAGED_CODE();
 
-    if (AutoMountEntry) {
-        // No callback runs any more when this returns
-        IoUnregisterPlugPlayNotificationEx(AutoMountEntry);
-        AutoMountEntry = NULL;
+    for (i = 0; i < RTL_NUMBER_OF(AutoMountEntry); i++) {
+        if (AutoMountEntry[i]) {
+            // No callback runs any more when this returns
+            IoUnregisterPlugPlayNotificationEx(AutoMountEntry[i]);
+            AutoMountEntry[i] = NULL;
+        }
     }
 
     KeSetEvent(&AutoMountStop, IO_NO_INCREMENT, FALSE);
@@ -141,6 +158,7 @@ RfsdVolumeArrival (PVOID NotificationStructure, PVOID Context)
         return STATUS_SUCCESS;
     }
 
+    Arrival->Hidden = IsEqualGUID(&Change->InterfaceClassGuid, &GUID_DEVINTERFACE_HIDDEN_VOLUME) ? TRUE : FALSE;
     Arrival->VolumeName.Buffer = (PWCH) (Arrival + 1);
     Arrival->VolumeName.Length = Length;
     Arrival->VolumeName.MaximumLength = Length;
@@ -172,7 +190,7 @@ RfsdAutoMountWorker (PDEVICE_OBJECT DeviceObject, PVOID Context)
         if (KeReadStateEvent(&AutoMountStop)) {
             break;
         }
-        Status = RfsdAssignDriveLetter(&Arrival->VolumeName);
+        Status = RfsdAssignDriveLetter(&Arrival->VolumeName, Arrival->Hidden);
         if (NT_SUCCESS(Status) || Status == STATUS_UNRECOGNIZED_VOLUME || Try == AUTOMOUNT_TRIES) {
             break;
         }
@@ -232,25 +250,53 @@ RfsdProbeVolume (IN PDEVICE_OBJECT Volume)
 }
 
 /*
- * TRUE if the partition table says that the partition is hidden or gets no letter.  Windows
- * only looks at these bits for its own types of partitions.  Linux gives the same meaning to
- * the second one, "no-auto".
+ * The attributes of a GPT partition, or 0.  Windows only looks at them for its own types of
+ * partitions.  Linux gives the same meaning to the "no drive letter" one, "no-auto".
  */
-static BOOLEAN
-RfsdRefusesLetter (IN PDEVICE_OBJECT Volume)
+static ULONGLONG
+RfsdGptAttributes (IN PDEVICE_OBJECT Volume)
 {
     PARTITION_INFORMATION_EX    Partition;
     ULONG                       Size = sizeof(Partition);
 
     PAGED_CODE();
 
-    return NT_SUCCESS(RfsdDiskIoControl(Volume, IOCTL_DISK_GET_PARTITION_INFO_EX, NULL, 0, &Partition, &Size)) &&
-           Partition.PartitionStyle == PARTITION_STYLE_GPT &&
-           (Partition.Gpt.Attributes & (GPT_BASIC_DATA_ATTRIBUTE_HIDDEN | GPT_BASIC_DATA_ATTRIBUTE_NO_DRIVE_LETTER)) != 0;
+    if (!NT_SUCCESS(RfsdDiskIoControl(Volume, IOCTL_DISK_GET_PARTITION_INFO_EX, NULL, 0, &Partition, &Size)) ||
+        Partition.PartitionStyle != PARTITION_STYLE_GPT) {
+        return 0;
+    }
+    return Partition.Gpt.Attributes;
+}
+
+/*
+ * Give a hidden volume the interface of the ordinary ones.  Its arrival is then announced
+ * again, to the mount manager and to this driver, and the letter is given at that time.
+ */
+static NTSTATUS
+RfsdShowVolume (IN PDEVICE_OBJECT Volume)
+{
+    PDEVICE_OBJECT  Base = IoGetDeviceAttachmentBaseRef(Volume);
+    UNICODE_STRING  Link;
+    NTSTATUS        Status;
+
+    PAGED_CODE();
+
+    Status = IoRegisterDeviceInterface(Base, &MOUNTDEV_MOUNTED_DEVICE_GUID, NULL, &Link);
+    if (NT_SUCCESS(Status)) {
+        Status = IoSetDeviceInterfaceState(&Link, TRUE);
+        if (Status == STATUS_OBJECT_NAME_EXISTS) {
+            Status = STATUS_SUCCESS;                // It was already on
+        }
+        RtlFreeUnicodeString(&Link);
+    }
+    ObDereferenceObject(Base);
+
+    RfsdPrint((DBG_INFO, "RfsdShowVolume: status %xh\n", Status));
+    return Status;
 }
 
 static NTSTATUS
-RfsdAssignDriveLetter (IN PUNICODE_STRING VolumeName)
+RfsdAssignDriveLetter (IN PUNICODE_STRING VolumeName, IN BOOLEAN Hidden)
 {
     PFILE_OBJECT                        VolumeFile = NULL;
     PFILE_OBJECT                        ManagerFile = NULL;
@@ -261,6 +307,7 @@ RfsdAssignDriveLetter (IN PUNICODE_STRING VolumeName)
     MOUNTMGR_DRIVE_LETTER_INFORMATION   Letter;
     PMOUNTDEV_NAME                      Name = NULL;
     NTSTATUS                            Status;
+    ULONGLONG                           Attributes;
     ULONG                               Size;
 
     PAGED_CODE();
@@ -281,7 +328,12 @@ RfsdAssignDriveLetter (IN PUNICODE_STRING VolumeName)
         goto errorout;
     }
 
-    if (RfsdRefusesLetter(Volume)) {
+    Attributes = RfsdGptAttributes(Volume);
+    if (Hidden) {
+        Status = FlagOn(Attributes, GPT_BASIC_DATA_ATTRIBUTE_HIDDEN) ? STATUS_SUCCESS : RfsdShowVolume(Volume);
+        goto errorout;
+    }
+    if (Attributes & (GPT_BASIC_DATA_ATTRIBUTE_HIDDEN | GPT_BASIC_DATA_ATTRIBUTE_NO_DRIVE_LETTER)) {
         Status = STATUS_SUCCESS;        // A letter can still be given by hand
         goto errorout;
     }
