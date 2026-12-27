@@ -46,8 +46,8 @@ LangString VF_COURS ${LANG_ENGLISH} "Downloading VolFormat..."
 LangString VF_COURS ${LANG_FRENCH} "Téléchargement de VolFormat..."
 LangString VF_FAIT ${LANG_ENGLISH} "VolFormat is installed."
 LangString VF_FAIT ${LANG_FRENCH} "VolFormat est installé."
-LangString VF_ECHEC ${LANG_ENGLISH} "VolFormat was not installed ($2). The driver works without it. It can be installed later from github.com/Alfly-Alyx/VolFormat and will list ReiserFS."
-LangString VF_ECHEC ${LANG_FRENCH} "VolFormat n'a pas été installé ($2). Le driver fonctionne sans lui. Il peut être installé plus tard depuis github.com/Alfly-Alyx/VolFormat et proposera ReiserFS."
+LangString VF_ECHEC ${LANG_ENGLISH} "VolFormat was not installed ($2). The driver works without it. To add ReiserFS to VolFormat, run this installation again later."
+LangString VF_ECHEC ${LANG_FRENCH} "VolFormat n'a pas été installé ($2). Le driver fonctionne sans lui. Pour ajouter ReiserFS à VolFormat, relancer cette installation plus tard."
 
 !macro Preparer un
 Function ${un}.onInit
@@ -79,6 +79,12 @@ FunctionEnd
     ${EndIf}
 !macroend
 
+!macro RetirerFormat
+    DeleteRegKey HKLM "${FORMATS}\ReiserFS"
+    DeleteRegKey /ifempty HKLM "${FORMATS}"
+    DeleteRegKey /ifempty HKLM "Software\VolFormat"
+!macroend
+
 Section
     SetOutPath $INSTDIR
     ${DisableX64FSRedirection}
@@ -100,10 +106,6 @@ Section
     ${EndIf}
 
     WriteRegStr HKLM "Software\${NOM}" "Dossier" "$INSTDIR"
-    ; La cle ne fait rien tant que VolFormat n'est pas la.
-    WriteRegStr HKLM "${FORMATS}\ReiserFS" "Library" "$WINDIR\System32\urfsd.dll"
-    WriteRegStr HKLM "${FORMATS}\ReiserFS" "BlockSizes" "4096"
-    WriteRegDWORD HKLM "${FORMATS}\ReiserFS" "LabelMax" 16
     WriteRegStr HKLM "${DESINST}" "DisplayName" "rfsd (ReiserFS)"
     WriteRegStr HKLM "${DESINST}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKLM "${DESINST}" "InstallLocation" "$INSTDIR"
@@ -112,7 +114,16 @@ Section
     WriteRegDWORD HKLM "${DESINST}" "NoModify" 1
     WriteRegDWORD HKLM "${DESINST}" "NoRepair" 1
 
+    ; ReiserFS n'est ajoute a VolFormat que si VolFormat est la.
     Call VolFormat
+    ${If} $2 == ""
+        WriteRegStr HKLM "${FORMATS}\ReiserFS" "Library" "$WINDIR\System32\urfsd.dll"
+        WriteRegStr HKLM "${FORMATS}\ReiserFS" "BlockSizes" "4096"
+        WriteRegDWORD HKLM "${FORMATS}\ReiserFS" "LabelMax" 16
+    ${Else}
+        !insertmacro RetirerFormat
+        DetailPrint "$(VF_ECHEC)"
+    ${EndIf}
 
     ; Demarrage avec Windows : les volumes ReiserFS sont alors reconnus des le branchement.
     nsExec::Exec '"$WINDIR\System32\sc.exe" create ${NOM} type= filesys start= system error= normal group= "File System" binPath= \SystemRoot\System32\drivers\rfsd.sys DisplayName= "ReiserFS"'
@@ -129,7 +140,9 @@ SectionEnd
 
 ; Le fichier reste dans Program Files, ou seul un administrateur peut ecrire : personne ne peut
 ; le remplacer entre la verification et le lancement.
+; Rend $2 vide si VolFormat est installe, sinon la raison.
 Function VolFormat
+    StrCpy $2 ""
     ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat" "DisplayVersion"
     ${If} $0 != ""
         DetailPrint "$(VF_PRESENT)"
@@ -164,7 +177,6 @@ Function VolFormat
     Return
 echec:
     Delete $R0
-    DetailPrint "$(VF_ECHEC)"
 FunctionEnd
 
 ; VolFormat reste : d'autres drivers peuvent s'en servir.
@@ -183,9 +195,7 @@ Section "Uninstall"
     Delete "$INSTDIR\LICENSE-VolFormat.txt"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
-    DeleteRegKey HKLM "${FORMATS}\ReiserFS"
-    DeleteRegKey /ifempty HKLM "${FORMATS}"
-    DeleteRegKey /ifempty HKLM "Software\VolFormat"
+    !insertmacro RetirerFormat
     DeleteRegKey HKLM "Software\${NOM}"
     DeleteRegKey HKLM "${DESINST}"
 SectionEnd
