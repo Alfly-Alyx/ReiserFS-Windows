@@ -569,6 +569,9 @@ RfsdFlushDisk (IN PRFSD_VCB Vcb)
     return RfsdSendSync(Vcb, IRP_MJ_FLUSH_BUFFERS, NULL, 0, 0);
 }
 
+// Windows refuses the request (error 87) when the ranges do not start on a multiple of their alignment
+#define RFSD_TRIM_RANGES    ALIGN_UP_BY(sizeof(DEVICE_MANAGE_DATA_SET_ATTRIBUTES), __alignof(DEVICE_DATA_SET_RANGE))
+
 /* Tells the disk that nothing is in these blocks any more.  What they contain is then lost. */
 NTSTATUS
 RfsdTrimDisk (IN PRFSD_VCB Vcb, IN PRFSD_RUN Runs, IN ULONG Count)
@@ -580,7 +583,7 @@ RfsdTrimDisk (IN PRFSD_VCB Vcb, IN PRFSD_RUN Runs, IN ULONG Count)
 
     PAGED_CODE();
 
-    Size = sizeof(*Request) + Count * sizeof(*Range);
+    Size = (ULONG) RFSD_TRIM_RANGES + Count * sizeof(*Range);
     Request = ExAllocatePoolWithTag(NonPagedPool, Size, RFSD_POOL_TAG);
     if (!Request) {
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -588,10 +591,10 @@ RfsdTrimDisk (IN PRFSD_VCB Vcb, IN PRFSD_RUN Runs, IN ULONG Count)
     RtlZeroMemory(Request, Size);
     Request->Size = sizeof(*Request);
     Request->Action = DeviceDsmAction_Trim;
-    Request->DataSetRangesOffset = sizeof(*Request);
+    Request->DataSetRangesOffset = (ULONG) RFSD_TRIM_RANGES;
     Request->DataSetRangesLength = Count * sizeof(*Range);
 
-    Range = (PDEVICE_DATA_SET_RANGE) (Request + 1);
+    Range = (PDEVICE_DATA_SET_RANGE) ((PUCHAR) Request + RFSD_TRIM_RANGES);
     for (i = 0; i < Count; i++) {
         Range[i].StartingOffset = (LONGLONG) Runs[i].Block * Vcb->BlockSize;
         Range[i].LengthInBytes = (ULONGLONG) Runs[i].Count * Vcb->BlockSize;
