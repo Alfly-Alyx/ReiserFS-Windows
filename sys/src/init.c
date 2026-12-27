@@ -261,6 +261,10 @@ DriverEntry (
         " " __DATE__ " " __TIME__
         "\nCopyright (C) 1999-2015 Mark Piper, Matt Wu, Bo Branten.\n");
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    ExInitializeDriverRuntime(DrvRtPoolNxOptIn);
+#endif
+
     RfsdPrint((DBG_FUNC, "Rfsd DriverEntry ...\n"));	
 
     RtlInitUnicodeString(&DeviceName, DEVICE_NAME);
