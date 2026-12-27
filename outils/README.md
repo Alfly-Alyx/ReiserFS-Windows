@@ -37,7 +37,7 @@ The installer turns writing on: `WritingSupport` = 1 in `HKLM\SYSTEM\CurrentCont
 reg add HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters /v WritingSupport /t REG_DWORD /d 0 /f
 ```
 
-An update keeps a value that is already there. The driver alone, without this installer, stays read-only. So do some volumes: damaged, format 3.5, names not sorted by `r5`, unsupported journal, write-protected disk.
+An update keeps a value that is already there. The driver alone, without this installer, stays read-only. So do some volumes: marked as damaged by `reiserfsck`, format 3.5, names not sorted by `r5`, unsupported journal, write-protected disk.
 
 When the driver has just started, the installer runs `rfsdopt /MOUNT`: a ReiserFS volume that was already connected, and that Windows had opened as "RAW", is dismounted so that the driver takes it. A volume in use at that time needs a restart. This command has not been tried on Windows yet.
 

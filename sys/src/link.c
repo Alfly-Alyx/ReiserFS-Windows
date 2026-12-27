@@ -62,6 +62,7 @@ RfsdReadLink (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key, IN PRFSD_INODE Inode
 
     Status = RfsdReadInode(NULL, Vcb, Key, Inode, 0, Target->Buffer, Length, &Returned);
     if (NT_SUCCESS(Status) && Returned != Length) {
+        RfsdReportDamage(Vcb);
         Status = STATUS_FILE_CORRUPT_ERROR;
     }
     if (!NT_SUCCESS(Status)) {

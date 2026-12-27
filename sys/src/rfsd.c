@@ -865,6 +865,7 @@ RfsdBuildBDL2(
 
 errorout:	
 	if (pBlockBuffer) { ExFreePool(pBlockBuffer);  pBlockBuffer = NULL; }
+	if (Status == STATUS_FILE_CORRUPT_ERROR) { RfsdReportDamage(Vcb); }
 
 	*out_ppBdl	= pBdl;
 	*out_Count	= idxCurrentBD;
@@ -2997,7 +2998,7 @@ _NavigateToLeafNode(
 
 	// Sanity check that we could read the block and the header is there
 	if (!pBlockBuffer) { return STATUS_INVALID_HANDLE; }
-	if (pBlockHeader->blk_level > MaxLevel) { ExFreePool(pBlockBuffer); return STATUS_INVALID_HANDLE; }
+	if (pBlockHeader->blk_level > MaxLevel) { RfsdReportDamage(Vcb); ExFreePool(pBlockBuffer); return STATUS_INVALID_HANDLE; }
 
 	// If this block is a leaf, just return it (or invoke the given callback on the leaf block)	
 	if (pBlockHeader->blk_level == RFSD_LEAF_BLOCK_LEVEL)
