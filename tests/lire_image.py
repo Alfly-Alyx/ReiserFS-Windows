@@ -54,4 +54,4 @@ def rec(k,path,seen):
 rec((1,2),'',{(1,2)})
 open(out+'/fichiers.txt','w').write('\n'.join(lines)+'\n'); open(out+'/SHA256.txt','w',encoding='utf-8').write('\n'.join(paths)+'\n')
 for k in sorted(st): print(k,st[k])
-print(len(lines),'fichiers,',sum(int(l.split()[2]) for l in lines),'octets, plus grand',max(int(l.split()[2]) for l in lines))
+print(len(lines),'fichiers,',sum(int(l.split()[2]) for l in lines),'octets, plus grand',max((int(l.split()[2]) for l in lines),default=0))
