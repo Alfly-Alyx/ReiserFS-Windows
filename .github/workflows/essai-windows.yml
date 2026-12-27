@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  statuses: write     # surveille.ps1 note ou en est l'essai : le journal est perdu si la machine meurt
 
 concurrency: essai-windows
 
@@ -51,4 +52,6 @@ jobs:
       - name: Essai
         if: inputs.etape != 'etat'
         shell: powershell
-        run: ./tests/windows/essai.ps1 -Ecriture:$${{ inputs.etape == 'ecriture' }}     # tout est ecrit dans le journal : aucun fichier n'est garde
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./tests/windows/surveille.ps1 -Ecriture:$${{ inputs.etape == 'ecriture' }}     # tout est ecrit dans le journal : aucun fichier n'est garde
