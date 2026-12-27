@@ -93,16 +93,77 @@ RfsdDeQueueRequest (IN PVOID Context)
 }
 
 __drv_mustHoldCriticalRegion
+static NTSTATUS
+RfsdFailDismounted (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_VCB Vcb)
+{
+    BOOLEAN bFree = FALSE;
+
+    PAGED_CODE();
+
+    //
+    // This open may have been the last thing keeping the Vcb alive.
+    //
+
+    if (IrpContext->MajorFunction == IRP_MJ_CREATE) {
+
+        ExAcquireResourceExclusiveLite(
+            &RfsdGlobal->Resource, TRUE );
+
+        bFree = RfsdDetachVcb(Vcb, 1);
+
+        ExReleaseResourceForThreadLite(
+            &RfsdGlobal->Resource,
+            ExGetCurrentResourceThread() );
+    }
+
+    RfsdCompleteIrpContext(IrpContext, STATUS_VOLUME_DISMOUNTED);
+
+    if (bFree) {
+        RfsdFreeVcb(Vcb);
+    }
+
+    return STATUS_VOLUME_DISMOUNTED;
+}
+
+__drv_mustHoldCriticalRegion
 NTSTATUS
 RfsdDispatchRequest (IN PRFSD_IRP_CONTEXT IrpContext)
 {
+    PRFSD_VCB Vcb;
+
     PAGED_CODE();
 
     ASSERT(IrpContext);
     
     ASSERT((IrpContext->Identifier.Type == RFSDICX) &&
         (IrpContext->Identifier.Size == sizeof(RFSD_IRP_CONTEXT)));
-    
+
+    //
+    // Handles opened before a dismount can only be cleaned up and closed.
+    // RfsdRead and RfsdWrite make their own check.
+    //
+
+    if (IrpContext->DeviceObject != RfsdGlobal->DeviceObject) {
+
+        Vcb = (PRFSD_VCB) IrpContext->DeviceObject->DeviceExtension;
+
+        if (IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING)) {
+
+            switch (IrpContext->MajorFunction) {
+
+                case IRP_MJ_CREATE:
+                case IRP_MJ_FLUSH_BUFFERS:
+                case IRP_MJ_QUERY_INFORMATION:
+                case IRP_MJ_SET_INFORMATION:
+                case IRP_MJ_QUERY_VOLUME_INFORMATION:
+                case IRP_MJ_SET_VOLUME_INFORMATION:
+                case IRP_MJ_DIRECTORY_CONTROL:
+                case IRP_MJ_LOCK_CONTROL:
+                    return RfsdFailDismounted(IrpContext, Vcb);
+            }
+        }
+    }
+
     switch (IrpContext->MajorFunction) {
 
         case IRP_MJ_CREATE:
@@ -114,10 +175,8 @@ RfsdDispatchRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         case IRP_MJ_READ:
             return RfsdRead(IrpContext);
 
-#if !RFSD_READ_ONLY
         case IRP_MJ_WRITE:
             return RfsdWrite(IrpContext);
-#endif // !RFSD_READ_ONLY
 
         case IRP_MJ_FLUSH_BUFFERS:
             return RfsdFlush(IrpContext);

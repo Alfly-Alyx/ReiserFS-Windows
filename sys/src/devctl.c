@@ -180,11 +180,7 @@ RfsdPrepareToUnload (IN PRFSD_IRP_CONTEXT IrpContext)
                 Vcb = CONTAINING_RECORD(ListEntry, RFSD_VCB, Next);
                 ListEntry = ListEntry->Flink;
 
-                if (Vcb && (!Vcb->ReferenceCount) &&
-                    IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING)) {
-                    RfsdRemoveVcb(Vcb);
-                    RfsdClearVpbFlag(Vcb->Vpb, VPB_MOUNTED);
-
+                if (RfsdDetachVcb(Vcb, 0)) {
                     RfsdFreeVcb(Vcb);
                 }
             }

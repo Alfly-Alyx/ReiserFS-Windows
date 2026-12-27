@@ -1443,4 +1443,115 @@ RfsdWrite (IN PRFSD_IRP_CONTEXT IrpContext)
     return Status;
 }
 
-#endif // !RFSD_READ_ONLY
+#else // RFSD_READ_ONLY
+
+//
+// The driver never writes to files, but chkdsk /F and format must be able to
+// write to the volume itself. Only the handle that locked the volume may do so.
+//
+
+NTSTATUS
+RfsdWrite (IN PRFSD_IRP_CONTEXT IrpContext)
+{
+    NTSTATUS            Status = STATUS_MEDIA_WRITE_PROTECTED;
+    PRFSD_VCB           Vcb;
+    PFILE_OBJECT        FileObject = IrpContext->FileObject;
+    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(IrpContext->Irp);
+    RFSD_BDL            Block;
+    LONGLONG            Offset;
+    LONGLONG            Size;
+    ULONG               Length;
+
+    PAGED_CODE();
+
+    __try {
+
+        if (IrpContext->DeviceObject == RfsdGlobal->DeviceObject) {
+            Status = STATUS_INVALID_DEVICE_REQUEST;
+            __leave;
+        }
+
+        Vcb = (PRFSD_VCB) IrpContext->DeviceObject->DeviceExtension;
+
+        if (IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING)) {
+            Status = STATUS_VOLUME_DISMOUNTED;
+            __leave;
+        }
+
+        //
+        // The lock cannot be released while this request holds its file object,
+        // except by an explicit unlock from the same handle.
+        //
+
+        if (FlagOn(IrpContext->MinorFunction, IRP_MN_COMPLETE | IRP_MN_MDL) ||
+            FlagOn(IrpContext->Irp->Flags, IRP_PAGING_IO) ||
+            FileObject == NULL || FileObject->FsContext != Vcb ||
+            !IsFlagOn(Vcb->Flags, VCB_VOLUME_LOCKED) ||
+            Vcb->LockFile != FileObject) {
+            __leave;
+        }
+
+        if (IsFlagOn(Vcb->Flags, VCB_WRITE_PROTECTED)) {
+            __leave;
+        }
+
+        Length = IrpSp->Parameters.Write.Length;
+        Offset = IrpSp->Parameters.Write.ByteOffset.QuadPart;
+        Size = Vcb->PartitionInformation.PartitionLength.QuadPart;
+
+        if (Offset == -2 && FlagOn(FileObject->Flags, FO_SYNCHRONOUS_IO)) {
+            Offset = FileObject->CurrentByteOffset.QuadPart;
+        }
+
+        if (Length == 0) {
+            IrpContext->Irp->IoStatus.Information = 0;
+            Status = STATUS_SUCCESS;
+            __leave;
+        }
+
+        if (Offset < 0 || (Offset & (SECTOR_SIZE - 1)) || (Length & (SECTOR_SIZE - 1)) ||
+            Offset >= Size || (LONGLONG) Length > Size - Offset) {
+            Status = STATUS_INVALID_PARAMETER;
+            __leave;
+        }
+
+        Status = RfsdLockUserBuffer(IrpContext->Irp, Length, IoReadAccess);
+
+        if (!NT_SUCCESS(Status)) {
+            __leave;
+        }
+
+        //
+        // What is mounted no longer matches the disk: see RfsdCleanup.
+        //
+
+        InterlockedOr((LONG *) &Vcb->Flags, VCB_RAW_WRITTEN);
+
+        Block.Irp = NULL;
+        Block.Lba = Offset;
+        Block.Offset = 0;
+        Block.Length = Length;
+
+        Status = RfsdReadWriteBlocks(IrpContext, Vcb, &Block, Length, 1, FALSE);
+
+        if (IrpContext->Irp && NT_SUCCESS(Status) &&
+            FlagOn(FileObject->Flags, FO_SYNCHRONOUS_IO)) {
+            FileObject->CurrentByteOffset.QuadPart =
+                Offset + IrpContext->Irp->IoStatus.Information;
+        }
+
+    } __finally {
+
+        if (!IrpContext->ExceptionInProgress) {
+            if (IrpContext->Irp) {
+                RfsdCompleteIrpContext(IrpContext, Status);
+            } else {
+                RfsdFreeIrpContext(IrpContext);
+            }
+        }
+    }
+
+    return Status;
+}
+
+#endif // RFSD_READ_ONLY

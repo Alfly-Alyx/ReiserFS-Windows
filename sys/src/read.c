@@ -172,6 +172,11 @@ RfsdReadVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         if (Ccb != NULL) {
 
             if(!IsFlagOn(Ccb->Flags, CCB_ALLOW_EXTENDED_DASD_IO)) {
+                if (ByteOffset.QuadPart < 0 ||
+                    ByteOffset.QuadPart >= Vcb->Header.FileSize.QuadPart) {
+                    Status = STATUS_END_OF_FILE;
+                    __leave;
+                }
                 if (ByteOffset.QuadPart + Length > Vcb->Header.FileSize.QuadPart) {
                     Length = (ULONG)(Vcb->Header.FileSize.QuadPart - ByteOffset.QuadPart);
                 }
@@ -189,7 +194,7 @@ RfsdReadVolume (IN PRFSD_IRP_CONTEXT IrpContext)
                 Status = RfsdLockUserBuffer(
                     IrpContext->Irp,
                     Length,
-                    IoReadAccess );
+                    IoWriteAccess );
                 
                 if (!NT_SUCCESS(Status)) {
                     __leave;
