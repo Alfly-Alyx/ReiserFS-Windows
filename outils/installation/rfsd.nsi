@@ -34,6 +34,8 @@ RequestExecutionLevel admin
 ShowInstDetails show
 ShowUninstDetails show
 
+!define MUI_ICON "..\..\setup\reiserfs.ico"
+!define MUI_UNICON "..\..\setup\reiserfs.ico"
 !insertmacro MUI_PAGE_LICENSE "..\..\COPYING.TXT"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -120,6 +122,7 @@ Section
     WriteRegStr HKLM "Software\${NOM}" "Dossier" "$INSTDIR"
     WriteRegStr HKLM "${DESINST}" "DisplayName" "${AFFICHE}"
     WriteRegStr HKLM "${DESINST}" "DisplayVersion" "${VERSION}"
+    WriteRegStr HKLM "${DESINST}" "DisplayIcon" "$INSTDIR\Uninstall.exe"      ; son icone est MUI_UNICON
     WriteRegStr HKLM "${DESINST}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKLM "${DESINST}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegStr HKLM "${DESINST}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
