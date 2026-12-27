@@ -53,6 +53,24 @@ Pour `chkdsk`, l'installateur écrit aussi `Library` et `Signatures` dans `HKLM\
 
 `mkreiserfs.exe` et `reiserfsck.exe` sont cherchés dans le dossier noté dans `HKLM\SOFTWARE\rfsd` (valeur `Dossier`), sinon à côté de `urfsd.dll`.
 
+## Optimisation
+
+`rfsdopt X:` fait ce que Windows fait pour NTFS : TRIM si le disque l'accepte, défragmentation s'il est connu comme disque dur, rien sinon. `/A` analyse seulement, `/D` défragmente, `/L` envoie le TRIM, `/AUTO` traite tous les volumes ReiserFS des disques fixes. Il ne demande rien et n'ouvre aucune fenêtre. Il doit être lancé par un administrateur, et l'écriture doit être allumée dans le pilote.
+
+C'est le pilote qui fait chaque changement, par petites étapes qui passent par le journal : le programme peut être arrêté à tout moment. Les morceaux de 64 Mo ou plus restent où ils sont.
+
+| Code de sortie | |
+|---|---|
+| 0 | fait |
+| 1 | arguments faux |
+| 2 | pas un volume de ce pilote |
+| 3 | le disque est déjà en cours d'optimisation |
+| 4 | ne convient pas à ce disque |
+| 5 | lecture seule, verrouillé, ou écriture éteinte dans le pilote |
+| 6 | échec |
+
+Une seule optimisation à la fois par disque : le programme tient `Global\VolFormatOptimize-Disk<n>`, le même nom que VolFormat. L'installateur ajoute la tâche `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), avec les mêmes réglages que la tâche `ScheduledDefrag` de Windows : maintenance automatique, tous les 7 jours, pas sur batterie. Il ne remplace jamais `defrag.exe`. **Pas encore essayé sur un volume.**
+
 ## Tests
 
 ```powershell

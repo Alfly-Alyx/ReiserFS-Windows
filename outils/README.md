@@ -29,6 +29,24 @@ Build with `pwsh outils/windows/build.ps1`. `mkreiserfs` erases the target. `--c
 
 For `chkdsk`, the installer also writes `Library` and `Signatures` in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. It does so even without VolFormat, which may be installed later. It never installs or changes `uraw.dll`.
 
+## Optimization
+
+`rfsdopt X:` does what Windows does for NTFS: TRIM if the disk supports it, defragmentation if it is known to be a hard disk, nothing otherwise. `/A` only analyses, `/D` defragments, `/L` sends TRIM, `/AUTO` treats every ReiserFS volume of the fixed disks. It asks nothing and opens no window. An administrator must run it, and writing must be on in the driver.
+
+The driver makes every change, in short steps that go through the journal: the program can be stopped at any time. Pieces of 64 MB or more stay where they are.
+
+| Exit code | |
+|---|---|
+| 0 | done |
+| 1 | wrong arguments |
+| 2 | not a volume of this driver |
+| 3 | the disk is already being optimized |
+| 4 | does not suit this disk |
+| 5 | read-only, locked, or writing off in the driver |
+| 6 | failure |
+
+Only one optimization runs per disk: the program holds `Global\VolFormatOptimize-Disk<n>`, the same name as VolFormat. The installer adds the task `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), with the same settings as the `ScheduledDefrag` task of Windows: automatic maintenance, every 7 days, not on battery. It never replaces `defrag.exe`. **Not yet tried on a volume.**
+
 ## Tests
 
 Run `python -I tests/test_outils.py outils/windows/out WORK_FOLDER [REISERFS_IMAGE]`. They format 40 MiB, 200 MiB and 5 GiB images, check refused targets and, given a real image, simulate unplugging during a write, destroy the tree root and check that `--rebuild-tree` recovers every file unchanged.
