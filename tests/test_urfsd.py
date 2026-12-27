@@ -1,6 +1,7 @@
 """Appelle urfsd.dll comme le font chkdsk et format, sur des noms sans volume : rien ne doit etre ecrit.
-Usage : python -I test_urfsd.py DOSSIER_DES_OUTILS"""
-import ctypes, os, sys
+Les images d'autres systemes de fichiers passees en plus doivent rester identiques.
+Usage : python -I test_urfsd.py DOSSIER_DES_OUTILS [IMAGE...]"""
+import ctypes, hashlib, os, struct, subprocess, sys, tempfile
 from ctypes import wintypes as w
 
 class String(ctypes.Structure):
@@ -30,6 +31,42 @@ for text in (None, '', '\\??\\' + free + ':', '\\??\\' + free + ': --rebuild-tre
 volume = String(None, None, '\\??\\' + free + ':')
 for label, cluster in (('trop long pour ReiserFS', 0), ('a" -h x', 0), ('été', 0), ('bon', 8192), ('bon', 4096)):
     check('FormatEx nom %r unite %d' % (label, cluster), not dll.FormatEx(volume, None, Param(1, 0, 1, ctypes.pointer(String(None, None, label)), cluster), 0))
+
+# ChkdskEx ne touche qu'au ReiserFS : images identiques avant et apres, meme avec une ancienne marque ReiserFS
+def chkdsk(path, fix):
+    status = w.ULONG(99)
+    return bool(dll.ChkdskEx(String(None, None, os.path.abspath(path)), None, fix, None, status)), status.value
+def digest(path):
+    with open(path, 'rb') as f:
+        return hashlib.file_digest(f, 'sha256').digest()
+with tempfile.TemporaryDirectory(dir=os.path.abspath(sys.argv[1]), prefix='img') as folder:
+    folder = os.path.join(folder, 'x')
+    os.mkdir(folder)
+    real = os.path.join(folder, 'reiserfs.img')
+    with open(real, 'wb') as f:
+        f.truncate(64 << 20)
+    subprocess.run([os.path.join(sys.argv[1], 'mkreiserfs.exe'), '-f', '-f', real], check=True, stdin=subprocess.DEVNULL, capture_output=True)
+    with open(real, 'rb') as f:
+        good = f.read()
+    samples = {'vide': bytes(1 << 20), 'hasard': os.urandom(1 << 20), 'trop petit': good[:65536 + 512], 'coupe': good[:32 << 20]}
+    for name, offset, mark in (('NTFS', 3, b'NTFS    '), ('exFAT', 3, b'EXFAT   '), ('ReFS', 3, b'ReFS'), ('BitLocker', 3, b'-FVE-FS-'),
+                               ('FAT16', 54, b'FAT16   '), ('FAT32', 82, b'FAT32   '), ('XFS', 0, b'XFSB'), ('ext', 1080, b'\x53\xef'),
+                               ('ISO', 32769, b'CD001'), ('LUKS', 0, b'LUKS\xba\xbe'), ('LVM', 512, b'LABELONE'), ('swap', 4086, b'SWAPSPACE2')):
+        samples[name + ' avec une ancienne marque ReiserFS'] = good[:offset] + mark + good[offset + len(mark):]
+    paths = []
+    for i, (name, data) in enumerate(samples.items()):
+        paths.append((name, os.path.join(folder, '%d.img' % i)))
+        with open(paths[-1][1], 'wb') as f:
+            f.write(data)
+    # Le nom doit passer le controle de la DLL, sinon les refus ne prouveraient rien
+    check('chemin accepte', len(real) < 90 and '_' not in real)
+    for name, path in paths + [(os.path.basename(p), p) for p in sys.argv[2:]]:
+        before = digest(path)
+        for fix in (0, 1):
+            check('ChkdskEx %s fix=%d : refuse, image identique' % (name, fix), chkdsk(path, fix) == (False, 3) and digest(path) == before)
+    before = digest(real)
+    check('ChkdskEx ReiserFS fix=0 : sain, image identique', chkdsk(real, 0) == (True, 0) and digest(real) == before)
+    check('ChkdskEx ReiserFS fix=1', chkdsk(real, 1)[0])
 
 # Interface de VolFormat
 Progress = ctypes.WINFUNCTYPE(w.BOOL, ctypes.c_void_p, w.ULONG)

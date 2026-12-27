@@ -22,10 +22,15 @@ outils\windows\out\reiserfsck.exe --check image.img
 
 ## `chkdsk` et `format`
 
-`urfsd.dll` est le module que `chkdsk` et `format` cherchent pour un volume annoncé « RFSD ». Il doit être dans `System32`.
+**`chkdsk X:` ne marche pas sur un volume ReiserFS.** Constaté sous Windows Server 2022 : `chkdsk` ne demande pas son nom au pilote, voit « RAW » et n'appelle pas `urfsd.dll`, quel que soit le type de la partition. En attendant le module commun prévu dans VolFormat, lancer la commande de vérification :
 
-- `chkdsk X:` lance `reiserfsck --check`, sans rien écrire.
-- `chkdsk X: /F` lance `reiserfsck --fix-fixable`. `--rebuild-tree` reste à lancer à la main.
+- `reiserfsck --check X:` contrôle sans rien écrire ;
+- `reiserfsck --fix-fixable X:` répare les erreurs simples.
+
+`urfsd.dll` fait la même chose avec sa fonction `ChkdskEx`, prête pour ce module commun. Elle contrôle d'abord, en lecture seule, que le volume est bien du ReiserFS et qu'il ne porte pas la marque d'un autre système. Sinon elle rend la main sans rien écrire. `--rebuild-tree` reste à lancer à la main.
+
+`format`, lui, charge bien `urfsd.dll`, qui doit être dans `System32` :
+
 - `format X: /fs:rfsd /q` lance `mkreiserfs`. La surface n'est jamais vérifiée, même sans `/q`.
 
 L'interface n'est pas documentée par Microsoft. Elle a été relevée sur Windows 10 (19045) et Windows 11 (26100).
@@ -78,7 +83,9 @@ Port of `mkreiserfs` (formatting) and `reiserfsck` (check and repair) from reise
 
 Build with `pwsh outils/windows/build.ps1`. `mkreiserfs` erases the target. `--check` replays the journal in memory and never writes, unlike the original version. Run `--rebuild-tree` on a copy, or with `-R file` so that it can be undone.
 
-`urfsd.dll` is the module `chkdsk` and `format` look for on a volume reported as "RFSD". Put it in `System32`. `chkdsk X:` runs `--check`, `chkdsk X: /F` runs `--fix-fixable`, `format X: /fs:rfsd /q` runs `mkreiserfs`; `--rebuild-tree` stays a manual command. This interface is not documented by Microsoft; it was read from Windows 10 (19045) and Windows 11 (26100).
+**`chkdsk X:` does not work on a ReiserFS volume.** Seen on Windows Server 2022: `chkdsk` does not ask the driver for its name, sees "RAW" and does not call `urfsd.dll`, whatever the partition type. Until VolFormat brings its shared module, use `reiserfsck --check X:`, which writes nothing, and `reiserfsck --fix-fixable X:` for simple errors. `urfsd.dll` does the same with its `ChkdskEx` function, ready for that module. It first checks, read-only, that the volume is ReiserFS and does not carry the signature of another file system; if not, it returns without writing anything. `--rebuild-tree` stays a manual command.
+
+`format X: /fs:rfsd /q` does load `urfsd.dll`, from `System32`, and runs `mkreiserfs`. This interface is not documented by Microsoft; it was read from Windows 10 (19045) and Windows 11 (26100).
 
 [VolFormat](https://github.com/Alfly-Alyx/VolFormat) is the formatting window. `urfsd.dll` adds ReiserFS to it with the function `FormatVolume`; `volformat/` holds the files copied from its SDK (MIT license). It only needs the registry key shown in the table above, whether VolFormat is already installed or not. The volume must be at least 33 MiB, because the journal takes 32. Without the quick option the whole volume is filled with zeros first. The super block is written last, so an interrupted format does not look like a valid volume. The two programs are looked up in the folder named by the value `Dossier` of `HKLM\SOFTWARE\rfsd`, else next to `urfsd.dll`.
 
