@@ -1256,6 +1256,7 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
     BOOLEAN                     VcbResourceInitialized = FALSE;
     USHORT                      VolumeLabelLength;
     ULONG                       IoctlSize;
+    GET_LENGTH_INFORMATION      LengthInformation;
     BOOLEAN                     NotifySyncInitialized = FALSE;
     LONGLONG                    DiskSize;
     LONGLONG                    PartSize;
@@ -1441,6 +1442,27 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
             PartSize = DiskSize;
             
             Status = STATUS_SUCCESS;
+        }
+
+        //
+        // IOCTL_DISK_GET_PARTITION_INFO fails on GPT disks and the size computed
+        // from the geometry is rounded down, so prefer the exact length if the
+        // device can return it.
+        //
+
+        IoctlSize = sizeof(GET_LENGTH_INFORMATION);
+
+        Status = RfsdDiskIoControl(
+            TargetDevice,
+            IOCTL_DISK_GET_LENGTH_INFO,
+            NULL,
+            0,
+            &LengthInformation,
+            &IoctlSize );
+
+        if (NT_SUCCESS(Status) && LengthInformation.Length.QuadPart > 0) {
+            Vcb->PartitionInformation.PartitionLength = LengthInformation.Length;
+            PartSize = LengthInformation.Length.QuadPart;
         }
 
         IoctlSize = sizeof(ULONG);
