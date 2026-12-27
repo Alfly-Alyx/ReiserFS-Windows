@@ -50,7 +50,11 @@ static int device_name(const char *name, char *out)
 		if (*c == '/')
 			*c = '\\';
 	s = copy;
-	if (!_strnicmp(s, "\\Device\\HarddiskVolume", 22) && s[22] && strspn(s + 22, "0123456789") == strlen(s + 22)) {
+	if (!_strnicmp(s, "\\Device\\HarddiskVolume", 22)) {	/* ou HarddiskVolumeShadowCopy, un cliche instantane */
+		const char *number = s + (_strnicmp(s + 22, "ShadowCopy", 10) ? 22 : 32);
+
+		if (!*number || strspn(number, "0123456789") != strlen(number))
+			return -1;
 		sprintf(out, "\\\\?\\GLOBALROOT%s", s);
 		return 1;
 	}

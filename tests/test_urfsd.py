@@ -9,9 +9,13 @@ class String(ctypes.Structure):
 class Param(ctypes.Structure):
     _fields_ = [('major', w.USHORT), ('minor', w.USHORT), ('flags', w.ULONG), ('label', ctypes.POINTER(String)), ('cluster', w.ULONG)]
 
-dll = ctypes.WinDLL(os.path.join(os.path.abspath(sys.argv[1]), 'urfsd.dll'))
-dll.ChkdskEx.restype = dll.FormatEx.restype = w.BOOLEAN
-dll.ChkdskEx.argtypes = [ctypes.POINTER(String), ctypes.c_void_p, w.BOOLEAN, ctypes.c_void_p, ctypes.POINTER(w.ULONG)]
+class Options(ctypes.Structure):
+    _fields_ = [('major', ctypes.c_ubyte), ('minor', ctypes.c_ubyte), ('flags', w.ULONG)]
+
+dll = ctypes.WinDLL(os.path.join(os.path.abspath(sys.argv[1]), 'urfsd.dll'), use_last_error=True)
+dll.ChkdskEx.restype = w.BOOL
+dll.FormatEx.restype = w.BOOLEAN
+dll.ChkdskEx.argtypes = [ctypes.POINTER(String), ctypes.c_void_p, w.BOOLEAN, ctypes.POINTER(Options), ctypes.POINTER(w.ULONG)]
 dll.FormatEx.argtypes = [ctypes.POINTER(String), ctypes.c_void_p, ctypes.POINTER(Param), w.ULONG]
 used = ctypes.windll.kernel32.GetLogicalDrives()
 free = next(chr(65 + i) for i in range(25, 2, -1) if not used >> i & 1)	# jamais un vrai volume
@@ -35,7 +39,10 @@ for label, cluster in (('trop long pour ReiserFS', 0), ('a" -h x', 0), ('été',
 # ChkdskEx ne touche qu'au ReiserFS : images identiques avant et apres, meme avec une ancienne marque ReiserFS
 def chkdsk(path, fix):
     status = w.ULONG(99)
-    return bool(dll.ChkdskEx(String(None, None, os.path.abspath(path)), None, fix, None, status)), status.value
+    ctypes.set_last_error(0)
+    # Toutes les options, dont /f : seul fix permet d'ecrire
+    ok = bool(dll.ChkdskEx(String(None, None, os.path.abspath(path)), None, fix, Options(1, 0, 0x4007), status))
+    return ok, status.value, 0 if ok else ctypes.get_last_error()
 def digest(path):
     with open(path, 'rb') as f:
         return hashlib.file_digest(f, 'sha256').digest()
@@ -63,10 +70,18 @@ with tempfile.TemporaryDirectory(dir=os.path.abspath(sys.argv[1]), prefix='img')
     for name, path in paths + [(os.path.basename(p), p) for p in sys.argv[2:]]:
         before = digest(path)
         for fix in (0, 1):
-            check('ChkdskEx %s fix=%d : refuse, image identique' % (name, fix), chkdsk(path, fix) == (False, 3) and digest(path) == before)
+            check('ChkdskEx %s fix=%d : refuse, image identique' % (name, fix), chkdsk(path, fix) == (False, 3, 1005) and digest(path) == before)
     before = digest(real)
-    check('ChkdskEx ReiserFS fix=0 : sain, image identique', chkdsk(real, 0) == (True, 0) and digest(real) == before)
-    check('ChkdskEx ReiserFS fix=1', chkdsk(real, 1)[0])
+    check('ChkdskEx ReiserFS fix=0 : sain, image identique', chkdsk(real, 0) == (True, 0, 0) and digest(real) == before)
+    check('ChkdskEx ReiserFS fix=1', chkdsk(real, 1)[:2] in ((True, 0), (True, 1)))
+    # Racine de l'arbre detruite : verifie, mais il reste des erreurs
+    root = struct.unpack_from('<I', good, 65536 + 8)[0] * 4096
+    broken = os.path.join(folder, 'abime.img')
+    with open(broken, 'wb') as f:
+        f.write(good[:root] + bytes(4096) + good[root + 4096:])
+    before = digest(broken)
+    check('ChkdskEx ReiserFS abime fix=0 : erreurs signalees, image identique', chkdsk(broken, 0) == (True, 3, 0) and digest(broken) == before)
+    check('ChkdskEx ReiserFS abime fix=1 : erreurs signalees', chkdsk(broken, 1)[:2] == (True, 3))
 
 # Interface de VolFormat
 Progress = ctypes.WINFUNCTYPE(w.BOOL, ctypes.c_void_p, w.ULONG)

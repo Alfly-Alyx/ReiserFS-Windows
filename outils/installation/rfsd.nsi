@@ -16,6 +16,10 @@ Unicode true
 !define VERSION "0.28"
 !define DESINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NOM}"
 !define FORMATS "Software\VolFormat\FileSystems"
+!define VERIFS "Software\VolFormat\Checkers"
+; Superbloc ReiserFS a 64 Kio (trois formats), sans marque d'ext, de XFS ou de HFS+ : une ancienne marque ReiserFS peut rester sous eux.
+!define AUTRES "+1080!53EF+0!58465342+1024!482B+1024!4858"
+!define MARQUES "65588:5265497345724673${AUTRES} 65588:526549734572324673${AUTRES} 65588:526549734572334673${AUTRES}"
 
 ; Une version precise et son empreinte, ecrites ici : une empreinte telechargee avec le fichier
 ; ne protegerait de rien, et l'adresse "latest" peut changer de contenu.
@@ -83,6 +87,8 @@ FunctionEnd
 !macro RetirerFormat
     DeleteRegKey HKLM "${FORMATS}\ReiserFS"
     DeleteRegKey /ifempty HKLM "${FORMATS}"
+    DeleteRegKey HKLM "${VERIFS}\ReiserFS"
+    DeleteRegKey /ifempty HKLM "${VERIFS}"
     DeleteRegKey /ifempty HKLM "Software\VolFormat"
 !macroend
 
@@ -121,6 +127,9 @@ Section
         WriteRegStr HKLM "${FORMATS}\ReiserFS" "Library" "$WINDIR\System32\urfsd.dll"
         WriteRegStr HKLM "${FORMATS}\ReiserFS" "BlockSizes" "4096"
         WriteRegDWORD HKLM "${FORMATS}\ReiserFS" "LabelMax" 16
+        ; Pour chkdsk, par l'uraw.dll de VolFormat, que nous n'installons et ne modifions jamais.
+        WriteRegStr HKLM "${VERIFS}\ReiserFS" "Library" "$WINDIR\System32\urfsd.dll"
+        WriteRegStr HKLM "${VERIFS}\ReiserFS" "Signatures" "${MARQUES}"
     ${Else}
         !insertmacro RetirerFormat
         DetailPrint "$(VF_ECHEC)"

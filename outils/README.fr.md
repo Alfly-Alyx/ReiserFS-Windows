@@ -27,7 +27,7 @@ outils\windows\out\reiserfsck.exe --check image.img
 - `reiserfsck --check X:` contrôle sans rien écrire ;
 - `reiserfsck --fix-fixable X:` répare les erreurs simples.
 
-`urfsd.dll` fait la même chose avec sa fonction `ChkdskEx`, prête pour ce module commun. Elle contrôle d'abord, en lecture seule, que le volume est bien du ReiserFS et qu'il ne porte pas la marque d'un autre système. Sinon elle rend la main sans rien écrire. `--rebuild-tree` reste à lancer à la main.
+`urfsd.dll` fait la même chose avec sa fonction `ChkdskEx`, qui suit l'interface de ce module commun (`volformat/volchk.h`, encore provisoire). Avec `chkdsk /x`, un volume utilisé est démonté avant la réparation. Pas encore essayé à travers le module. Elle contrôle d'abord, en lecture seule, que le volume est bien du ReiserFS et qu'il ne porte pas la marque d'un autre système. Sinon elle rend la main sans rien écrire. `--rebuild-tree` reste à lancer à la main.
 
 `format`, lui, charge bien `urfsd.dll`, qui doit être dans `System32` :
 
@@ -44,6 +44,8 @@ L'interface n'est pas documentée par Microsoft. Elle a été relevée sur Windo
 | `Library` (REG_SZ) | `C:\Windows\System32\urfsd.dll` |
 | `BlockSizes` (REG_SZ) | `4096` |
 | `LabelMax` (REG_DWORD) | `16` |
+
+Pour `chkdsk`, l'installateur écrit aussi `Library` et `Signatures` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. Il n'installe et ne modifie jamais `uraw.dll`.
 
 - Le volume doit faire au moins 33 Mio : le journal en prend 32.
 - Sans l'option de formatage rapide, tout le volume est d'abord rempli de zéros.
