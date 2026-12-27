@@ -101,8 +101,13 @@ LONGLONG RfsdSleepTime(VOID) { return SleepTime; }
 
 void k_sleep(void) { SleepTime += 20000000; }
 
+/* Le pilote passe alors en lecture seule et demande une reparation : jamais sur un volume sain */
+unsigned long Damage = 0;
+VOID RfsdReportDamage(PRFSD_VCB Vcb) { Damage++; }
+
 static long done(long Status)
 {
+    if (Status == (long) 0xC0000102) Damage++;      /* STATUS_FILE_CORRUPT_ERROR, comme RfsdEndChange */
     long Sync = Grouped ? 0 : k_sync();
     k_sleep();
     return Status < 0 ? Status : Sync < 0 ? Sync : Status;

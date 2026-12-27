@@ -624,6 +624,9 @@ typedef struct _RFSD_VCB {
     BOOLEAN                     CanTrim;                // The disk wants to know which blocks are free
     BOOLEAN                     TrimFreed;              // At once, as Windows does by default
     BOOLEAN                     IsHardDisk;             // Known to be slow to go from one place to another
+
+    LONG                        Damaged;                // Read-only until it is repaired and mounted again
+    BOOLEAN                     DamageHandled;          // Writing has stopped, and Windows knows why
     
 } RFSD_VCB, *PRFSD_VCB;
 
@@ -1898,6 +1901,10 @@ RfsdUnlockVolume (IN PRFSD_IRP_CONTEXT IrpContext);
 NTSTATUS
 RfsdAllowExtendedDasdIo(IN PRFSD_IRP_CONTEXT IrpContext);
 
+__drv_mustHoldCriticalRegion
+NTSTATUS
+RfsdIsVolumeDirty (IN PRFSD_IRP_CONTEXT IrpContext);
+
 NTSTATUS
 RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext);
 
@@ -2299,6 +2306,9 @@ RfsdStopCommits (VOID);
 LONGLONG
 RfsdSleepTime (VOID);
 
+VOID
+RfsdReportDamage (IN PRFSD_VCB Vcb);
+
 NTSTATUS
 RfsdSyncChanges (IN PRFSD_VCB Vcb);
 
@@ -2341,6 +2351,8 @@ __drv_mustHoldCriticalRegion
 NTSTATUS
 RfsdSetReparsePoint (IN PRFSD_IRP_CONTEXT IrpContext);
 
+#else
+#define RfsdReportDamage(Vcb)   ((VOID) ((Vcb)->Damaged = TRUE))
 #endif // RFSD_JOURNAL_WRITE
 
 //

@@ -108,11 +108,16 @@ RfsdAllocateAndLoadBlock(
 
 	// Read the block in from disk, or from cache.
 	if (!RfsdLoadBlock(Vcb, BlockIndex, pReturnBuffer))
-		{ DbgBreak(); ExFreePool(pReturnBuffer);  return NULL;  }	
+	{
+		// No disk has it: the reference is wrong.  Otherwise the disk may just have been unplugged.
+		if (BlockIndex >= Vcb->SuperBlock->s_blocks_count) { RfsdReportDamage(Vcb); }
+		DbgBreak(); ExFreePool(pReturnBuffer);  return NULL;
+	}
 
 	if (!RfsdIsTreeBlockValid(Vcb, pReturnBuffer))
 	{
 		RfsdPrint((DBG_ERROR, "RfsdAllocateAndLoadBlock: block %u of the tree is damaged\n", BlockIndex));
+		RfsdReportDamage(Vcb);
 		ExFreePool(pReturnBuffer);
 		return NULL;
 	}
@@ -231,7 +236,7 @@ RfsdLoadItem(
 	
 	// The item must lie within its block, otherwise the volume is damaged
 	if ((ULONG) (*ppMatchingItemHeader)->ih_item_location + (*ppMatchingItemHeader)->ih_item_len > Vcb->BlockSize)
-		{ return STATUS_FILE_CORRUPT_ERROR; }
+		{ RfsdReportDamage(Vcb); return STATUS_FILE_CORRUPT_ERROR; }
 
 	// Setup the item buffer
 	*ppItemBuffer = (PUCHAR) *ppBlockBuffer + (*ppMatchingItemHeader)->ih_item_location;
