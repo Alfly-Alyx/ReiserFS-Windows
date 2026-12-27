@@ -35,7 +35,6 @@ RfsdIsMediaWriteProtected (
 #pragma alloc_text(PAGE, RfsdUserFsRequest)
 #pragma alloc_text(PAGE, RfsdIsMediaWriteProtected)
 #pragma alloc_text(PAGE, RfsdMountVolume)
-#pragma alloc_text(PAGE, RfsdCheckDismount)
 #pragma alloc_text(PAGE, RfsdPurgeVolume)
 #pragma alloc_text(PAGE, RfsdPurgeFile)
 #pragma alloc_text(PAGE, RfsdDismountVolume)
@@ -594,7 +593,7 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
     PDEVICE_OBJECT              MainDeviceObject;
     BOOLEAN                     GlobalDataResourceAcquired = FALSE;
     PIRP                        Irp;
-    PIO_STACK_LOCATION          IoStackLocation;
+    PIO_STACK_LOCATION          IoStackLocation = NULL;
     PDEVICE_OBJECT              TargetDeviceObject;
     NTSTATUS                    Status = STATUS_UNRECOGNIZED_VOLUME;
     PDEVICE_OBJECT              VolumeDeviceObject = NULL;
@@ -602,8 +601,7 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
     PRFSD_SUPER_BLOCK           RfsdSb = NULL;
     ULONG                       dwBytes;
     DISK_GEOMETRY               DiskGeometry;
-
-    PAGED_CODE();
+    PLIST_ENTRY                 ListEntry;
 
     __try {
 
@@ -640,6 +638,21 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             __leave;
         }
         
+        //
+        // Free the volumes dismounted earlier whose last user is gone.
+        //
+
+        for (ListEntry = RfsdGlobal->VcbList.Flink;
+             ListEntry != &RfsdGlobal->VcbList; ) {
+
+            Vcb = CONTAINING_RECORD(ListEntry, RFSD_VCB, Next);
+            ListEntry = ListEntry->Flink;
+
+            if (RfsdDetachVcb(Vcb, 0)) {
+                RfsdFreeVcb(Vcb);
+            }
+        }
+
         Irp = IrpContext->Irp;
         
         IoStackLocation = IoGetCurrentIrpStackLocation(Irp);
@@ -728,6 +741,12 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
 
             RfsdInsertVcb(Vcb);
 
+            //
+            // Keep the Vpb until RfsdFreeVcb.
+            //
+
+            RfsdReferenceVpb(Vcb->Vpb);
+
             ClearFlag(VolumeDeviceObject->Flags, DO_DEVICE_INITIALIZING);
         }
 
@@ -746,6 +765,7 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             }
 
             if (VolumeDeviceObject) {
+                IoStackLocation->Parameters.MountVolume.Vpb->DeviceObject = NULL;
                 IoDeleteDevice(VolumeDeviceObject);
             }
         }
@@ -1014,10 +1034,18 @@ RfsdCheckDismount (
 {
     KIRQL   Irql;
     PVPB    Vpb = Vcb->Vpb;
-    BOOLEAN bDeleted = FALSE;
-    ULONG   UnCleanCount = 0;
+    PVPB    NewVpb;
+    BOOLEAN bDismounted = FALSE;
+    BOOLEAN bFree = FALSE;
 
     PAGED_CODE();
+
+    UNREFERENCED_PARAMETER(IrpContext);
+
+    NewVpb = ExAllocatePoolWithTag(NonPagedPool, sizeof(VPB), RFSD_POOL_TAG);
+    if (!NewVpb) {
+        return FALSE;
+    }
 
     ExAcquireResourceExclusiveLite(
         &RfsdGlobal->Resource, TRUE );
@@ -1025,42 +1053,35 @@ RfsdCheckDismount (
     ExAcquireResourceExclusiveLite(
         &Vcb->MainResource, TRUE );
 
-    if ((IrpContext->MajorFunction == IRP_MJ_CREATE) &&
-        (IrpContext->RealDevice == Vcb->RealDevice)) {
-        UnCleanCount = 3;
-    } else {
-        UnCleanCount = 2;
-    }
+    if (bForce || Vcb->ReferenceCount == 0) {
 
-    IoAcquireVpbSpinLock (&Irql);
+        //
+        // The device gets a new, unmounted Vpb: the next open mounts the volume
+        // again. Handles opened before keep the old Vpb, and the Vcb, until the
+        // last one is closed.
+        //
 
-    if ((Vpb->ReferenceCount == UnCleanCount) || bForce) {
-
-        if ((Vpb->ReferenceCount != UnCleanCount) && bForce) {
-            KdPrint(("RfsdCheckDismount: force dismount ...\n"));
-        }
-
-        ClearFlag( Vpb->Flags, VPB_MOUNTED );
-        ClearFlag( Vpb->Flags, VPB_LOCKED );
+        IoAcquireVpbSpinLock (&Irql);
 
 #pragma prefast( suppress: 28175, "allowed in file system drivers" )
-        if ((Vcb->RealDevice != Vpb->RealDevice) &&
-            (Vcb->RealDevice->Vpb == Vpb)) {
-            SetFlag( Vcb->RealDevice->Flags, DO_DEVICE_INITIALIZING );
-            SetFlag( Vpb->Flags, VPB_PERSISTENT );
+        if (Vpb->RealDevice->Vpb == Vpb) {
+            RtlZeroMemory(NewVpb, sizeof(VPB));
+            NewVpb->Type = IO_TYPE_VPB;
+            NewVpb->Size = sizeof(VPB);
+            NewVpb->RealDevice = Vpb->RealDevice;
+            NewVpb->Flags = Vpb->Flags & VPB_REMOVE_PENDING;
+#pragma prefast( suppress: 28175, "allowed in file system drivers" )
+            Vpb->RealDevice->Vpb = NewVpb;
+            NewVpb = NULL;
         }
 
-        RfsdRemoveVcb(Vcb);
+        IoReleaseVpbSpinLock(Irql);
 
-        ClearFlag(Vpb->Flags, VPB_MOUNTED);
         SetFlag(Vcb->Flags, VCB_DISMOUNT_PENDING);
+        bDismounted = TRUE;
 
-        Vpb->DeviceObject = NULL;
-
-        bDeleted = TRUE;
+        bFree = RfsdDetachVcb(Vcb, 0);
     }
-
-    IoReleaseVpbSpinLock(Irql);
 
     ExReleaseResourceForThreadLite(
         &Vcb->MainResource,
@@ -1070,12 +1091,100 @@ RfsdCheckDismount (
         &RfsdGlobal->Resource,
         ExGetCurrentResourceThread() );
 
-    if (bDeleted) {
-        KdPrint(("RfsdCheckDismount: now free the vcb ...\n"));
+    if (NewVpb) {
+        ExFreePool(NewVpb);
+    }
+
+    if (bFree) {
         RfsdFreeVcb(Vcb);
     }
 
-    return bDeleted;
+    return bDismounted;
+}
+
+//
+// Take a dismounted Vcb out of service if nothing uses it any more. The caller
+// holds RfsdGlobal->Resource and, on TRUE, must call RfsdFreeVcb.
+//
+// InFlight is the number of Vpb references the I/O manager holds for the request
+// being processed: 1 for IRP_MJ_CREATE and IRP_MJ_CLOSE, 0 otherwise. It must be
+// called before that request is completed.
+//
+
+BOOLEAN
+RfsdDetachVcb (
+    IN PRFSD_VCB         Vcb,
+    IN LONG              InFlight )
+{
+    KIRQL   Irql;
+    PVPB    Vpb = Vcb->Vpb;
+    BOOLEAN bFree = FALSE;
+
+    IoAcquireVpbSpinLock (&Irql);
+
+    //
+    // Two references are ours: the one taken by the mount and StreamObj.
+    //
+
+#pragma prefast( suppress: 28175, "allowed in file system drivers" )
+    if (IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING) &&
+        Vcb->ReferenceCount == 0 &&
+        Vpb->DeviceObject == Vcb->DeviceObject &&
+        Vpb->RealDevice->Vpb != Vpb &&
+        (LONG)Vpb->ReferenceCount <= 2 + InFlight) {
+
+        ClearFlag(Vpb->Flags, VPB_MOUNTED);
+        ClearFlag(Vpb->Flags, VPB_LOCKED);
+        Vpb->DeviceObject = NULL;
+        bFree = TRUE;
+    }
+
+    IoReleaseVpbSpinLock(Irql);
+
+    if (bFree) {
+        RfsdRemoveVcb(Vcb);
+    }
+
+    return bFree;
+}
+
+//
+// These routines hold a spin lock: they must not be in a pageable section.
+//
+
+VOID
+RfsdReferenceVpb (IN PVPB Vpb)
+{
+    KIRQL   Irql;
+
+    IoAcquireVpbSpinLock (&Irql);
+    Vpb->ReferenceCount++;
+    IoReleaseVpbSpinLock(Irql);
+}
+
+//
+// Drop the Vpb reference taken by the mount, once the Vcb is gone.
+//
+
+VOID
+RfsdReleaseVpb (IN PVPB Vpb)
+{
+    KIRQL   Irql;
+    BOOLEAN bFree;
+
+    IoAcquireVpbSpinLock (&Irql);
+    Vpb->ReferenceCount--;
+#pragma prefast( suppress: 28175, "allowed in file system drivers" )
+    bFree = (Vpb->ReferenceCount == 0 && Vpb->RealDevice->Vpb != Vpb);
+    IoReleaseVpbSpinLock(Irql);
+
+    //
+    // Otherwise the I/O manager frees it with the last reference.
+    //
+
+    if (bFree) {
+        ExFreePool(Vpb);
+    }
 }
 
 __drv_mustHoldCriticalRegion
@@ -1123,6 +1232,7 @@ RfsdPurgeVolume (IN PRFSD_VCB Vcb,
             
                 InsertTailList(&FcbList, &FcbListEntry->Next);
             } else {
+                Fcb->ReferenceCount--;
                 RfsdPrint((DBG_ERROR, "RfsdPurgeVolume: Error allocating FcbListEntry ...\n"));
             }
         }
@@ -1145,6 +1255,8 @@ RfsdPurgeVolume (IN PRFSD_VCB Vcb,
                     RemoveEntryList(&Fcb->Next);
                     RfsdFreeFcb(Fcb);
                 } else {
+                    // Give back the reference taken above.
+                    Fcb->ReferenceCount--;
                     ExReleaseResourceForThreadLite(
                         &Fcb->MainResource,
                         ExGetCurrentResourceThread());

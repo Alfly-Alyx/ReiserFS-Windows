@@ -1733,6 +1733,17 @@ RfsdCheckDismount (
     IN PRFSD_VCB         Vcb,
     IN BOOLEAN           bForce   );
 
+BOOLEAN
+RfsdDetachVcb (
+    IN PRFSD_VCB         Vcb,
+    IN LONG              InFlight );
+
+VOID
+RfsdReferenceVpb (IN PVPB Vpb);
+
+VOID
+RfsdReleaseVpb (IN PVPB Vpb);
+
 __drv_mustHoldCriticalRegion
 NTSTATUS
 RfsdPurgeVolume (IN PRFSD_VCB Vcb,

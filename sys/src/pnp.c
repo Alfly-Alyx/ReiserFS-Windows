@@ -230,8 +230,6 @@ RfsdPnpQueryRemove (
             RfsdPrint((DBG_PNP, "RfsdPnpQueryRemove: RfsdFlushVolume bDelted=%xh ...\n", bDeleted));
         }
 
-        ASSERT( !(NT_SUCCESS(Status) && !bDeleted));
-
     } __finally {
 
         if (VcbAcquired) {

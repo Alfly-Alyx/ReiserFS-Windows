@@ -210,6 +210,24 @@ RfsdClose (IN PRFSD_IRP_CONTEXT IrpContext)
         }
         
         if (!IrpContext->ExceptionInProgress) {
+
+            if (FreeVcb) {
+
+                //
+                // Decide before completing the request, while the I/O manager
+                // still holds the Vpb reference of this file object.
+                //
+
+                ExAcquireResourceExclusiveLite(
+                    &RfsdGlobal->Resource, TRUE );
+
+                FreeVcb = RfsdDetachVcb(Vcb, 1);
+
+                ExReleaseResourceForThreadLite(
+                    &RfsdGlobal->Resource,
+                    ExGetCurrentResourceThread() );
+            }
+
             if (Status == STATUS_PENDING) {
 
                 RfsdQueueCloseRequest(IrpContext);
@@ -236,18 +254,6 @@ RfsdClose (IN PRFSD_IRP_CONTEXT IrpContext)
                 RfsdCompleteIrpContext(IrpContext, Status);
 
                 if (FreeVcb) {
-
-                    ExAcquireResourceExclusiveLite(
-                        &RfsdGlobal->Resource, TRUE );
-
-                    RfsdClearVpbFlag(Vcb->Vpb, VPB_MOUNTED);
-
-                    RfsdRemoveVcb(Vcb);
-
-                    ExReleaseResourceForThreadLite(
-                        &RfsdGlobal->Resource,
-                        ExGetCurrentResourceThread() );
-
                     RfsdFreeVcb(Vcb);
                 }
             }

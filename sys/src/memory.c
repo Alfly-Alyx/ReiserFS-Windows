@@ -1559,10 +1559,8 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
                 Vcb->GroupDesc = NULL;
             }
 
-            if (Vcb->SuperBlock) {
-                ExFreePool(Vcb->SuperBlock);
-                Vcb->SuperBlock = NULL;
-            }
+            // The caller frees the super block.
+            Vcb->SuperBlock = NULL;
 
             if (VcbResourceInitialized) {
                 ExDeleteResourceLite(&Vcb->MainResource);
@@ -1578,6 +1576,8 @@ __drv_mustHoldCriticalRegion
 VOID
 RfsdFreeVcb (IN PRFSD_VCB Vcb )
 {
+    PVPB Vpb = Vcb->Vpb;
+
     PAGED_CODE();
 
     ASSERT(Vcb != NULL);
@@ -1642,6 +1642,8 @@ RfsdFreeVcb (IN PRFSD_VCB Vcb )
     ExDeleteResourceLite(&Vcb->MainResource);
 
     IoDeleteDevice(Vcb->DeviceObject);
+
+    RfsdReleaseVpb(Vpb);
 }
 
 VOID
