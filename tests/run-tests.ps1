@@ -40,5 +40,8 @@ if ($Image) {
     & "$Out\lecture.exe" -image $Image "$Out\attendu"
     if ($LASTEXITCODE) { $failed += 'image' }
 }
+'[hasard]'
+& "$Out\lecture.exe" -hasard $Out
+if ($LASTEXITCODE) { $failed += 'hasard' }
 if ($failed) { "ECHEC : $($failed -join ', ')"; exit 1 }
 'Tous les tests passent.'

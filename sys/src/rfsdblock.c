@@ -18,7 +18,10 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 /* DEFINITIONS *************************************************************/
 
+static BOOLEAN RfsdIsTreeBlockValid(IN PRFSD_VCB Vcb, IN PUCHAR pBlockBuffer);
+
 #ifdef ALLOC_PRAGMA
+#pragma alloc_text(PAGE, RfsdIsTreeBlockValid)
 #pragma alloc_text(PAGE, RfsdAllocateAndLoadBlock)
 #pragma alloc_text(PAGE, RfsdFindItemHeaderInBlock)
 #pragma alloc_text(PAGE, RfsdLoadItem)
@@ -26,9 +29,70 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 /* FUNCTIONS *************************************************************/
 
+/**
+ Checks that everything the other functions follow inside a block of the tree stays within the block.
+ On a damaged volume the block can contain anything.
+*/
+static BOOLEAN
+RfsdIsTreeBlockValid(
+	IN	PRFSD_VCB			Vcb,
+	IN	PUCHAR				pBlockBuffer)
+{
+	PRFSD_BLOCK_HEAD	pBlockHeader	= (PRFSD_BLOCK_HEAD) pBlockBuffer;
+	ULONG				countItems		= pBlockHeader->blk_nr_item;
+	ULONG				i, j;
+
+    PAGED_CODE();
+
+	if (pBlockHeader->blk_level < RFSD_LEAF_BLOCK_LEVEL || pBlockHeader->blk_level > RFSD_MAX_BLOCK_LEVEL)
+		{ return FALSE; }
+
+	// An internal node contains n keys and n + 1 references
+	if (pBlockHeader->blk_level != RFSD_LEAF_BLOCK_LEVEL)
+	{
+		return sizeof(RFSD_BLOCK_HEAD) + countItems * sizeof(RFSD_KEY_ON_DISK)
+			+ (countItems + 1) * sizeof(RFSD_DISK_NODE_REF) <= Vcb->BlockSize;
+	}
+
+	if (sizeof(RFSD_BLOCK_HEAD) + countItems * sizeof(RFSD_ITEM_HEAD) > Vcb->BlockSize)
+		{ return FALSE; }
+
+	for (i = 0; i < countItems; i++)
+	{
+		PRFSD_ITEM_HEAD		pItemHeader = (PRFSD_ITEM_HEAD) (pBlockBuffer + sizeof(RFSD_BLOCK_HEAD)) + i;
+		RFSD_KEY_IN_MEMORY	Key;
+
+		if ((ULONG) pItemHeader->ih_item_location + pItemHeader->ih_item_len > Vcb->BlockSize)
+			{ return FALSE; }
+
+		Key.k_type = 0;
+		FillInMemoryKey(&(pItemHeader->ih_key), pItemHeader->ih_version, &Key);
+
+		// The names of a directory item are stored backwards, from its end down to its entry headers
+		if (Key.k_type == RFSD_KEY_TYPE_v2_DIRENTRY)
+		{
+			PRFSD_DENTRY_HEAD	pDentry		= (PRFSD_DENTRY_HEAD) (pBlockBuffer + pItemHeader->ih_item_location);
+			ULONG				HeadersEnd	= pItemHeader->u.ih_entry_count * sizeof(RFSD_DENTRY_HEAD);
+			ULONG				NameEnd		= pItemHeader->ih_item_len;
+
+			if (HeadersEnd > NameEnd)
+				{ return FALSE; }
+
+			for (j = 0; j < pItemHeader->u.ih_entry_count; j++)
+			{
+				if (pDentry[j].deh_location < HeadersEnd || pDentry[j].deh_location > NameEnd)
+					{ return FALSE; }
+				NameEnd = pDentry[j].deh_location;
+			}
+		}
+	}
+
+	return TRUE;
+}
+
 /** 
  Returns the address of an allocated buffer (WHICH THE CALLER WILL BE RESPONSIBLE FOR FREEING!), filled with the contents of the given block number on disk.
- (This is really just an alternative interface to LoadBlock)
+ (This is an alternative interface to LoadBlock for the blocks of the tree; a damaged block is refused)
 */
 PUCHAR
 RfsdAllocateAndLoadBlock(
@@ -46,6 +110,13 @@ RfsdAllocateAndLoadBlock(
 	// Read the block in from disk, or from cache.
 	if (!RfsdLoadBlock(Vcb, BlockIndex, pReturnBuffer))
 		{ DbgBreak(); ExFreePool(pReturnBuffer);  return NULL;  }	
+
+	if (!RfsdIsTreeBlockValid(Vcb, pReturnBuffer))
+	{
+		RfsdPrint((DBG_ERROR, "RfsdAllocateAndLoadBlock: block %u of the tree is damaged\n", BlockIndex));
+		ExFreePool(pReturnBuffer);
+		return NULL;
+	}
 
 	// Return the result to the caller.
 	return pReturnBuffer;
@@ -141,7 +212,7 @@ RfsdLoadItem(
 		Vcb, pItemKey, Vcb->SuperBlock->s_root_block, 
 		&(LeafNodeBlockNumber) 
 	);	
-	if (!NT_SUCCESS(Status)){ DbgBreak(); return STATUS_INTERNAL_ERROR; }
+	if (!NT_SUCCESS(Status)){ return STATUS_INTERNAL_ERROR; }
 	if (pBlockNumber) *pBlockNumber = LeafNodeBlockNumber;
 
 

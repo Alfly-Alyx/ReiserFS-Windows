@@ -711,7 +711,10 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         RfsdSb = RfsdLoadSuper(Vcb, FALSE);
 
         if (RfsdSb) {
-            if ( SuperblockContainsMagicKey(RfsdSb) ) {
+            // The block size is used for every offset and length from here on.
+            if ( SuperblockContainsMagicKey(RfsdSb) &&
+                 RfsdSb->s_blocksize >= SECTOR_SIZE &&
+                 (RfsdSb->s_blocksize & (RfsdSb->s_blocksize - 1)) == 0 ) {
                 RfsdPrint((DBG_INFO, "Volume of ReiserFS rfsd file system is found.\n"));
                 Status = STATUS_SUCCESS;
             } else  {
