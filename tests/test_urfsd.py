@@ -30,5 +30,25 @@ for text in (None, '', '\\??\\' + free + ':', '\\??\\' + free + ': --rebuild-tre
 volume = String(None, None, '\\??\\' + free + ':')
 for label, cluster in (('trop long pour ReiserFS', 0), ('a" -h x', 0), ('été', 0), ('bon', 8192), ('bon', 4096)):
     check('FormatEx nom %r unite %d' % (label, cluster), not dll.FormatEx(volume, None, Param(1, 0, 1, ctypes.pointer(String(None, None, label)), cluster), 0))
+
+# Interface de VolFormat
+Progress = ctypes.WINFUNCTYPE(w.BOOL, ctypes.c_void_p, w.ULONG)
+class Request(ctypes.Structure):
+    _fields_ = [('Size', w.ULONG), ('Flags', w.ULONG), ('Volume', ctypes.c_wchar_p), ('FileSystem', ctypes.c_wchar_p),
+                ('Label', ctypes.c_wchar_p), ('BlockSize', w.ULONG), ('Progress', Progress), ('Context', ctypes.c_void_p)]
+calls = []
+progress = Progress(lambda context, percent: calls.append(percent) or 1)
+dll.FormatVolume.restype = w.DWORD
+dll.FormatVolume.argtypes = [ctypes.POINTER(Request)]
+def volformat(volume='\\??\\' + free + ':', label='', block=0, size=ctypes.sizeof(Request)):
+    return dll.FormatVolume(Request(size, 1, volume, 'ReiserFS', label, block, progress, None))
+check('FormatVolume sans demande', dll.FormatVolume(None) == 87)
+check('FormatVolume structure trop courte', volformat(size=16) == 87)
+check('FormatVolume volume invalide', volformat(volume='"' + free + ':" -x') == 87)
+check('FormatVolume unite 8192', volformat(block=8192) == 87)
+check('FormatVolume nom trop long', volformat(label='x' * 17) == 154)
+check('FormatVolume nom invalide', volformat(label='a b') == 123)
+check('FormatVolume volume absent', volformat(label='bon', block=4096) in (2, 3))
+check('FormatVolume sans progression annoncee', not calls)
 print('ECHEC' if failed else 'Tous les tests passent.')
 sys.exit(bool(failed))

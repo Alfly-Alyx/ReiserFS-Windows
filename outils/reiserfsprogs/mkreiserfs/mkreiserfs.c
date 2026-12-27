@@ -809,6 +809,24 @@ int main(int argc, char **argv)
 	invalidate_other_formats(fs->fs_dev);
 	zero_journal(fs);
 
+	/* The super block goes last: an interrupted format must not look valid. */
+	{
+		struct buffer_head *bh = fs->fs_super_bh;
+		char *super = getmem(bh->b_size);
+
+		memcpy(super, bh->b_data, bh->b_size);
+		reiserfs_flush_to_ondisk_bitmap(fs->fs_bitmap2, fs);
+		memset(bh->b_data, 0, bh->b_size);
+		mark_buffer_dirty(bh);
+		flush_buffers(fs->fs_dev);
+		if (fsync(fs->fs_dev))
+			reiserfs_exit(1, "Unable to flush the device");
+		memcpy(bh->b_data, super, bh->b_size);
+		mark_buffer_dirty(bh);
+		fs->fs_dirt = 1;
+		freemem(super);
+	}
+
 	reiserfs_close(fs);
 
 	printf("Syncing..");

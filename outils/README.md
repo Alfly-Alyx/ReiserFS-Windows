@@ -22,7 +22,7 @@ outils\windows\out\reiserfsck.exe --check image.img
 
 ## `chkdsk` et `format`
 
-`urfsd.dll` est le module que `chkdsk` et `format` cherchent pour un volume annoncé « RFSD ». Il doit être dans `System32`, avec `mkreiserfs.exe` et `reiserfsck.exe`.
+`urfsd.dll` est le module que `chkdsk` et `format` cherchent pour un volume annoncé « RFSD ». Il doit être dans `System32`.
 
 - `chkdsk X:` lance `reiserfsck --check`, sans rien écrire.
 - `chkdsk X: /F` lance `reiserfsck --fix-fixable`. `--rebuild-tree` reste à lancer à la main.
@@ -30,11 +30,21 @@ outils\windows\out\reiserfsck.exe --check image.img
 
 L'interface n'est pas documentée par Microsoft. Elle a été relevée sur Windows 10 (19045) et Windows 11 (26100).
 
-## Fenêtre de formatage
+## Formatage avec VolFormat
 
-`formater.exe X:` ouvre une fenêtre qui propose les formats installés. Elle n'a pas encore été essayée. L'entrée au clic droit sur un disque est mise de côté dans la branche `ajout/menu-contextuel`.
+[VolFormat](https://github.com/Alfly-Alyx/VolFormat) est la fenêtre de formatage. `urfsd.dll` lui ajoute ReiserFS par la fonction `FormatVolume` ; `volformat/` contient les fichiers copiés de son SDK (licence MIT). Il suffit d'une clé dans le registre, que VolFormat soit déjà installé ou non :
 
-`windows/installer.ps1` (en administrateur) installe les outils, le module et cette fenêtre, sans toucher au pilote ; `-Desinstaller` retire tout. Pour ajouter un système de fichiers, créer une clé sous `HKLM\SOFTWARE\rfsd\Formatage` avec `Titre`, `Commande`, `OptionNom` et `NomMax` : voir le début de `formater/formater.c`.
+| `HKLM\SOFTWARE\VolFormat\FileSystems\ReiserFS` | |
+|---|---|
+| `Library` (REG_SZ) | `C:\Windows\System32\urfsd.dll` |
+| `BlockSizes` (REG_SZ) | `4096` |
+| `LabelMax` (REG_DWORD) | `16` |
+
+- Le volume doit faire au moins 33 Mio : le journal en prend 32.
+- Sans l'option de formatage rapide, tout le volume est d'abord rempli de zéros.
+- Le superbloc est écrit en dernier : un formatage interrompu ne ressemble pas à un volume valide.
+
+`mkreiserfs.exe` et `reiserfsck.exe` sont cherchés dans le dossier noté dans `HKLM\SOFTWARE\rfsd` (valeur `Dossier`), sinon à côté de `urfsd.dll`.
 
 ## Tests
 
@@ -68,9 +78,9 @@ Port of `mkreiserfs` (formatting) and `reiserfsck` (check and repair) from reise
 
 Build with `pwsh outils/windows/build.ps1`. `mkreiserfs` erases the target. `--check` replays the journal in memory and never writes, unlike the original version. Run `--rebuild-tree` on a copy, or with `-R file` so that it can be undone.
 
-`urfsd.dll` is the module `chkdsk` and `format` look for on a volume reported as "RFSD". Put it in `System32` with `mkreiserfs.exe` and `reiserfsck.exe`. `chkdsk X:` runs `--check`, `chkdsk X: /F` runs `--fix-fixable`, `format X: /fs:rfsd /q` runs `mkreiserfs`; `--rebuild-tree` stays a manual command. This interface is not documented by Microsoft; it was read from Windows 10 (19045) and Windows 11 (26100).
+`urfsd.dll` is the module `chkdsk` and `format` look for on a volume reported as "RFSD". Put it in `System32`. `chkdsk X:` runs `--check`, `chkdsk X: /F` runs `--fix-fixable`, `format X: /fs:rfsd /q` runs `mkreiserfs`; `--rebuild-tree` stays a manual command. This interface is not documented by Microsoft; it was read from Windows 10 (19045) and Windows 11 (26100).
 
-`formater.exe X:` opens a window listing the installed formats; it has not been tried yet. The right-click entry on a disk is set aside in the `ajout/menu-contextuel` branch. `windows/installer.ps1` (as administrator) installs the tools, the module and this window, not the driver; `-Desinstaller` removes everything. To add a file system, create a key under `HKLM\SOFTWARE\rfsd\Formatage` with `Titre`, `Commande`, `OptionNom` and `NomMax`: see the top of `formater/formater.c`.
+[VolFormat](https://github.com/Alfly-Alyx/VolFormat) is the formatting window. `urfsd.dll` adds ReiserFS to it with the function `FormatVolume`; `volformat/` holds the files copied from its SDK (MIT license). It only needs the registry key shown in the table above, whether VolFormat is already installed or not. The volume must be at least 33 MiB, because the journal takes 32. Without the quick option the whole volume is filled with zeros first. The super block is written last, so an interrupted format does not look like a valid volume. The two programs are looked up in the folder named by the value `Dossier` of `HKLM\SOFTWARE\rfsd`, else next to `urfsd.dll`.
 
 Tests: `python -I tests/test_outils.py outils/windows/out WORK_FOLDER [REISERFS_IMAGE]`. They format 40 MiB, 200 MiB and 5 GiB images, check refused targets and, given a real image, simulate unplugging during a write, destroy the tree root and check that `--rebuild-tree` recovers every file unchanged.
 

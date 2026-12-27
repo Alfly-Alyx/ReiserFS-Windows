@@ -1,15 +1,17 @@
 /*
- * urfsd.dll : module que chkdsk et format chargent pour un volume RFSD.
+ * urfsd.dll : module que chkdsk, format et VolFormat chargent pour un volume RFSD.
  * Windows forme le nom du module avec "U" suivi du systeme de fichiers annonce par le driver.
  * Le travail est fait par reiserfsck.exe et mkreiserfs.exe, dans le dossier note dans
  * HKLM\SOFTWARE\rfsd (valeur Dossier) ou, a defaut, dans celui de cette DLL.
  *
- * Interface non documentee par Microsoft, relevee sur chkdsk.exe et format.com de
+ * ChkdskEx et FormatEx : interface non documentee par Microsoft, relevee sur chkdsk.exe et format.com de
  * Windows 10 (19045) et Windows 11 (26100) ; elle y est identique.
+ * FormatVolume : interface de VolFormat, https://github.com/Alfly-Alyx/VolFormat
  * Licence : GPL v2.
  */
 #include <windows.h>
 #include <stdio.h>
+#include "../volformat/volume.h"
 
 /* Chaine de ulib.dll : seul le texte, a l'octet 16, nous interesse. */
 typedef struct { void *table; void *reserved; WCHAR *text; } ULIB_STRING;
@@ -22,6 +24,9 @@ typedef struct {
 } FORMAT_PARAM;
 
 #define FORMAT_QUICK 1
+#define LABEL_MAX 16
+#define BLOCK 4096
+#define CHUNK (1024 * 1024)
 
 /* Codes de sortie de chkdsk */
 #define CHKDSK_CLEAN 0
@@ -53,24 +58,34 @@ static BOOL valid_volume(const WCHAR *s)
 	    wcsspn(s, L"\\?.:{}-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == n;
 }
 
-/* Lance un outil et rend son code de sortie, ou -1. */
-static int run(const WCHAR *tool, const WCHAR *arguments, BOOL protect)
+static BOOL tool_path(const WCHAR *tool, WCHAR *path)
 {
-	WCHAR path[MAX_PATH], line[1024], *slash;
-	STARTUPINFOW si = { sizeof(si) };
-	PROCESS_INFORMATION pi;
-	DWORD code = (DWORD)-1, n = sizeof(path);
+	WCHAR *slash;
+	DWORD n = MAX_PATH * sizeof(WCHAR);
 
 	if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\rfsd", L"Dossier", RRF_RT_REG_SZ, NULL, path, &n) != ERROR_SUCCESS) {
 		n = GetModuleFileNameW(self, path, MAX_PATH);
 		if (!n || n >= MAX_PATH || !(slash = wcsrchr(path, L'\\')))
-			return -1;
+			return FALSE;
 		*slash = 0;
 	}
 	if (wcslen(path) + wcslen(tool) + 2 > MAX_PATH)
-		return -1;
+		return FALSE;
 	wcscat_s(path, MAX_PATH, L"\\");
 	wcscat_s(path, MAX_PATH, tool);
+	return TRUE;
+}
+
+/* Lance un outil et rend son code de sortie, ou -1. */
+static int run(const WCHAR *tool, const WCHAR *arguments, BOOL protect)
+{
+	WCHAR path[MAX_PATH], line[1024];
+	STARTUPINFOW si = { sizeof(si) };
+	PROCESS_INFORMATION pi;
+	DWORD code = (DWORD)-1;
+
+	if (!tool_path(tool, path))
+		return -1;
 	if (swprintf_s(line, _countof(line), L"\"%s\" %s", path, arguments) < 0)
 		return -1;
 	si.dwFlags = STARTF_USESTDHANDLES;
@@ -116,36 +131,114 @@ __declspec(dllexport) BOOLEAN WINAPI ChkdskEx(ULIB_STRING *volume, void *message
 	return FALSE;
 }
 
+/* 16 octets dans le superbloc ; le nom finit sur une ligne de commande : jeu de caracteres reduit. */
+static DWORD check_label(const WCHAR *s)
+{
+	size_t i;
+
+	if (s && wcsnlen(s, LABEL_MAX + 1) > LABEL_MAX)
+		return ERROR_LABEL_TOO_LONG;
+	for (i = 0; s && s[i]; i++)
+		if (s[i] <= 32 || s[i] > 126 || wcschr(L"\"\\%", s[i]))
+			return ERROR_INVALID_NAME;
+	return ERROR_SUCCESS;
+}
+
+static int make(const WCHAR *volume, const WCHAR *label)
+{
+	WCHAR arguments[256];
+
+	if (!label)
+		label = L"";
+	swprintf_s(arguments, _countof(arguments), L"-f -f %s%s%s %s", *label ? L"-l \"" : L"", label, *label ? L"\"" : L"", volume);
+	return run(L"mkreiserfs.exe", arguments, TRUE);
+}
+
 /* format a deja demande la confirmation : -f -f evite de la redemander. */
 __declspec(dllexport) BOOLEAN WINAPI FormatEx(ULIB_STRING *volume, void *message, FORMAT_PARAM *param, ULONG media)
 {
-	WCHAR arguments[256], label[17] = L"";
-	const WCHAR *c = param && param->label ? param->label->text : NULL;
-	size_t i;
+	const WCHAR *label = param && param->label ? param->label->text : NULL;
 
 	(void)message;
 	(void)media;
 	if (!volume || !valid_volume(volume->text))
 		return FALSE;
-	if (c && wcsnlen(c, 17) > 16) {
+	switch (check_label(label)) {
+	case ERROR_LABEL_TOO_LONG:
 		say("Nom de volume trop long : 16 caracteres au plus / label too long: 16 characters at most.\r\n");
 		return FALSE;
+	case ERROR_INVALID_NAME:
+		say("Nom de volume : lettres sans accent, chiffres et - _ . seulement / label: plain letters, digits and - _ . only.\r\n");
+		return FALSE;
 	}
-	for (i = 0; c && c[i]; i++) {
-		if (c[i] <= 32 || c[i] > 126 || wcschr(L"\"\\%", c[i])) {
-			say("Nom de volume : lettres sans accent, chiffres et - _ . seulement / label: plain letters, digits and - _ . only.\r\n");
-			return FALSE;
-		}
-		label[i] = c[i];
-	}
-	if (param && param->cluster_size && param->cluster_size != 4096) {
+	if (param && param->cluster_size && param->cluster_size != BLOCK) {
 		say("ReiserFS : seule la taille d'unite de 4096 octets est acceptee / only 4096-byte units are accepted.\r\n");
 		return FALSE;
 	}
 	if (!param || !(param->flags & FORMAT_QUICK))
 		say("ReiserFS : formatage rapide seulement, la surface n'est pas verifiee / quick format only, no surface scan.\r\n");
-	swprintf_s(arguments, _countof(arguments), L"-f -f %s%s%s %s", *label ? L"-l \"" : L"", label, *label ? L"\"" : L"", volume->text);
-	return run(L"mkreiserfs.exe", arguments, TRUE) == 0;
+	return make(volume->text, label) == 0;
+}
+
+static DWORD wipe(const VOLFMT_REQUEST *request, VOLUME *volume, const void *zeros)
+{
+	ULONGLONG size = volume->Size / volume->SectorSize * volume->SectorSize, done, length;
+	DWORD rc, n;
+
+	/* D'abord les deux bouts : c'est la que se trouvent les signatures de l'ancien systeme. */
+	rc = VolumeWrite(volume, 0, zeros, CHUNK);
+	if (!rc)
+		rc = VolumeWrite(volume, size - CHUNK, zeros, CHUNK);
+	length = request->Flags & VOLFMT_QUICK ? 0 : size;
+	for (done = 0; !rc && done < length; done += n) {
+		n = length - done < CHUNK ? (DWORD)(length - done) : CHUNK;
+		rc = VolumeWrite(volume, done, zeros, n);
+		if (!rc && !request->Progress(request->Context, (ULONG)((done + n) * 95 / length)))
+			rc = ERROR_CANCELLED;
+	}
+	return rc ? rc : VolumeFlush(volume);
+}
+
+/* Interface de VolFormat : rend un code d'erreur Win32, voir volfmt.h. */
+DWORD WINAPI FormatVolume(const VOLFMT_REQUEST *request)
+{
+	WCHAR path[MAX_PATH];
+	VOLUME volume;
+	void *zeros;
+	DWORD rc;
+	int code;
+
+	/* Tout ce qui peut etre refuse l'est avant de toucher au volume. */
+	if (!request || request->Size < sizeof(*request) || !request->Progress || !valid_volume(request->Volume) ||
+	    (request->BlockSize && request->BlockSize != BLOCK))
+		return ERROR_INVALID_PARAMETER;
+	rc = check_label(request->Label);
+	if (rc)
+		return rc;
+	if (!tool_path(L"mkreiserfs.exe", path) || GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
+		return ERROR_FILE_NOT_FOUND;
+	zeros = VirtualAlloc(NULL, CHUNK, MEM_COMMIT, PAGE_READONLY);
+	if (!zeros)
+		return ERROR_NOT_ENOUGH_MEMORY;
+	rc = VolumeAcquire(request, &volume);
+	if (!rc) {
+		if (volume.Size < 33ULL * CHUNK)	/* le journal seul prend 32 Mio */
+			rc = ERROR_DISK_FULL;
+		else if (volume.Size / BLOCK > 0xffffffffULL)
+			rc = ERROR_NOT_SUPPORTED;
+		else
+			rc = wipe(request, &volume, zeros);
+		VolumeRelease(request, &volume);
+	}
+	VirtualFree(zeros, 0, MEM_RELEASE);
+	if (rc)
+		return rc;
+	/* mkreiserfs verrouille le volume a son tour et ecrit le superbloc en dernier. */
+	code = make(request->Volume, request->Label);
+	if (code)
+		return code == -1 ? ERROR_OPEN_FAILED : ERROR_WRITE_FAULT;
+	request->Progress(request->Context, 100);
+	return ERROR_SUCCESS;
 }
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
