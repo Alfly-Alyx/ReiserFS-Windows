@@ -213,6 +213,16 @@ static RFSD_GLOBAL TestGlobal;
 static struct nls_table Utf8 = { "utf8" };
 static RFSD_MCB RootMcb;
 
+BOOLEAN NTAPI ExAcquireSharedStarveExclusive(PERESOURCE Resource, BOOLEAN Wait)
+{
+    return TRUE;
+}
+
+#undef ExReleaseResourceLite
+VOID FASTCALL ExReleaseResourceLite(PERESOURCE Resource)
+{
+}
+
 BOOLEAN NTAPI ExAcquireResourceExclusiveLite(PERESOURCE Resource, BOOLEAN Wait)
 {
     UNREFERENCED_PARAMETER(Resource);

@@ -34,7 +34,6 @@ RfsdCleanup (IN PRFSD_IRP_CONTEXT IrpContext)
     PFILE_OBJECT    FileObject;
     PRFSD_FCB       Fcb = 0;
     BOOLEAN         FcbResourceAcquired = FALSE;
-    BOOLEAN         FcbPagingIoAcquired = FALSE;
     PRFSD_CCB       Ccb;
     PIRP            Irp;
 
@@ -93,6 +92,10 @@ RfsdCleanup (IN PRFSD_IRP_CONTEXT IrpContext)
                 Vcb->LockFile = NULL;
 
                 RfsdClearVpbFlag(Vcb->Vpb, VPB_LOCKED);
+
+#if RFSD_JOURNAL_WRITE
+                RfsdResumeWriting(Vcb);
+#endif
             }
 
             //
@@ -164,7 +167,7 @@ RfsdCleanup (IN PRFSD_IRP_CONTEXT IrpContext)
 
         Vcb->OpenFileHandleCount--;
 
-        if (IsFlagOn(Fcb->Flags, FCB_DELETE_ON_CLOSE))  {
+        if (IsFlagOn(Ccb->Flags, CCB_DELETE_ON_CLOSE))  {
             SetFlag(Fcb->Flags, FCB_DELETE_PENDING);
 
             if (IsDirectory(Fcb)) {
@@ -241,53 +244,27 @@ RfsdCleanup (IN PRFSD_IRP_CONTEXT IrpContext)
 
         if (Fcb->OpenHandleCount == 0) {
 
+#if RFSD_JOURNAL_WRITE
             if (IsFlagOn(Fcb->Flags, FCB_DELETE_PENDING)) {
                 //
-                //  Have to delete this file...
+                //  Have to delete this file.  Nobody is left to hear of a failure: the
+                //  file is then still there.
                 //
 
-#pragma prefast( suppress: 28137, "by design" )
-                if (!ExAcquireResourceExclusiveLite(
-                         &Fcb->PagingIoResource,
-                         IrpContext->IsSynchronous
-                         )) {
-                    Status = STATUS_PENDING;
-                    __leave;
-                }
-
-                FcbPagingIoAcquired = TRUE;
-DbgBreak();
-#if DISABLED
-                Status = RfsdDeleteFile(IrpContext, Vcb, Fcb);
-
-                if (NT_SUCCESS(Status)) {
-                    if (IsDirectory(Fcb)) {
-                        RfsdNotifyReportChange( IrpContext, Vcb, Fcb,
-                                                FILE_NOTIFY_CHANGE_DIR_NAME,
-                                                FILE_ACTION_REMOVED );
-                    } else {
-                        RfsdNotifyReportChange( IrpContext, Vcb, Fcb,
-                                                FILE_NOTIFY_CHANGE_FILE_NAME,
-                                                FILE_ACTION_REMOVED );
-                    }
-                }
-#endif
-                if (CcIsFileCached(FileObject)) {
-
-                    CcSetFileSizes(FileObject, 
-                            (PCC_FILE_SIZES)(&(Fcb->Header.AllocationSize)));
-                    SetFlag(FileObject->Flags, FO_FILE_MODIFIED);
-                }
-
-                if (FcbPagingIoAcquired) {
-                    ExReleaseResourceForThreadLite(
-                        &Fcb->PagingIoResource,
-                        ExGetCurrentResourceThread() );
-
-                    FcbPagingIoAcquired = FALSE;
-                }
+                RfsdDeleteOnCleanup(IrpContext, Fcb, FileObject);
             }
+#endif
         }
+
+#if RFSD_JOURNAL_WRITE
+        if (IsFlagOn(FileObject->Flags, FO_FILE_MODIFIED) &&
+            !IsFlagOn(Vcb->Flags, VCB_READ_ONLY) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+            RfsdNotifyReportChange( IrpContext, Vcb, Fcb,
+                                    FILE_NOTIFY_CHANGE_LAST_WRITE |
+                                    (IsFlagOn(FileObject->Flags, FO_FILE_SIZE_CHANGED) ? FILE_NOTIFY_CHANGE_SIZE : 0),
+                                    FILE_ACTION_MODIFIED );
+        }
+#endif
 
         if (!IsDirectory(Fcb) && FileObject->PrivateCacheMap) {
             RfsdPrint((DBG_INFO, "RfsdCleanup: CcUninitializeCacheMap is called for %s.\n",
@@ -299,9 +276,8 @@ DbgBreak();
                     NULL );
         }
 
-        if (!Fcb->OpenHandleCount) {
-            IoRemoveShareAccess(FileObject, &Fcb->ShareAccess);
-        }
+        // For every handle, or a writer that has closed the file still refuses the others
+        IoRemoveShareAccess(FileObject, &Fcb->ShareAccess);
 
         RfsdPrint((DBG_INFO, "RfsdCleanup: OpenCount: %u ReferCount: %u %s\n",
             Fcb->OpenHandleCount, Fcb->ReferenceCount, Fcb->AnsiFileName.Buffer ));
@@ -314,12 +290,6 @@ DbgBreak();
 
     } __finally {
        
-        if (FcbPagingIoAcquired) {
-            ExReleaseResourceForThreadLite(
-                &Fcb->PagingIoResource,
-                ExGetCurrentResourceThread() );
-        }
-
         if (FcbResourceAcquired) {
             ExReleaseResourceForThreadLite(
                 &Fcb->MainResource,

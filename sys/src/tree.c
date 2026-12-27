@@ -4,7 +4,7 @@
  * FILE:             tree.c
  * PURPOSE:          Changes to the tree and to the bitmaps, inside a transaction.
  *
- * NOT USED BY THE DRIVER YET: compiled only when RFSD_JOURNAL_WRITE is TRUE.
+ * Called by change.c, which decides when a volume can be changed.
  *
  * Every function works on the copies of the transaction: after an error, the caller drops the
  * transaction and the volume is unchanged.

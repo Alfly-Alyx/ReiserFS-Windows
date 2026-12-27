@@ -4,8 +4,7 @@
  * FILE:             transact.c
  * PURPOSE:          Change the volume through its journal.
  *
- * NOT USED BY THE DRIVER YET: compiled only when RFSD_JOURNAL_WRITE is TRUE, which so
- * far is the case in the tests alone.
+ * Called by change.c, which decides when a volume can be changed.
  *
  * Blocks of the tree are never changed directly.  A transaction works on copies in
  * memory, then RfsdCommitTransaction writes, waiting for the disk between each step:

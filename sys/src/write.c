@@ -1446,8 +1446,8 @@ RfsdWrite (IN PRFSD_IRP_CONTEXT IrpContext)
 #else // RFSD_READ_ONLY
 
 //
-// The driver never writes to files, but chkdsk /F and format must be able to
-// write to the volume itself. Only the handle that locked the volume may do so.
+// Files are written by change.c. chkdsk /F and format must be able to write to
+// the volume itself: only the handle that locked the volume may do so.
 //
 
 NTSTATUS
@@ -1461,6 +1461,7 @@ RfsdWrite (IN PRFSD_IRP_CONTEXT IrpContext)
     LONGLONG            Offset;
     LONGLONG            Size;
     ULONG               Length;
+    BOOLEAN             Completed = FALSE;
 
     PAGED_CODE();
 
@@ -1477,6 +1478,14 @@ RfsdWrite (IN PRFSD_IRP_CONTEXT IrpContext)
             Status = STATUS_VOLUME_DISMOUNTED;
             __leave;
         }
+
+#if RFSD_JOURNAL_WRITE
+        if (FileObject && FileObject->FsContext && ((PRFSD_FCBVCB) FileObject->FsContext)->Identifier.Type == RFSDFCB) {
+            Completed = TRUE;
+            Status = RfsdWriteFile(IrpContext);
+            __leave;
+        }
+#endif
 
         //
         // The lock cannot be released while this request holds its file object,
@@ -1542,7 +1551,7 @@ RfsdWrite (IN PRFSD_IRP_CONTEXT IrpContext)
 
     } __finally {
 
-        if (!IrpContext->ExceptionInProgress) {
+        if (!Completed && !IrpContext->ExceptionInProgress) {
             if (IrpContext->Irp) {
                 RfsdCompleteIrpContext(IrpContext, Status);
             } else {

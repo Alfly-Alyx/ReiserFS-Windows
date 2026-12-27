@@ -4,7 +4,7 @@
  * FILE:             object.c
  * PURPOSE:          Files and directories: grow, shorten, create, rename, delete.
  *
- * NOT USED BY THE DRIVER YET: compiled only when RFSD_JOURNAL_WRITE is TRUE.
+ * Called by change.c, which decides when a volume can be changed.
  *
  * Each function is one transaction, so that it is done entirely or not at all.  Only the
  * files that touch more blocks than a transaction can hold need several.  The volume is
@@ -103,6 +103,8 @@ static NTSTATUS RfsdReplaceName(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_T
 #pragma alloc_text(PAGE, RfsdRemoveObject)
 #pragma alloc_text(PAGE, RfsdReplaceName)
 #pragma alloc_text(PAGE, RfsdLinkObject)
+#pragma alloc_text(PAGE, RfsdSetObjectInfo)
+#pragma alloc_text(PAGE, RfsdCheckEmptyDirectory)
 #pragma alloc_text(PAGE, RfsdRenameObject)
 #endif
 
@@ -652,6 +654,48 @@ RfsdSetFileSize (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key, IN ULONGLONG Size
     return RfsdFinish(&Transaction, Status);
 }
 
+/* Dates that are zero stay as they are.  Writable for the owner only, as Linux creates files. */
+NTSTATUS
+RfsdSetObjectInfo (
+    IN PRFSD_VCB            Vcb,
+    IN PRFSD_KEY_IN_MEMORY  Key,
+    IN BOOLEAN              SetReadOnly,
+    IN BOOLEAN              SetWritable,
+    IN ULONG                Atime,
+    IN ULONG                Mtime,
+    IN ULONG                Time )
+{
+    RFSD_TRANSACTION    Transaction;
+    RFSD_TREE_KEY       Object;
+    PRFSD_INODE         Inode = NULL;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    RfsdMakeKey(&Object, Key->k_dir_id, Key->k_objectid, 0, RFSD_KEY_TYPE_v2_STAT_DATA);
+
+    Status = RfsdBeginTransaction(Vcb, &Transaction);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    Status = RfsdGetInode(&Transaction, &Object, TRUE, &Inode);
+    if (NT_SUCCESS(Status)) {
+        if (SetReadOnly) {
+            Inode->i_mode &= ~(S_IWUSR | S_IWGRP | S_IWOTH);
+        } else if (SetWritable) {
+            Inode->i_mode |= S_IWUSR;
+        }
+        if (Atime) {
+            Inode->i_atime = Atime;
+        }
+        if (Mtime) {
+            Inode->i_mtime = Mtime;
+        }
+        Inode->i_ctime = Time;
+    }
+    return RfsdFinish(&Transaction, Status);
+}
+
 /* NAMES ********************************************************************/
 
 /* r5 of Linux.  The last seven bits number the names that have the same hash. */
@@ -1055,6 +1099,26 @@ RfsdIsEmptyDirectory (IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Di
     Status = RfsdGetLastItem(Transaction, Directory, 0xFFFFFFFF, &Path, &Key, &Head);
     if (NT_SUCCESS(Status) && (Key.Type != RFSD_KEY_TYPE_v2_DIRENTRY || Key.Offset != RFSD_DOT_OFFSET || Head->u.ih_entry_count > 2)) {
         Status = STATUS_DIRECTORY_NOT_EMPTY;
+    }
+    return Status;
+}
+
+/* Before Windows promises to delete it. */
+NTSTATUS
+RfsdCheckEmptyDirectory (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key)
+{
+    RFSD_TRANSACTION    Transaction;
+    RFSD_TREE_KEY       Directory;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    RfsdMakeKey(&Directory, Key->k_dir_id, Key->k_objectid, 0, RFSD_KEY_TYPE_v2_STAT_DATA);
+
+    Status = RfsdBeginTransaction(Vcb, &Transaction);
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdIsEmptyDirectory(&Transaction, &Directory);
+        RfsdEndTransaction(&Transaction);
     }
     return Status;
 }

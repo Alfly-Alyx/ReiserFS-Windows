@@ -324,7 +324,9 @@ RfsdScanDir (IN PRFSD_VCB       Vcb,
 			CallbackContext.pMatchingIndex		= Index;
 			CallbackContext.pFoundName			= FoundName;
 
+			ExAcquireSharedStarveExclusive(&Vcb->TreeResource, TRUE);
 			Status = RfsdParseFilesystemTree(Vcb, &DirectoryKey, Vcb->SuperBlock->s_root_block, &RfsdScanDirCallback, &CallbackContext);
+			ExReleaseResourceLite(&Vcb->TreeResource);
 
 			if (Status == STATUS_EVENT_DONE)
 			{
@@ -371,6 +373,7 @@ RfsdCreateFile(PRFSD_IRP_CONTEXT IrpContext, PRFSD_VCB Vcb)
     BOOLEAN             bDir = FALSE;
     BOOLEAN             bFcbAllocated = FALSE;
     BOOLEAN             bCreated = FALSE;
+    BOOLEAN             bOpened = FALSE;
     UNICODE_STRING      FileName;
     PIRP                Irp;
 
@@ -439,11 +442,6 @@ RfsdCreateFile(PRFSD_IRP_CONTEXT IrpContext, PRFSD_VCB Vcb)
         
         VcbResourceAcquired = TRUE;
 
-        if (Irp->Overlay.AllocationSize.HighPart) {
-            Status = STATUS_INVALID_PARAMETER;
-            __leave;
-        }
-        
         if (!(Inode = ExAllocatePoolWithTag(
               PagedPool, sizeof(RFSD_INODE), RFSD_POOL_TAG) )) {
             __leave;
@@ -630,9 +628,11 @@ Dissecting:
             }
 
             // We need to create a new one ?
-            if ((CreateDisposition == FILE_CREATE ) ||
+            if (!OpenTargetDirectory && (
+                (CreateDisposition == FILE_CREATE ) ||
                 (CreateDisposition == FILE_OPEN_IF) ||
-                (CreateDisposition == FILE_OVERWRITE_IF)) {
+                (CreateDisposition == FILE_SUPERSEDE) ||
+                (CreateDisposition == FILE_OVERWRITE_IF))) {
 
                 if (IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
                     Status = STATUS_MEDIA_WRITE_PROTECTED;
@@ -659,75 +659,30 @@ Dissecting:
                     __leave;
                 }
 
-                if (DirectoryFile) {
-                    if ( RFSD_IS_ROOT_KEY(ParentFcb->RfsdMcb->Key) ) {
-                        if ( (RealName.Length == 0x10) && 
-                             memcmp(RealName.Buffer, L"Recycled\0", 0x10) == 0) {
-                            SetFlag( IrpSp->Parameters.Create.FileAttributes,
-                                     FILE_ATTRIBUTE_READONLY );
-                        }
-                    }
-
-					Status = STATUS_UNSUCCESSFUL;
-#if DISABLED
-                    Status = RfsdCreateInode( IrpContext,
-                                              Vcb, 
-                                              ParentFcb,
-                                              RFSD_FT_DIR,
-                                              IrpSp->Parameters.Create.FileAttributes,
-                                              &RealName);
-#endif
-                } else {
-					Status = STATUS_UNSUCCESSFUL;
-#if DISABLED
-                    Status = RfsdCreateInode( IrpContext,
-                                              Vcb,
-                                              ParentFcb,
-                                              RFSD_FT_REG_FILE,
-                                              IrpSp->Parameters.Create.FileAttributes,
-                                              &RealName);
-#endif
+#if RFSD_JOURNAL_WRITE
+                Status = RfsdNewObject(Vcb, ParentMcb, &RealName, DirectoryFile,
+                                       IrpSp->Parameters.Create.FileAttributes);
+                if (!NT_SUCCESS(Status)) {
+                    __leave;
                 }
-                
-                if (NT_SUCCESS(Status)) {
 
-                    bCreated = TRUE;
-
-                    Irp->IoStatus.Information = FILE_CREATED;                    
-                    Status = RfsdLookupFileName (
-                                Vcb,
-                                &RealName,
-                                ParentMcb,
-                                &RfsdMcb,
-                                Inode,
-                                NULL       );
-
-                    if (NT_SUCCESS(Status)) {
-
-                        if (DirectoryFile) {
-DbgBreak();
-#if DISABLED		// dirctl.c  [ see also in cleanup.c ]
-									RfsdNotifyReportChange(
-                                   IrpContext,
-                                   Vcb,
-                                   ParentFcb,
-                                   FILE_NOTIFY_CHANGE_DIR_NAME,
-                                   FILE_ACTION_ADDED );
-                        } else {
-                            RfsdNotifyReportChange(
-                                   IrpContext,
-                                   Vcb,
-                                   ParentFcb,
-                                   FILE_NOTIFY_CHANGE_FILE_NAME,
-                                   FILE_ACTION_ADDED );
-#endif
-								}
-                    } else {
-                        DbgBreak();
-                    }
-                } else {
-                    DbgBreak();
+                Status = RfsdLookupFileName (
+                            Vcb,
+                            &RealName,
+                            ParentMcb,
+                            &RfsdMcb,
+                            Inode,
+                            NULL       );
+                if (!NT_SUCCESS(Status)) {
+                    __leave;
                 }
+
+                bCreated = TRUE;
+                Irp->IoStatus.Information = FILE_CREATED;
+#else
+                Status = STATUS_MEDIA_WRITE_PROTECTED;
+                __leave;
+#endif
             } else if (OpenTargetDirectory) {
                 if (IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
                     Status = STATUS_MEDIA_WRITE_PROTECTED;
@@ -762,6 +717,17 @@ DbgBreak();
 
                 if (IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
                     Status = STATUS_MEDIA_WRITE_PROTECTED;
+                    __leave;
+                }
+
+                if (!RfsdMcb->Parent || RfsdMcb->ShortName.Length > IrpSp->FileObject->FileName.MaximumLength) {
+                    Status = STATUS_INVALID_PARAMETER;
+                    __leave;
+                }
+
+                // From here on, Inode is the one of the directory
+                if (!RfsdLoadInode(Vcb, &(RfsdMcb->Parent->Key), Inode)) {
+                    Status = STATUS_OBJECT_PATH_NOT_FOUND;
                     __leave;
                 }
 
@@ -831,6 +797,10 @@ Openit:
 
             if (!Fcb) {
                 Fcb = RfsdAllocateFcb (Vcb, RfsdMcb, Inode);
+                if (!Fcb) {
+                    Status = STATUS_INSUFFICIENT_RESOURCES;
+                    __leave;
+                }
                 bFcbAllocated = TRUE;
             }
         }
@@ -847,62 +817,49 @@ Openit:
                 __leave;
             }
 
-            if (bCreated) {
-DbgBreak();
-#if DISABLED  // ONLY FOR WRITE SUPPORT?
+#if RFSD_JOURNAL_WRITE
+            if (!IsFlagOn(Vcb->Flags, VCB_READ_ONLY) && !OpenTargetDirectory) {
 
-                //
-                //  This file is just created.
-                //
+                BOOLEAN Overwrite = !bCreated && ((CreateDisposition == FILE_SUPERSEDE) ||
+                                                  (CreateDisposition == FILE_OVERWRITE) ||
+                                                  (CreateDisposition == FILE_OVERWRITE_IF));
 
-                if (DirectoryFile) {
-                    UNICODE_STRING EntryName;
-                    USHORT  NameBuf[6];
+                // Kept from an earlier open: another name of the file may have changed it since
+                if (Fcb->OpenHandleCount == 0 && !IsDirectory(Fcb)) {
+                    if (!bFcbAllocated && RfsdMcb) {
+                        RtlCopyMemory(Fcb->Inode, Inode, sizeof(RFSD_INODE));
+                        if (!IsFlagOn(RfsdMcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT) &&
+                            Fcb->Header.FileSize.QuadPart != (LONGLONG) Inode->i_size) {
+                            CcPurgeCacheSection(&Fcb->SectionObject, NULL, 0, FALSE);
+                            Fcb->Header.FileSize.QuadPart = Inode->i_size;
+                            Fcb->Header.AllocationSize.QuadPart =
+                                CEILING_ALIGNED(Fcb->Header.FileSize.QuadPart, (ULONGLONG)Vcb->BlockSize);
+                        }
+                    }
+                }
 
-                    RtlZeroMemory(&NameBuf, 6 * sizeof(USHORT));
-
-                    EntryName.Length = EntryName.MaximumLength = 2;
-                    EntryName.Buffer = &NameBuf[0];
-                    NameBuf[0] = (USHORT)'.';
-
-                    RfsdAddEntry( IrpContext, Vcb, Fcb,
-                                  RFSD_FT_DIR,
-                                  Fcb->RfsdMcb->Key,
-                                  &EntryName );
-
-                    RfsdSaveInode( IrpContext, Vcb,
-                                   Fcb->RfsdMcb->Key,
-                                   Fcb->Inode );
-
-                    EntryName.Length = EntryName.MaximumLength = 4;
-                    EntryName.Buffer = &NameBuf[0];
-                    NameBuf[0] = NameBuf[1] = (USHORT)'.';
-
-                    RfsdAddEntry( IrpContext, Vcb, Fcb,
-                                  RFSD_FT_DIR,
-                                  Fcb->RfsdMcb->Parent->Inode,
-                                  &EntryName );
-
-                    RfsdSaveInode( IrpContext, Vcb,
-                                   Fcb->RfsdMcb->Parent->Inode,
-                                   ParentFcb->Inode );
-                } else {
-DbgBreak();		 
-#if DISABLED
-                    Status = RfsdExpandFile(
-                                IrpContext, Vcb, Fcb,
-                                &(Irp->Overlay.AllocationSize));
-#endif
-
-                    if (!NT_SUCCESS(Status)) {
-
-                        DbgBreak();
-
+                if (!bCreated && S_ISREG(Fcb->Inode->i_mode) && RfsdIsReadOnly(Fcb->Inode->i_mode)) {
+                    if (DeleteOnClose) {
+                        Status = STATUS_CANNOT_DELETE;
+                        __leave;
+                    }
+                    if (Overwrite || FlagOn(DesiredAccess, FILE_WRITE_DATA | FILE_APPEND_DATA)) {
+                        Status = STATUS_ACCESS_DENIED;
                         __leave;
                     }
                 }
+
+                if (!bCreated) {
+                    Status = RfsdCheckOtherNames(Fcb, (BOOLEAN) (Overwrite ||
+                                                 FlagOn(DesiredAccess, FILE_WRITE_DATA | FILE_APPEND_DATA | GENERIC_WRITE)));
+                    if (!NT_SUCCESS(Status)) {
+                        __leave;
+                    }
+                }
+            }
 #endif
-            } else {
+
+            if (!bCreated) {
 
                 //
                 //  This file alreayd exists.
@@ -925,8 +882,6 @@ DbgBreak();
 
                         RfsdRaiseStatus(IrpContext, STATUS_MEDIA_WRITE_PROTECTED);
                     }
-
-                    SetFlag(Fcb->Flags, FCB_DELETE_ON_CLOSE);
 
                 } else {
 
@@ -989,6 +944,15 @@ DbgBreak();
             }
 
             Ccb = RfsdAllocateCcb();
+            if (!Ccb) {
+                IoRemoveShareAccess(IrpSp->FileObject, &(Fcb->ShareAccess));
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                __leave;
+            }
+            if (DeleteOnClose) {
+                SetFlag(Ccb->Flags, CCB_DELETE_ON_CLOSE);
+            }
+            bOpened = TRUE;
 
             Fcb->OpenHandleCount++;
             Fcb->ReferenceCount++;
@@ -1015,6 +979,17 @@ DbgBreak();
                 IrpSp->FileObject->Flags |= FO_CACHE_SUPPORTED;
             }
 
+#if RFSD_JOURNAL_WRITE
+            if (bCreated) {
+                RfsdNotifyReportChange(
+                       IrpContext,
+                       Vcb,
+                       Fcb,
+                       DirectoryFile ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME,
+                       FILE_ACTION_ADDED );
+            }
+#endif
+
             if (!bCreated && !IsDirectory(Fcb)) {
                 if ( DeleteOnClose || 
                     IsFlagOn(DesiredAccess, FILE_WRITE_DATA) || 
@@ -1033,66 +1008,36 @@ DbgBreak();
                     (CreateDisposition == FILE_OVERWRITE) ||
                     (CreateDisposition == FILE_OVERWRITE_IF)) {
 
-#if RFSD_READ_ONLY
-					Status = STATUS_MEDIA_WRITE_PROTECTED;
-                    __leave;
-#endif
-
-
-#if DISABLED
+#if RFSD_JOURNAL_WRITE
                     if (IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
                         Status = STATUS_MEDIA_WRITE_PROTECTED;
                         __leave;
                     }
 
-                    if (IsFlagOn(Vcb->Flags, VCB_WRITE_PROTECTED)) {
+                    ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+                    Status = RfsdChangeSize(Fcb, IrpSp->FileObject, 0);
+                    ExReleaseResourceLite(&Fcb->MainResource);
 
-                        IoSetHardErrorOrVerifyDevice( IrpContext->Irp,
-                                                      Vcb->Vpb->RealDevice );
-                        SetFlag(Vcb->Vpb->RealDevice->Flags, DO_VERIFY_VOLUME);
-
-                        RfsdRaiseStatus(IrpContext, STATUS_MEDIA_WRITE_PROTECTED);
-                    }
-
-                    Status = RfsdSupersedeOrOverWriteFile( IrpContext,
-                                                  Vcb,
-                                                  Fcb,
-                                                  CreateDisposition );
-
-                    if (NT_SUCCESS(Status)) {
+                    if (!NT_SUCCESS(Status)) {
                         __leave;
                     }
 
-DbgBreak();
-#if DISABLED   
-                    Status = RfsdExpandFile(
-                                IrpContext,
-                                Vcb,
-                                Fcb,
-                                &(Irp->Overlay.AllocationSize));
-#endif
-
-                    if (!(NT_SUCCESS(Status))) {
-                        __leave;
-                    }
-
-DbgBreak();
-#if DISABLED   // dirctl.c
                     RfsdNotifyReportChange(
                                IrpContext,
                                Vcb,
                                Fcb,
                                FILE_NOTIFY_CHANGE_LAST_WRITE |
-                               FILE_NOTIFY_CHANGE_ATTRIBUTES |
                                FILE_NOTIFY_CHANGE_SIZE,
                                FILE_ACTION_MODIFIED );
-#endif
 
                     if (CreateDisposition == FILE_SUPERSEDE) {
                         Irp->IoStatus.Information = FILE_SUPERSEDED;
                     } else {
                         Irp->IoStatus.Information = FILE_OVERWRITTEN;
                     }
+#else
+                    Status = STATUS_MEDIA_WRITE_PROTECTED;
+                    __leave;
 #endif
                 }
             }
@@ -1104,6 +1049,22 @@ DbgBreak();
 
         if (bParentFcbCreated) {
             ParentFcb->ReferenceCount--;
+        }
+
+        // Neither a cleanup nor a close follows a create that fails
+        if (bOpened && !NT_SUCCESS(Status)) {
+            IoRemoveShareAccess(IrpSp->FileObject, &(Fcb->ShareAccess));
+            Fcb->OpenHandleCount--;
+            Fcb->ReferenceCount--;
+            if (IsFlagOn(IrpSp->FileObject->Flags, FO_NO_INTERMEDIATE_BUFFERING)) {
+                Fcb->NonCachedOpenCount--;
+            }
+            Vcb->OpenFileHandleCount--;
+            Vcb->ReferenceCount--;
+            RfsdFreeCcb(Ccb);
+            IrpSp->FileObject->FsContext = NULL;
+            IrpSp->FileObject->FsContext2 = NULL;
+            IrpSp->FileObject->SectionObjectPointer = NULL;
         }
 
         if (VcbResourceAcquired) {

@@ -50,7 +50,7 @@ __drv_mustHoldCriticalRegion
 NTSTATUS
 RfsdFlushFiles (IN PRFSD_VCB Vcb, BOOLEAN bShutDown)
 {
-    IO_STATUS_BLOCK IoStatus;
+    IO_STATUS_BLOCK IoStatus = { 0 };
     PRFSD_FCB       Fcb;
     PLIST_ENTRY     ListEntry;
 
@@ -252,7 +252,8 @@ RfsdFlush (IN PRFSD_IRP_CONTEXT IrpContext)
 
         if (!IrpContext->ExceptionInProgress) {
 
-            if (!IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
+            // What change.c writes is already on the physical media
+            if (!RFSD_JOURNAL_WRITE && Status != STATUS_PENDING && !IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
 
                 // Call the disk driver to flush the physial media.
                 NTSTATUS DriverStatus;
@@ -279,7 +280,11 @@ RfsdFlush (IN PRFSD_IRP_CONTEXT IrpContext)
                 IrpContext->Irp = Irp = NULL;
             }
 
-            RfsdCompleteIrpContext(IrpContext, Status);
+            if (Status == STATUS_PENDING && IrpContext->Irp) {
+                RfsdQueueRequest(IrpContext);
+            } else {
+                RfsdCompleteIrpContext(IrpContext, Status);
+            }
         }
     }
 

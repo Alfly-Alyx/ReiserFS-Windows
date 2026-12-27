@@ -1,0 +1,1212 @@
+/*
+ * COPYRIGHT:        GNU GENERAL PUBLIC LICENSE VERSION 2
+ * PROJECT:          ReiserFs file system driver for Windows NT/2000/XP/Vista.
+ * FILE:             change.c
+ * PURPOSE:          What Windows asks to change, turned into the transactions of object.c.
+ *
+ * Off unless the registry value WritingSupport is set, and only for volumes that object.c
+ * can change safely.  Any other volume stays read-only, as before.
+ *
+ * What a program writes is on the disk when its request ends: the cache never holds data
+ * that is not there yet, except for files changed through a mapping, which Windows writes
+ * later with paging requests.  A full disk or a failure is thus reported to the program.
+ *
+ * Locks, in this order:
+ *   Vcb->MainResource       names and lists; exclusive for everything but reads and writes
+ *   Fcb->MainResource       contents of a file, as seen by programs
+ *   Fcb->PagingIoResource   sizes and blocks of a file; never held during a flush or a purge
+ *   Vcb->TreeResource       the blocks of the tree: shared to read, exclusive for a transaction
+ */
+
+/* INCLUDES *****************************************************************/
+
+#include "rfsd.h"
+
+#if RFSD_JOURNAL_WRITE
+
+/* GLOBALS ******************************************************************/
+
+extern PRFSD_GLOBAL RfsdGlobal;
+
+/* DEFINITIONS **************************************************************/
+
+#define WRITE_PART      (256 * 1024)        // Lets the readers in between two parts
+
+static ULONG RfsdNow(VOID);
+static NTSTATUS RfsdEndChange(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
+static NTSTATUS RfsdNameToDisk(IN PUNICODE_STRING Name, OUT POEM_STRING Disk);
+static BOOLEAN RfsdIsNewNameValid(IN PUNICODE_STRING Name);
+static VOID RfsdReloadInode(IN PRFSD_FCB Fcb);
+static VOID RfsdReloadInodes(IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key);
+static VOID RfsdSetSizes(IN PRFSD_FCB Fcb, IN LONGLONG Size);
+static NTSTATUS RfsdWriteParts(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, OUT PULONG Written);
+static VOID RfsdForgetMcb(IN PRFSD_VCB Vcb, IN PRFSD_MCB Mcb);
+static BOOLEAN RfsdIsBelow(IN PRFSD_MCB Mcb, IN PRFSD_MCB Top);
+static VOID RfsdNotifyName(IN PRFSD_VCB Vcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN ULONG Filter, IN ULONG Action);
+static NTSTATUS RfsdFindReplaced(IN PRFSD_VCB Vcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN PRFSD_MCB Source, IN BOOLEAN Replace, OUT PRFSD_MCB *Found);
+static NTSTATUS RfsdMoveMcb(IN PRFSD_VCB Vcb, IN PRFSD_MCB Mcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN PRFSD_MCB Replaced OPTIONAL);
+static NTSTATUS RfsdRename(IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN BOOLEAN Replace);
+static NTSTATUS RfsdLink(IN PRFSD_FCB Fcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN BOOLEAN Replace);
+static NTSTATUS RfsdSetDisposition(IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN BOOLEAN Delete);
+static NTSTATUS RfsdSetBasic(IN PRFSD_FCB Fcb, IN PFILE_BASIC_INFORMATION Info);
+
+#ifdef ALLOC_PRAGMA
+#pragma alloc_text(PAGE, RfsdNow)
+#pragma alloc_text(PAGE, RfsdEndChange)
+#pragma alloc_text(PAGE, RfsdNameToDisk)
+#pragma alloc_text(PAGE, RfsdIsNewNameValid)
+#pragma alloc_text(PAGE, RfsdReloadInode)
+#pragma alloc_text(PAGE, RfsdReloadInodes)
+#pragma alloc_text(PAGE, RfsdSetSizes)
+#pragma alloc_text(PAGE, RfsdWriteParts)
+#pragma alloc_text(PAGE, RfsdForgetMcb)
+#pragma alloc_text(PAGE, RfsdIsBelow)
+#pragma alloc_text(PAGE, RfsdNotifyName)
+#pragma alloc_text(PAGE, RfsdFindReplaced)
+#pragma alloc_text(PAGE, RfsdMoveMcb)
+#pragma alloc_text(PAGE, RfsdRename)
+#pragma alloc_text(PAGE, RfsdLink)
+#pragma alloc_text(PAGE, RfsdSetDisposition)
+#pragma alloc_text(PAGE, RfsdSetBasic)
+#pragma alloc_text(PAGE, RfsdAllowWriting)
+#pragma alloc_text(PAGE, RfsdSuspendWriting)
+#pragma alloc_text(PAGE, RfsdResumeWriting)
+#pragma alloc_text(PAGE, RfsdWriteFile)
+#pragma alloc_text(PAGE, RfsdChangeSize)
+#pragma alloc_text(PAGE, RfsdNewObject)
+#pragma alloc_text(PAGE, RfsdCheckOtherNames)
+#pragma alloc_text(PAGE, RfsdDeleteOnCleanup)
+#pragma alloc_text(PAGE, RfsdChangeInformation)
+#endif
+
+#define RfsdBeginChange(Vcb)    ExAcquireResourceExclusiveLite(&(Vcb)->TreeResource, TRUE)
+
+#define SAME_OBJECT(A, B)       ((A)->k_dir_id == (B)->k_dir_id && (A)->k_objectid == (B)->k_objectid)
+
+/* TOOLS ********************************************************************/
+
+static ULONG
+RfsdNow (VOID)
+{
+    LARGE_INTEGER Time;
+
+    PAGED_CODE();
+
+    KeQuerySystemTime(&Time);
+    return RfsdInodeTime(Time);
+}
+
+/* After a failed commit nothing more can be written: programs must be told so. */
+static NTSTATUS
+RfsdEndChange (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
+{
+    PAGED_CODE();
+
+    if (!Vcb->JournalReady) {
+        InterlockedOr((LONG *) &Vcb->Flags, VCB_READ_ONLY);
+    }
+    ExReleaseResourceLite(&Vcb->TreeResource);
+    return Status;
+}
+
+/* The bytes of a name.  The caller frees the buffer. */
+static NTSTATUS
+RfsdNameToDisk (IN PUNICODE_STRING Name, OUT POEM_STRING Disk)
+{
+    NTSTATUS    Status;
+    ULONG       Size;
+
+    PAGED_CODE();
+
+    RtlZeroMemory(Disk, sizeof(*Disk));
+    Size = RfsdUnicodeToOEMSize(Name);
+    if (Size == 0 || Size > RFSD_NAME_LEN) {
+        return STATUS_OBJECT_NAME_INVALID;
+    }
+    Disk->Buffer = ExAllocatePoolWithTag(PagedPool, Size + 1, RFSD_POOL_TAG);
+    if (!Disk->Buffer) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(Disk->Buffer, Size + 1);
+    Disk->MaximumLength = (USHORT) (Size + 1);
+
+    Status = RfsdUnicodeToOEM(Disk, Name);
+    if (!NT_SUCCESS(Status)) {
+        ExFreePool(Disk->Buffer);
+        Disk->Buffer = NULL;
+        return STATUS_OBJECT_NAME_INVALID;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* No stream either: ReiserFS has none. */
+static BOOLEAN
+RfsdIsNewNameValid (IN PUNICODE_STRING Name)
+{
+    static const WCHAR  Refused[] = L"\"*/:<>?\\|";
+    ULONG               i, j;
+
+    PAGED_CODE();
+
+    if (Name->Length == 0) {
+        return FALSE;
+    }
+    for (i = 0; i < Name->Length / sizeof(WCHAR); i++) {
+        if (Name->Buffer[i] < 0x20) {
+            return FALSE;
+        }
+        for (j = 0; Refused[j]; j++) {
+            if (Name->Buffer[i] == Refused[j]) {
+                return FALSE;
+            }
+        }
+    }
+    return TRUE;
+}
+
+static VOID
+RfsdReloadInode (IN PRFSD_FCB Fcb)
+{
+    RFSD_INODE Inode;
+
+    PAGED_CODE();
+
+    if (RfsdLoadInode(Fcb->Vcb, &Fcb->RfsdMcb->Key, &Inode)) {
+        RtlCopyMemory(Fcb->Inode, &Inode, sizeof(Inode));
+    }
+}
+
+/* Every open name of this object.  The caller holds Vcb->MainResource. */
+static VOID
+RfsdReloadInodes (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key)
+{
+    PLIST_ENTRY Entry;
+    PRFSD_FCB   Fcb;
+
+    PAGED_CODE();
+
+    for (Entry = Vcb->FcbList.Flink; Entry != &Vcb->FcbList; Entry = Entry->Flink) {
+        Fcb = CONTAINING_RECORD(Entry, RFSD_FCB, Next);
+        if (!IsFlagOn(Fcb->Flags, FCB_FILE_DELETED) && SAME_OBJECT(&Fcb->RfsdMcb->Key, Key)) {
+            RfsdReloadInode(Fcb);
+        }
+    }
+}
+
+static VOID
+RfsdSetSizes (IN PRFSD_FCB Fcb, IN LONGLONG Size)
+{
+    PAGED_CODE();
+
+    Fcb->Header.FileSize.QuadPart = Size;
+    Fcb->Header.AllocationSize.QuadPart = CEILING_ALIGNED(Size, (ULONGLONG) Fcb->Vcb->BlockSize);
+}
+
+/* VOLUME *******************************************************************/
+
+/* Called once by the mount, when the Vcb is complete. */
+VOID
+RfsdAllowWriting (IN PRFSD_VCB Vcb)
+{
+    PRFSD_SUPER_BLOCK   Sb = Vcb->SuperBlock;
+
+    PAGED_CODE();
+
+    if (!IsFlagOn(RfsdGlobal->Flags, RFSD_SUPPORT_WRITING) ||
+        IsFlagOn(Vcb->Flags, VCB_WRITE_PROTECTED) ||
+        IsFlagOn(Vcb->Flags, VCB_FLOPPY_DISK)) {
+        return;
+    }
+
+    // Format 3.6 with the usual hash, entirely inside its partition
+    if ((RtlCompareMemory(Sb->s_magic, REISER2FS_SUPER_MAGIC_STRING, 9) != 9 &&
+         (RtlCompareMemory(Sb->s_magic, REISER2FS_JR_SUPER_MAGIC_STRING, 9) != 9 || Sb->s_version != REISERFS_VERSION_2)) ||
+        Sb->s_hash_function_code != R5_HASH ||
+        (LONGLONG) Sb->s_blocks_count * Vcb->BlockSize > Vcb->PartitionInformation.PartitionLength.QuadPart) {
+        return;
+    }
+
+    // Blocks read ahead could be older than the ones just written
+    SetFlag(Vcb->StreamObj->Flags, FO_RANDOM_ACCESS);
+
+    SetFlag(Vcb->Flags, VCB_CAN_WRITE);
+    RfsdResumeWriting(Vcb);
+}
+
+/* The volume becomes read-only, and clean on the disk.  The caller holds Vcb->MainResource. */
+VOID
+RfsdSuspendWriting (IN PRFSD_VCB Vcb, IN BOOLEAN ForGood)
+{
+    PAGED_CODE();
+
+    if (!IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
+
+        RfsdFlushFiles(Vcb, FALSE);
+
+        InterlockedOr((LONG *) &Vcb->Flags, VCB_READ_ONLY);
+
+        RfsdBeginChange(Vcb);
+        if (Vcb->JournalReady) {
+            RfsdStopWriting(Vcb);
+        }
+        ExReleaseResourceLite(&Vcb->TreeResource);
+    }
+
+    if (ForGood) {
+        InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_CAN_WRITE);
+    }
+}
+
+/* The caller holds Vcb->MainResource, or is mounting the volume. */
+VOID
+RfsdResumeWriting (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    if (!IsFlagOn(Vcb->Flags, VCB_CAN_WRITE) || !IsFlagOn(Vcb->Flags, VCB_READ_ONLY) ||
+        FlagOn(Vcb->Flags, VCB_RAW_WRITTEN | VCB_DISMOUNT_PENDING | VCB_WRITE_PROTECTED)) {
+        return;
+    }
+
+    RfsdBeginChange(Vcb);
+    if (NT_SUCCESS(RfsdStartWriting(Vcb))) {
+        InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_READ_ONLY);
+    } else {
+        InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_CAN_WRITE);
+    }
+    ExReleaseResourceLite(&Vcb->TreeResource);
+}
+
+/* CONTENTS *****************************************************************/
+
+static NTSTATUS
+RfsdWriteParts (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, OUT PULONG Written)
+{
+    PRFSD_VCB   Vcb = Fcb->Vcb;
+    NTSTATUS    Status = STATUS_SUCCESS;
+    ULONG       Time = RfsdNow();
+    ULONG       Part;
+
+    PAGED_CODE();
+
+    for (*Written = 0; NT_SUCCESS(Status) && *Written < Length; ) {
+        // The parts end where a multiple of WRITE_PART does, so that no block is written twice
+        Part = min(Length - *Written, WRITE_PART - (ULONG) ((Offset + *Written) % WRITE_PART));
+
+        RfsdBeginChange(Vcb);
+        Status = RfsdEndChange(Vcb, RfsdWriteToFile(Vcb, &Fcb->RfsdMcb->Key, Offset + *Written, Buffer + *Written, Part, Time));
+        if (NT_SUCCESS(Status)) {
+            *Written += Part;
+        }
+    }
+    return Status;
+}
+
+/* IRP_MJ_WRITE on a file. */
+NTSTATUS
+RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
+{
+    PIRP                Irp = IrpContext->Irp;
+    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PFILE_OBJECT        FileObject = IrpContext->FileObject;
+    PRFSD_FCB           Fcb = (PRFSD_FCB) FileObject->FsContext;
+    PRFSD_VCB           Vcb = Fcb->Vcb;
+    ULONG               Length = IrpSp->Parameters.Write.Length;
+    LARGE_INTEGER       Offset = IrpSp->Parameters.Write.ByteOffset;
+    BOOLEAN             PagingIo = BooleanFlagOn(Irp->Flags, IRP_PAGING_IO);
+    BOOLEAN             MainAcquired = FALSE, PagingIoAcquired = FALSE;
+    BOOLEAN             Cached, Purged = TRUE;
+    IO_STATUS_BLOCK     IoStatus;
+    LARGE_INTEGER       First;
+    LONGLONG            OldSize, NewSize, Range;
+    ULONG               Written = 0;
+    PUCHAR              Buffer;
+    NTSTATUS            Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    __try {
+
+        Irp->IoStatus.Information = 0;
+
+        if (FlagOn(IrpContext->MinorFunction, IRP_MN_COMPLETE | IRP_MN_MDL) ||
+            IsDirectory(Fcb) || IsFlagOn(Fcb->RfsdMcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT)) {
+            Status = STATUS_INVALID_DEVICE_REQUEST;
+            __leave;
+        }
+
+        // What a mapping still held when its file was deleted
+        if (IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+            Status = PagingIo ? STATUS_SUCCESS : STATUS_FILE_DELETED;
+            Irp->IoStatus.Information = PagingIo ? Length : 0;
+            __leave;
+        }
+
+        if (FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED)) {
+            Status = STATUS_MEDIA_WRITE_PROTECTED;
+            __leave;
+        }
+
+        if (Length == 0) {
+            __leave;
+        }
+
+        // From here on, reading the buffer cannot cause a page fault
+        Status = RfsdLockUserBuffer(Irp, Length, IoReadAccess);
+        if (!NT_SUCCESS(Status)) {
+            __leave;
+        }
+        if (!IrpContext->IsSynchronous) {
+            Status = STATUS_PENDING;
+            __leave;
+        }
+        Buffer = RfsdGetUserBuffer(Irp);
+        if (!Buffer) {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            __leave;
+        }
+
+        if (PagingIo) {
+
+            // Never wait behind a thread that waits for this very write
+            ExAcquireSharedStarveExclusive(&Fcb->PagingIoResource, TRUE);
+            PagingIoAcquired = TRUE;
+
+            // Such a write never makes the file longer
+            OldSize = Fcb->Header.FileSize.QuadPart;
+            if (Offset.QuadPart < OldSize && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+                Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer,
+                                        (ULONG) min((LONGLONG) Length, OldSize - Offset.QuadPart), &Written);
+            }
+            if (NT_SUCCESS(Status)) {
+                Irp->IoStatus.Information = Length;
+            }
+            __leave;
+        }
+
+        ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+        MainAcquired = TRUE;
+
+        OldSize = Fcb->Header.FileSize.QuadPart;
+
+        if (Offset.LowPart == FILE_WRITE_TO_END_OF_FILE && Offset.HighPart == -1) {
+            Offset.QuadPart = OldSize;
+        } else if (Offset.LowPart == FILE_USE_FILE_POINTER_POSITION && Offset.HighPart == -1) {
+            Offset = FileObject->CurrentByteOffset;
+        }
+        IrpSp->Parameters.Write.ByteOffset = Offset;    // For the locks
+
+        if (Offset.QuadPart < 0 || Offset.QuadPart + Length < Offset.QuadPart ||
+            (FlagOn(Irp->Flags, IRP_NOCACHE) &&
+             (FlagOn(Offset.LowPart, SECTOR_SIZE - 1) || FlagOn(Length, SECTOR_SIZE - 1)))) {
+            Status = STATUS_INVALID_PARAMETER;
+            __leave;
+        }
+
+        if (!FsRtlCheckLockForWriteAccess(&Fcb->FileLockAnchor, Irp)) {
+            Status = STATUS_FILE_LOCK_CONFLICT;
+            __leave;
+        }
+
+        // The pages that change, with the one that holds the current end of the file
+        First.QuadPart = min(Offset.QuadPart, OldSize) & ~((LONGLONG) PAGE_SIZE - 1);
+        Range = Offset.QuadPart + Length - First.QuadPart;
+        if (Range > 0x10000000) {
+            First.QuadPart = 0;
+            Range = 0;                                  // Everything
+        }
+
+        Cached = Fcb->SectionObject.DataSectionObject != NULL;
+        if (Cached) {
+            CcFlushCache(&Fcb->SectionObject, Range ? &First : NULL, (ULONG) Range, &IoStatus);
+            if (!NT_SUCCESS(IoStatus.Status)) {
+                Status = IoStatus.Status;
+                __leave;
+            }
+            Purged = CcPurgeCacheSection(&Fcb->SectionObject, Range ? &First : NULL, (ULONG) Range, FALSE);
+        }
+
+        ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
+        PagingIoAcquired = TRUE;
+
+        Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, Length, &Written);
+
+        // Even after a failure, part of it may be written
+        RfsdReloadInode(Fcb);
+        NewSize = (LONGLONG) Fcb->Inode->i_size;
+        RfsdSetSizes(Fcb, NewSize);
+
+        ExReleaseResourceLite(&Fcb->PagingIoResource);
+        PagingIoAcquired = FALSE;
+
+        SetFlag(FileObject->Flags, FO_FILE_MODIFIED);
+        SetFlag(Fcb->Flags, FCB_FILE_MODIFIED);
+        if (NewSize != OldSize) {
+            SetFlag(FileObject->Flags, FO_FILE_SIZE_CHANGED);
+        }
+
+        if (Cached) {
+            __try {
+                if (NewSize != OldSize) {
+                    CcSetFileSizes(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize);
+                }
+
+                // Pages that a program has mapped cannot be dropped: change them too
+                if ((!Purged || !CcPurgeCacheSection(&Fcb->SectionObject, Range ? &First : NULL, (ULONG) Range, FALSE)) &&
+                    Written > 0) {
+                    if (!FileObject->PrivateCacheMap) {
+                        CcInitializeCacheMap(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize, FALSE,
+                                             &RfsdGlobal->CacheManagerCallbacks, Fcb);
+                    }
+                    CcCopyWrite(FileObject, &Offset, Written, TRUE, Buffer);
+                }
+            } __except (FsRtlIsNtstatusExpected(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+                Status = GetExceptionCode();
+            }
+        }
+
+        if (NT_SUCCESS(Status)) {
+            Irp->IoStatus.Information = Length;
+            if (IsFlagOn(FileObject->Flags, FO_SYNCHRONOUS_IO)) {
+                FileObject->CurrentByteOffset.QuadPart = Offset.QuadPart + Length;
+            }
+        }
+
+    } __finally {
+
+        if (PagingIoAcquired) {
+            ExReleaseResourceLite(&Fcb->PagingIoResource);
+        }
+        if (MainAcquired) {
+            ExReleaseResourceLite(&Fcb->MainResource);
+        }
+
+        if (!IrpContext->ExceptionInProgress) {
+            if (Status == STATUS_PENDING) {
+                Status = RfsdQueueRequest(IrpContext);
+            } else {
+                RfsdCompleteIrpContext(IrpContext, Status);
+            }
+        }
+    }
+
+    return Status;
+}
+
+/* The caller holds Fcb->MainResource. */
+NTSTATUS
+RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size)
+{
+    PRFSD_VCB       Vcb = Fcb->Vcb;
+    LONGLONG        OldSize = Fcb->Header.FileSize.QuadPart;
+    LARGE_INTEGER   NewSize, First;
+    IO_STATUS_BLOCK IoStatus;
+    BOOLEAN         Initialized = FALSE;
+    NTSTATUS        Status;
+
+    PAGED_CODE();
+
+    if (Size < 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (Size == OldSize) {
+        return STATUS_SUCCESS;
+    }
+
+    NewSize.QuadPart = Size;
+    if (Size < OldSize && !MmCanFileBeTruncated(&Fcb->SectionObject, &NewSize)) {
+        return STATUS_USER_MAPPED_FILE;
+    }
+
+    if (Fcb->SectionObject.DataSectionObject) {
+        CcFlushCache(&Fcb->SectionObject, NULL, 0, &IoStatus);
+        if (!NT_SUCCESS(IoStatus.Status)) {
+            return IoStatus.Status;
+        }
+    }
+
+    ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
+
+    RfsdBeginChange(Vcb);
+    Status = RfsdEndChange(Vcb, RfsdSetFileSize(Vcb, &Fcb->RfsdMcb->Key, (ULONGLONG) Size, RfsdNow()));
+    RfsdReloadInode(Fcb);
+    RfsdSetSizes(Fcb, (LONGLONG) Fcb->Inode->i_size);
+
+    ExReleaseResourceLite(&Fcb->PagingIoResource);
+
+    SetFlag(FileObject->Flags, FO_FILE_MODIFIED | FO_FILE_SIZE_CHANGED);
+    SetFlag(Fcb->Flags, FCB_FILE_MODIFIED);
+
+    if (Fcb->SectionObject.DataSectionObject) {
+        __try {
+            if (!Fcb->SectionObject.SharedCacheMap) {
+                CcInitializeCacheMap(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize, FALSE,
+                                     &RfsdGlobal->CacheManagerNoOpCallbacks, Fcb);
+                Initialized = TRUE;
+            }
+            CcSetFileSizes(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize);
+
+            // The page with the end of the file: what followed it must read as zeros
+            First.QuadPart = min(Size, OldSize) & ~((LONGLONG) PAGE_SIZE - 1);
+            CcPurgeCacheSection(&Fcb->SectionObject, &First, 0, FALSE);
+
+            if (Initialized) {
+                CcUninitializeCacheMap(FileObject, NULL, NULL);
+            }
+        } __except (FsRtlIsNtstatusExpected(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+            Status = GetExceptionCode();
+        }
+    }
+    return Status;
+}
+
+/* NAMES ********************************************************************/
+
+/*
+ * Two names of one file have two caches.  They are never both in use when one of them can
+ * change the contents: the second open is refused, as for a file that is not shared.
+ */
+NTSTATUS
+RfsdCheckOtherNames (IN PRFSD_FCB Fcb, IN BOOLEAN Write)
+{
+    PRFSD_VCB   Vcb = Fcb->Vcb;
+    PLIST_ENTRY Entry;
+    PRFSD_FCB   Other;
+    BOOLEAN     Purged;
+
+    PAGED_CODE();
+
+    if (Fcb->Inode->i_links_count <= 1 || IsDirectory(Fcb)) {
+        return STATUS_SUCCESS;
+    }
+
+Again:
+    for (Entry = Vcb->FcbList.Flink; Entry != &Vcb->FcbList; Entry = Entry->Flink) {
+
+        Other = CONTAINING_RECORD(Entry, RFSD_FCB, Next);
+        if (Other == Fcb || IsFlagOn(Other->Flags, FCB_FILE_DELETED) ||
+            !SAME_OBJECT(&Other->RfsdMcb->Key, &Fcb->RfsdMcb->Key)) {
+            continue;
+        }
+        if (Other->OpenHandleCount > 0) {
+            if (Write || Other->ShareAccess.Writers > 0) {
+                return STATUS_SHARING_VIOLATION;
+            }
+            continue;
+        }
+        if (!Other->SectionObject.DataSectionObject) {
+            continue;
+        }
+
+        // Closed, but its cache is still there.  Dropping it can close it for good.
+        Other->ReferenceCount++;
+        ExAcquireResourceExclusiveLite(&Other->MainResource, TRUE);
+        CcFlushCache(&Other->SectionObject, NULL, 0, NULL);
+        Purged = CcPurgeCacheSection(&Other->SectionObject, NULL, 0, FALSE);
+        ExReleaseResourceLite(&Other->MainResource);
+        Other->ReferenceCount--;
+
+        if (!Purged && Write) {
+            return STATUS_SHARING_VIOLATION;
+        }
+        if (Other->ReferenceCount == 0) {
+            RemoveEntryList(&Other->Next);
+            RfsdFreeFcb(Other);
+            goto Again;
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+/* A new file or directory.  The caller holds Vcb->MainResource. */
+NTSTATUS
+RfsdNewObject (IN PRFSD_VCB Vcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN BOOLEAN IsDirectory, IN ULONG Attributes)
+{
+    RFSD_KEY_IN_MEMORY  Key;
+    OEM_STRING          Disk;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    if (!IsFlagOn(Directory->FileAttr, FILE_ATTRIBUTE_DIRECTORY) || IsFlagOn(Directory->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return STATUS_OBJECT_PATH_NOT_FOUND;
+    }
+    if (Directory->RfsdFcb && FlagOn(Directory->RfsdFcb->Flags, FCB_DELETE_PENDING | FCB_FILE_DELETED)) {
+        return STATUS_DELETE_PENDING;
+    }
+    if (!RfsdIsNewNameValid(Name)) {
+        return STATUS_OBJECT_NAME_INVALID;
+    }
+    Status = RfsdNameToDisk(Name, &Disk);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+
+    RfsdBeginChange(Vcb);
+    Status = RfsdCreateObject(Vcb, &Directory->Key, Disk.Buffer, Disk.Length, IsDirectory, NULL, 0, RfsdNow(), &Key);
+    if (NT_SUCCESS(Status) && !IsDirectory && IsFlagOn(Attributes, FILE_ATTRIBUTE_READONLY)) {
+        Status = RfsdSetObjectInfo(Vcb, &Key, TRUE, FALSE, 0, 0, RfsdNow());
+    }
+    Status = RfsdEndChange(Vcb, Status);
+
+    RfsdReloadInodes(Vcb, &Directory->Key);
+    ExFreePool(Disk.Buffer);
+    return Status;
+}
+
+/* This name no longer exists.  Its Fcb, if still in use, stays until its last reference. */
+static VOID
+RfsdForgetMcb (IN PRFSD_VCB Vcb, IN PRFSD_MCB Mcb)
+{
+    PRFSD_FCB Fcb = Mcb->RfsdFcb;
+
+    PAGED_CODE();
+
+    RfsdDeleteMcbNode(Vcb, Vcb->McbTree, Mcb);
+
+    if (!Fcb) {
+        RfsdFreeMcb(Mcb);
+        return;
+    }
+    SetFlag(Fcb->Flags, FCB_FILE_DELETED);
+    if (Fcb->ReferenceCount == 0) {
+        RemoveEntryList(&Fcb->Next);
+        RfsdFreeFcb(Fcb);                   // and the Mcb with it
+    }
+}
+
+static BOOLEAN
+RfsdIsBelow (IN PRFSD_MCB Mcb, IN PRFSD_MCB Top)
+{
+    PAGED_CODE();
+
+    while (Mcb && Mcb != Top) {
+        Mcb = Mcb->Parent;
+    }
+    return Mcb != NULL;
+}
+
+/* For a name that has no Fcb. */
+static VOID
+RfsdNotifyName (IN PRFSD_VCB Vcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN ULONG Filter, IN ULONG Action)
+{
+    UNICODE_STRING  Path = { 0 }, Full;
+    USHORT          Offset;
+
+    PAGED_CODE();
+
+    if (!RfsdGetFullFileName(Directory, &Path)) {
+        return;
+    }
+    if ((ULONG) Path.Length + Name->Length + sizeof(WCHAR) <= 0xFFFE) {
+        Full.MaximumLength = Path.Length + Name->Length + sizeof(WCHAR);
+        Full.Buffer = ExAllocatePoolWithTag(PagedPool, Full.MaximumLength, RFSD_POOL_TAG);
+        if (Full.Buffer) {
+            RtlCopyMemory(Full.Buffer, Path.Buffer, Path.Length);
+            Offset = Path.Length;
+            if (Path.Length > sizeof(WCHAR)) {
+                Full.Buffer[Offset / sizeof(WCHAR)] = L'\\';
+                Offset += sizeof(WCHAR);
+            }
+            RtlCopyMemory((PUCHAR) Full.Buffer + Offset, Name->Buffer, Name->Length);
+            Full.Length = Offset + Name->Length;
+
+            FsRtlNotifyFullReportChange(Vcb->NotifySync, &Vcb->NotifyList, (PSTRING) &Full, Offset, NULL, NULL, Filter, Action, NULL);
+            ExFreePool(Full.Buffer);
+        }
+    }
+    ExFreePool(Path.Buffer);
+}
+
+/*
+ * Who has this name already, whatever the case.  Found is NULL if nobody does, and can be
+ * Source.  Fails when Windows would not replace it.
+ */
+static NTSTATUS
+RfsdFindReplaced (
+    IN PRFSD_VCB        Vcb,
+    IN PRFSD_MCB        Directory,
+    IN PUNICODE_STRING  Name,
+    IN PRFSD_MCB        Source,
+    IN BOOLEAN          Replace,
+    OUT PRFSD_MCB       *Found )
+{
+    PRFSD_MCB   Mcb = NULL;
+    PRFSD_FCB   Fcb;
+    RFSD_INODE  Inode;
+
+    PAGED_CODE();
+
+    *Found = NULL;
+    if (!NT_SUCCESS(RfsdLookupFileName(Vcb, Name, Directory, &Mcb, &Inode, NULL)) || !Mcb) {
+        return STATUS_SUCCESS;
+    }
+    *Found = Mcb;
+    if (Mcb == Source) {
+        return STATUS_SUCCESS;
+    }
+    if (!Replace) {
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+    if (S_ISDIR(Inode.i_mode) || (!S_ISLNK(Inode.i_mode) && RfsdIsReadOnly(Inode.i_mode))) {
+        return STATUS_ACCESS_DENIED;
+    }
+    Fcb = Mcb->RfsdFcb;
+    if (Fcb && (Fcb->OpenHandleCount > 0 || !MmFlushImageSection(&Fcb->SectionObject, MmFlushForDelete))) {
+        return STATUS_ACCESS_DENIED;
+    }
+    if (Fcb && Fcb->SectionObject.DataSectionObject) {
+        // Its other names, if any, keep the contents
+        Fcb->ReferenceCount++;
+        ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+        CcFlushCache(&Fcb->SectionObject, NULL, 0, NULL);
+        CcPurgeCacheSection(&Fcb->SectionObject, NULL, 0, FALSE);
+        ExReleaseResourceLite(&Fcb->MainResource);
+        Fcb->ReferenceCount--;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Gives another name to a file or a directory, on the disk and then in memory. */
+static NTSTATUS
+RfsdMoveMcb (IN PRFSD_VCB Vcb, IN PRFSD_MCB Mcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN PRFSD_MCB Replaced OPTIONAL)
+{
+    OEM_STRING      Old = { 0 }, New = { 0 };
+    UNICODE_STRING  Copy, LongName;
+    PLIST_ENTRY     Entry;
+    PRFSD_FCB       Fcb;
+    NTSTATUS        Status;
+
+    PAGED_CODE();
+
+    // Everything that can fail comes before the change
+    Copy.Length = Name->Length;
+    Copy.MaximumLength = Name->Length + sizeof(WCHAR);
+    Copy.Buffer = ExAllocatePoolWithTag(PagedPool, Copy.MaximumLength, RFSD_POOL_TAG);
+    if (!Copy.Buffer) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(Copy.Buffer, Copy.MaximumLength);
+    RtlCopyMemory(Copy.Buffer, Name->Buffer, Name->Length);
+
+    Status = RfsdNameToDisk(&Mcb->ShortName, &Old);
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdNameToDisk(Name, &New);
+    }
+    if (NT_SUCCESS(Status)) {
+        RfsdBeginChange(Vcb);
+        Status = RfsdEndChange(Vcb, RfsdRenameObject(Vcb, &Mcb->Parent->Key, Old.Buffer, Old.Length,
+                                                     &Directory->Key, New.Buffer, New.Length, Replaced != NULL, RfsdNow()));
+    }
+    if (Old.Buffer) ExFreePool(Old.Buffer);
+    if (New.Buffer) ExFreePool(New.Buffer);
+    if (!NT_SUCCESS(Status)) {
+        ExFreePool(Copy.Buffer);
+        return Status;
+    }
+
+    if (Replaced) {
+        RFSD_KEY_IN_MEMORY Key = Replaced->Key;
+
+        RfsdForgetMcb(Vcb, Replaced);
+        RfsdReloadInodes(Vcb, &Key);
+    }
+    RfsdDeleteMcbNode(Vcb, Vcb->McbTree, Mcb);
+    ExFreePool(Mcb->ShortName.Buffer);
+    Mcb->ShortName = Copy;
+    RfsdAddMcbNode(Vcb, Directory, Mcb);
+
+    // The programs that watch a directory are found by these names
+    for (Entry = Vcb->FcbList.Flink; Entry != &Vcb->FcbList; Entry = Entry->Flink) {
+        Fcb = CONTAINING_RECORD(Entry, RFSD_FCB, Next);
+        if (Fcb->LongName.Buffer && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED) && RfsdIsBelow(Fcb->RfsdMcb, Mcb)) {
+            RtlZeroMemory(&LongName, sizeof(LongName));
+            if (RfsdGetFullFileName(Fcb->RfsdMcb, &LongName)) {
+                PWCH Before = Fcb->LongName.Buffer;
+
+                Fcb->LongName = LongName;
+                ExFreePool(Before);
+            }
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+RfsdRename (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN BOOLEAN Replace)
+{
+    PRFSD_VCB           Vcb = Fcb->Vcb;
+    PRFSD_MCB           Mcb = Fcb->RfsdMcb, Before = Mcb->Parent, Replaced;
+    RFSD_KEY_IN_MEMORY  OldDirectory;
+    PLIST_ENTRY         Entry;
+    PRFSD_FCB           Other;
+    ULONG               Filter = S_ISDIR(Fcb->Inode->i_mode) ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    if (!Before || RFSD_IS_ROOT_KEY(Mcb->Key)) {
+        return STATUS_ACCESS_DENIED;
+    }
+
+    // As NTFS, a directory in which something is open keeps its name
+    if (S_ISDIR(Fcb->Inode->i_mode)) {
+        for (Entry = Vcb->FcbList.Flink; Entry != &Vcb->FcbList; Entry = Entry->Flink) {
+            Other = CONTAINING_RECORD(Entry, RFSD_FCB, Next);
+            if (Other != Fcb && Other->OpenHandleCount > 0 && !IsFlagOn(Other->Flags, FCB_FILE_DELETED) &&
+                RfsdIsBelow(Other->RfsdMcb, Mcb)) {
+                return STATUS_ACCESS_DENIED;
+            }
+        }
+    }
+
+    Status = RfsdFindReplaced(Vcb, Directory, Name, Mcb, Replace, &Replaced);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    if (Replaced == Mcb) {
+        Replaced = NULL;                    // At most the case changes
+        if (RtlEqualUnicodeString(&Mcb->ShortName, Name, FALSE)) {
+            return STATUS_SUCCESS;
+        }
+    }
+
+    OldDirectory = Before->Key;
+    RfsdNotifyReportChange(IrpContext, Vcb, Fcb, Filter,
+                           Before == Directory ? FILE_ACTION_RENAMED_OLD_NAME : FILE_ACTION_REMOVED);
+
+    // The replaced name may differ by case: take it first, so that the file never disappears
+    if (Replaced && !RtlEqualUnicodeString(&Replaced->ShortName, Name, FALSE)) {
+        UNICODE_STRING  Taken = { 0 };
+
+        Taken.Length = Taken.MaximumLength = Replaced->ShortName.Length;
+        Taken.Buffer = ExAllocatePoolWithTag(PagedPool, Taken.Length, RFSD_POOL_TAG);
+        if (!Taken.Buffer) {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        RtlCopyMemory(Taken.Buffer, Replaced->ShortName.Buffer, Taken.Length);
+        Status = RfsdMoveMcb(Vcb, Mcb, Directory, &Taken, Replaced);
+        ExFreePool(Taken.Buffer);
+        Replaced = NULL;
+    }
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdMoveMcb(Vcb, Mcb, Directory, Name, Replaced);
+    }
+
+    // After a failure, says that the name is back
+    RfsdNotifyReportChange(IrpContext, Vcb, Fcb, Filter,
+                           Before == Directory ? FILE_ACTION_RENAMED_NEW_NAME : FILE_ACTION_ADDED);
+
+    RfsdReloadInodes(Vcb, &Mcb->Key);
+    RfsdReloadInodes(Vcb, &OldDirectory);
+    RfsdReloadInodes(Vcb, &Directory->Key);
+    return Status;
+}
+
+/* One more name for the file. */
+static NTSTATUS
+RfsdLink (IN PRFSD_FCB Fcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN BOOLEAN Replace)
+{
+    PRFSD_VCB   Vcb = Fcb->Vcb;
+    PRFSD_MCB   Mcb = Fcb->RfsdMcb, Replaced;
+    OEM_STRING  New = { 0 }, Old = { 0 };
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    if (S_ISDIR(Fcb->Inode->i_mode)) {
+        return STATUS_FILE_IS_A_DIRECTORY;
+    }
+    Status = RfsdFindReplaced(Vcb, Directory, Name, Mcb, Replace, &Replaced);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    if (Replaced == Mcb) {
+        return Replace ? STATUS_SUCCESS : STATUS_OBJECT_NAME_COLLISION;
+    }
+
+    Status = RfsdNameToDisk(Name, &New);
+    if (NT_SUCCESS(Status) && Replaced) {
+        Status = RfsdNameToDisk(&Replaced->ShortName, &Old);
+        if (NT_SUCCESS(Status)) {
+            RfsdBeginChange(Vcb);
+            Status = RfsdEndChange(Vcb, RfsdRemoveObject(Vcb, &Directory->Key, Old.Buffer, Old.Length, RfsdNow()));
+        }
+        if (NT_SUCCESS(Status)) {
+            RFSD_KEY_IN_MEMORY Key = Replaced->Key;
+
+            RfsdNotifyName(Vcb, Directory, &Replaced->ShortName, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_ACTION_REMOVED);
+            RfsdForgetMcb(Vcb, Replaced);
+            RfsdReloadInodes(Vcb, &Key);
+        }
+    }
+    if (NT_SUCCESS(Status)) {
+        RfsdBeginChange(Vcb);
+        Status = RfsdEndChange(Vcb, RfsdLinkObject(Vcb, &Mcb->Key, &Directory->Key, New.Buffer, New.Length, FALSE, RfsdNow()));
+    }
+    if (NT_SUCCESS(Status)) {
+        RfsdNotifyName(Vcb, Directory, Name, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_ACTION_ADDED);
+        RfsdReloadInodes(Vcb, &Mcb->Key);
+        RfsdReloadInodes(Vcb, &Directory->Key);
+    }
+
+    if (New.Buffer) ExFreePool(New.Buffer);
+    if (Old.Buffer) ExFreePool(Old.Buffer);
+    return Status;
+}
+
+/* The last handle of a file to delete is being closed.  The caller holds both main resources. */
+NTSTATUS
+RfsdDeleteOnCleanup (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject)
+{
+    PRFSD_VCB           Vcb = Fcb->Vcb;
+    PRFSD_MCB           Mcb = Fcb->RfsdMcb;
+    RFSD_KEY_IN_MEMORY  Key = Mcb->Key, Directory;
+    OEM_STRING          Name;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    ClearFlag(Fcb->Flags, FCB_DELETE_PENDING);
+
+    if (!Mcb->Parent || !IsFlagOn(Mcb->Flags, MCB_IN_TREE) || FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED)) {
+        return STATUS_CANNOT_DELETE;
+    }
+    Directory = Mcb->Parent->Key;
+
+    Status = RfsdNameToDisk(&Mcb->ShortName, &Name);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+
+    // The other names keep the contents
+    if (Fcb->Inode->i_links_count > 1 && Fcb->SectionObject.DataSectionObject) {
+        CcFlushCache(&Fcb->SectionObject, NULL, 0, NULL);
+    }
+
+    ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
+    RfsdBeginChange(Vcb);
+    Status = RfsdEndChange(Vcb, RfsdRemoveObject(Vcb, &Directory, Name.Buffer, Name.Length, RfsdNow()));
+    if (NT_SUCCESS(Status)) {
+        SetFlag(Fcb->Flags, FCB_FILE_DELETED);
+        RfsdSetSizes(Fcb, 0);
+    }
+    ExReleaseResourceLite(&Fcb->PagingIoResource);
+    ExFreePool(Name.Buffer);
+
+    if (NT_SUCCESS(Status)) {
+        if (CcIsFileCached(FileObject)) {
+            CcSetFileSizes(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize);
+        }
+        RfsdNotifyReportChange(IrpContext, Vcb, Fcb,
+                               S_ISDIR(Fcb->Inode->i_mode) ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME,
+                               FILE_ACTION_REMOVED);
+        RfsdDeleteMcbNode(Vcb, Vcb->McbTree, Mcb);
+        RfsdReloadInodes(Vcb, &Key);
+        RfsdReloadInodes(Vcb, &Directory);
+    } else {
+        RfsdReloadInode(Fcb);               // A long file may have been shortened
+        RfsdSetSizes(Fcb, IsFlagOn(Mcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT) ? 0 : (LONGLONG) Fcb->Inode->i_size);
+    }
+    return Status;
+}
+
+/* INFORMATION **************************************************************/
+
+static NTSTATUS
+RfsdSetDisposition (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN BOOLEAN Delete)
+{
+    PRFSD_VCB   Vcb = Fcb->Vcb;
+    NTSTATUS    Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    if (!Delete) {
+        ClearFlag(Fcb->Flags, FCB_DELETE_PENDING);
+        IrpContext->FileObject->DeletePending = FALSE;
+        return STATUS_SUCCESS;
+    }
+
+    if (!Fcb->RfsdMcb->Parent || RFSD_IS_ROOT_KEY(Fcb->RfsdMcb->Key)) {
+        return STATUS_CANNOT_DELETE;
+    }
+    if (S_ISDIR(Fcb->Inode->i_mode)) {
+        ExAcquireSharedStarveExclusive(&Vcb->TreeResource, TRUE);
+        Status = RfsdCheckEmptyDirectory(Vcb, &Fcb->RfsdMcb->Key);
+        ExReleaseResourceLite(&Vcb->TreeResource);
+    } else if ((!S_ISLNK(Fcb->Inode->i_mode) && RfsdIsReadOnly(Fcb->Inode->i_mode)) ||
+               !MmFlushImageSection(&Fcb->SectionObject, MmFlushForDelete)) {
+        Status = STATUS_CANNOT_DELETE;
+    }
+    if (NT_SUCCESS(Status)) {
+        SetFlag(Fcb->Flags, FCB_DELETE_PENDING);
+        IrpContext->FileObject->DeletePending = TRUE;
+    }
+    return Status;
+}
+
+/* ReiserFS does not record when a file was created: that date is ignored. */
+static NTSTATUS
+RfsdSetBasic (IN PRFSD_FCB Fcb, IN PFILE_BASIC_INFORMATION Info)
+{
+    PRFSD_VCB   Vcb = Fcb->Vcb;
+    ULONG       Atime = Info->LastAccessTime.QuadPart > 0 ? RfsdInodeTime(Info->LastAccessTime) : 0;
+    ULONG       Mtime = Info->LastWriteTime.QuadPart > 0 ? RfsdInodeTime(Info->LastWriteTime) : 0;
+    BOOLEAN     ReadOnly = BooleanFlagOn(Info->FileAttributes, FILE_ATTRIBUTE_READONLY);
+    BOOLEAN     SetReadOnly, SetWritable;
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    // On a directory, Linux would refuse new files, which Windows does not mean
+    SetReadOnly = Info->FileAttributes && ReadOnly && S_ISREG(Fcb->Inode->i_mode) && !RfsdIsReadOnly(Fcb->Inode->i_mode);
+    SetWritable = Info->FileAttributes && !ReadOnly && S_ISREG(Fcb->Inode->i_mode) && RfsdIsReadOnly(Fcb->Inode->i_mode);
+
+    if (!Atime && !Mtime && !SetReadOnly && !SetWritable) {
+        return STATUS_SUCCESS;
+    }
+
+    RfsdBeginChange(Vcb);
+    Status = RfsdEndChange(Vcb, RfsdSetObjectInfo(Vcb, &Fcb->RfsdMcb->Key, SetReadOnly, SetWritable, Atime, Mtime, RfsdNow()));
+    RfsdReloadInodes(Vcb, &Fcb->RfsdMcb->Key);
+
+    if (NT_SUCCESS(Status) && SetReadOnly) {
+        SetFlag(Fcb->RfsdMcb->FileAttr, FILE_ATTRIBUTE_READONLY);
+    }
+    if (NT_SUCCESS(Status) && SetWritable) {
+        ClearFlag(Fcb->RfsdMcb->FileAttr, FILE_ATTRIBUTE_READONLY);
+    }
+    return Status;
+}
+
+/* IRP_MJ_SET_INFORMATION on a volume that can be changed.  Does not complete the request. */
+NTSTATUS
+RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
+{
+    PIO_STACK_LOCATION      IrpSp = IoGetCurrentIrpStackLocation(IrpContext->Irp);
+    PFILE_OBJECT            FileObject = IrpContext->FileObject;
+    PFILE_OBJECT            Target = IrpSp->Parameters.SetFile.FileObject;
+    PRFSD_FCB               Fcb = (PRFSD_FCB) FileObject->FsContext, TargetFcb;
+    PRFSD_VCB               Vcb = Fcb->Vcb;
+    FILE_INFORMATION_CLASS  Class = IrpSp->Parameters.SetFile.FileInformationClass;
+    ULONG                   Length = IrpSp->Parameters.SetFile.Length;
+    PVOID                   Buffer = IrpContext->Irp->AssociatedIrp.SystemBuffer;
+    PFILE_RENAME_INFORMATION Rename = Buffer;
+    PRFSD_MCB               Directory;
+    UNICODE_STRING          Name;
+    ULONG                   Filter = 0, Needed;
+    LONGLONG                Size;
+    NTSTATUS                Status;
+
+    PAGED_CODE();
+
+    // From the lazy writer: sizes are always up to date
+    if (Class == FileEndOfFileInformation && IrpSp->Parameters.SetFile.AdvanceOnly) {
+        return STATUS_SUCCESS;
+    }
+
+    Needed = Class == FileBasicInformation ? sizeof(FILE_BASIC_INFORMATION) :
+             Class == FileDispositionInformation ? sizeof(FILE_DISPOSITION_INFORMATION) :
+             Class == FileAllocationInformation || Class == FileEndOfFileInformation ? sizeof(LARGE_INTEGER) :
+             Class == FileRenameInformation || Class == FileLinkInformation ? FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) : 0;
+    if (Needed == 0) {
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    if (Length < Needed) {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+
+    ExAcquireResourceExclusiveLite(&Vcb->MainResource, TRUE);
+    ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+
+    __try {
+
+        if (FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED)) {
+            Status = STATUS_MEDIA_WRITE_PROTECTED;
+            __leave;
+        }
+        if (IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+            Status = STATUS_FILE_DELETED;
+            __leave;
+        }
+
+        switch (Class) {
+
+        case FileBasicInformation:
+            Status = RfsdSetBasic(Fcb, Buffer);
+            Filter = FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_LAST_ACCESS;
+            break;
+
+        case FileAllocationInformation:
+        case FileEndOfFileInformation:
+            Size = ((PLARGE_INTEGER) Buffer)->QuadPart;
+            if (!S_ISREG(Fcb->Inode->i_mode)) {
+                Status = STATUS_INVALID_DEVICE_REQUEST;
+            } else if (Class == FileAllocationInformation && Size >= Fcb->Header.FileSize.QuadPart) {
+                Status = STATUS_SUCCESS;                // Blocks are not reserved
+            } else {
+                Status = RfsdChangeSize(Fcb, FileObject, Size);
+                Filter = FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
+            }
+            break;
+
+        case FileDispositionInformation:
+            Status = RfsdSetDisposition(IrpContext, Fcb, ((PFILE_DISPOSITION_INFORMATION) Buffer)->DeleteFile);
+            break;
+
+        default:                                        // Another name, or one more
+            if (Rename->FileNameLength > Length - Needed || Rename->FileNameLength > 0xFFFE || (Rename->FileNameLength & 1)) {
+                Status = STATUS_INVALID_PARAMETER;
+                __leave;
+            }
+
+            // Only the last part: the I/O manager has opened the directory
+            Name.Length = Name.MaximumLength = (USHORT) Rename->FileNameLength;
+            Name.Buffer = Rename->FileName;
+            for (Needed = Name.Length / sizeof(WCHAR); Needed > 0 && Name.Buffer[Needed - 1] != L'\\'; Needed--);
+            Name.Buffer += Needed;
+            Name.Length -= (USHORT) (Needed * sizeof(WCHAR));
+            Name.MaximumLength = Name.Length;
+
+            Directory = Fcb->RfsdMcb->Parent;
+            if (Target) {
+                TargetFcb = (PRFSD_FCB) Target->FsContext;
+                if (!TargetFcb || TargetFcb->Identifier.Type != RFSDFCB || TargetFcb->Vcb != Vcb) {
+                    Status = STATUS_NOT_SAME_DEVICE;
+                    __leave;
+                }
+                Directory = TargetFcb->RfsdMcb;
+            }
+            if (!Directory || !IsFlagOn(Directory->FileAttr, FILE_ATTRIBUTE_DIRECTORY) ||
+                IsFlagOn(Directory->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT)) {
+                Status = STATUS_OBJECT_PATH_NOT_FOUND;
+                __leave;
+            }
+            if (Directory->RfsdFcb && FlagOn(Directory->RfsdFcb->Flags, FCB_DELETE_PENDING | FCB_FILE_DELETED)) {
+                Status = STATUS_DELETE_PENDING;
+                __leave;
+            }
+            if (!RfsdIsNewNameValid(&Name)) {
+                Status = STATUS_OBJECT_NAME_INVALID;
+                __leave;
+            }
+
+            Status = Class == FileRenameInformation ?
+                RfsdRename(IrpContext, Fcb, Directory, &Name, IrpSp->Parameters.SetFile.ReplaceIfExists) :
+                RfsdLink(Fcb, Directory, &Name, IrpSp->Parameters.SetFile.ReplaceIfExists);
+        }
+
+        if (NT_SUCCESS(Status) && Filter) {
+            RfsdNotifyReportChange(IrpContext, Vcb, Fcb, Filter, FILE_ACTION_MODIFIED);
+        }
+
+    } __finally {
+
+        ExReleaseResourceLite(&Fcb->MainResource);
+        ExReleaseResourceLite(&Vcb->MainResource);
+    }
+
+    return Status;
+}
+
+#endif // RFSD_JOURNAL_WRITE

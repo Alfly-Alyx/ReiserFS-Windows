@@ -92,11 +92,12 @@ C_ASSERT(sizeof(RFSD_DISK_NODE_REF) == 8);
 
 #define RFSD_READ_ONLY  TRUE
 
-// To build the code that changes the volume through its journal (see transact.c).
-// Nothing in the driver calls it yet.
+// To build the code that changes the volume through its journal (see change.c).  Volumes
+// stay read-only unless the registry value WritingSupport is set.  RFSD_READ_ONLY only
+// leaves out the former code, inherited from ext2, which must never be used.
 
 #ifndef RFSD_JOURNAL_WRITE
-#define RFSD_JOURNAL_WRITE  FALSE
+#define RFSD_JOURNAL_WRITE  TRUE
 #endif
 
 // To support driver dynamics unload
@@ -584,6 +585,9 @@ typedef struct _RFSD_VCB {
     // Resource Lock for Mcb
     ERESOURCE                   McbResource;
 
+    // Shared to read the tree, exclusive to change it (see change.c)
+    ERESOURCE                   TreeResource;
+
     // Dirty Mcbs of modifications for volume stream
     LARGE_MCB                   DirtyMcbs;
 
@@ -613,6 +617,7 @@ typedef struct _RFSD_VCB {
 #define VCB_DISMOUNT_PENDING    0x00000008
 #define VCB_READ_ONLY           0x00000010
 #define VCB_RAW_WRITTEN         0x00000020  // written through a locked volume handle
+#define VCB_CAN_WRITE           0x00000040  // not read-only, except while it is locked
 
 #define VCB_WRITE_PROTECTED     0x10000000
 #define VCB_FLOPPY_DISK         0x20000000
@@ -759,7 +764,7 @@ typedef struct _RFSD_CCB {
     
     // State that may need to be maintained
     ULONG             CurrentByteOffset;
-    USHORT            deh_location;
+    ULONG             LastEntry;            // deh_offset of the last entry listed
     UNICODE_STRING    DirectorySearchPattern;
     
 } RFSD_CCB, *PRFSD_CCB;
@@ -769,6 +774,7 @@ typedef struct _RFSD_CCB {
 //
 
 #define CCB_FROM_POOL               0x00000001
+#define CCB_DELETE_ON_CLOSE         0x00000002
 
 #define CCB_ALLOW_EXTENDED_DASD_IO  0x80000000
 
@@ -2172,6 +2178,21 @@ RfsdCreateObject (
         OUT PRFSD_KEY_IN_MEMORY Key);
 
 NTSTATUS
+RfsdSetObjectInfo (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Key,
+        IN BOOLEAN              SetReadOnly,
+        IN BOOLEAN              SetWritable,
+        IN ULONG                Atime,
+        IN ULONG                Mtime,
+        IN ULONG                Time);
+
+NTSTATUS
+RfsdCheckEmptyDirectory (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Key);
+
+NTSTATUS
 RfsdLinkObject (
         IN PRFSD_VCB            Vcb,
         IN PRFSD_KEY_IN_MEMORY  Object,
@@ -2200,6 +2221,42 @@ RfsdRenameObject (
         IN ULONG                NewLength,
         IN BOOLEAN              Replace,
         IN ULONG                Time);
+
+//
+// Change.c
+//
+
+VOID
+RfsdAllowWriting (IN PRFSD_VCB Vcb);
+
+VOID
+RfsdSuspendWriting (IN PRFSD_VCB Vcb, IN BOOLEAN ForGood);
+
+VOID
+RfsdResumeWriting (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext);
+
+NTSTATUS
+RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size);
+
+NTSTATUS
+RfsdNewObject (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_MCB            Directory,
+        IN PUNICODE_STRING      Name,
+        IN BOOLEAN              IsDirectory,
+        IN ULONG                Attributes);
+
+NTSTATUS
+RfsdCheckOtherNames (IN PRFSD_FCB Fcb, IN BOOLEAN Write);
+
+NTSTATUS
+RfsdDeleteOnCleanup (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject);
+
+NTSTATUS
+RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext);
 
 #endif // RFSD_JOURNAL_WRITE
 

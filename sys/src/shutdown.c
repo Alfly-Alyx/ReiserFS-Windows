@@ -79,6 +79,10 @@ RfsdShutDown (IN PRFSD_IRP_CONTEXT IrpContext)
                     DbgBreak();
                 }
 
+#if RFSD_JOURNAL_WRITE
+                RfsdSuspendWriting(Vcb, TRUE);
+#endif
+
                 RfsdDiskShutDown(Vcb);
 
                 ExReleaseResourceForThreadLite(

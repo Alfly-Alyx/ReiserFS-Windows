@@ -242,6 +242,7 @@
   <ItemGroup>
     <ClCompile Include="automount.c" />
     <ClCompile Include="blockio.c" />
+    <ClCompile Include="change.c" />
     <ClCompile Include="cleanup.c" />
     <ClCompile Include="close.c" />
     <ClCompile Include="cmcb.c" />

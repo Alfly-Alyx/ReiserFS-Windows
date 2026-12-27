@@ -203,7 +203,6 @@ RfsdQueryParameters( IN PUNICODE_STRING  RegistryPath)
             KdPrint(("Rfsd -- Warning: Ext3ForceWriring enabled !!!\n"));
 
             SetFlag(RfsdGlobal->Flags, EXT3_FORCE_WRITING);
-            SetFlag(RfsdGlobal->Flags, RFSD_SUPPORT_WRITING);
         } else {
             ClearFlag(RfsdGlobal->Flags, EXT3_FORCE_WRITING);
         }
@@ -252,7 +251,7 @@ DriverEntry (
     DbgPrint(
         "Rfsd "
         RFSD_VERSION
-#if RFSD_READ_ONLY
+#if RFSD_READ_ONLY && !RFSD_JOURNAL_WRITE
         " read-only"
 #endif
 #if DBG

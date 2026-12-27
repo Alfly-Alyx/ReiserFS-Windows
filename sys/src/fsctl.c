@@ -138,6 +138,11 @@ RfsdLockVcb (IN PRFSD_VCB    Vcb,
         RfsdSetVpbFlag(Vcb->Vpb, VPB_LOCKED);
 
         Vcb->LockFile = FileObject;
+
+#if RFSD_JOURNAL_WRITE
+        // The tool that locks it reads, and may write, the disk itself
+        RfsdSuspendWriting(Vcb, FALSE);
+#endif
         
         RfsdPrint((DBG_INFO, "RfsdLockVcb: Volume locked.\n"));
         
@@ -248,6 +253,10 @@ RfsdUnlockVcb ( IN PRFSD_VCB    Vcb,
         
             RfsdClearVpbFlag(Vcb->Vpb, VPB_LOCKED);
         
+#if RFSD_JOURNAL_WRITE
+            RfsdResumeWriting(Vcb);
+#endif
+
             RfsdPrint((DBG_INFO, "RfsdUnlockVcb: Volume unlocked.\n"));
         
             Status = STATUS_SUCCESS;
@@ -410,6 +419,8 @@ RfsdInvalidateVolumes ( IN PRFSD_IRP_CONTEXT IrpContext )
             {
                 ExAcquireResourceExclusiveLite(&Vcb->MainResource, TRUE);
                 RfsdPrint((DBG_INFO, "RfsdInvalidateVolumes: RfsdPurgeVolume...\n"));
+                SetFlag(Vcb->Flags, VCB_READ_ONLY);     // Its disk is gone
+                ClearFlag(Vcb->Flags, VCB_CAN_WRITE);
                 RfsdPurgeVolume(Vcb, FALSE);
                 ClearFlag(Vcb->Flags, VCB_MOUNTED);
                 ExReleaseResourceLite(&Vcb->MainResource);
@@ -759,6 +770,10 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
 
             RfsdReferenceVpb(Vcb->Vpb);
 
+#if RFSD_JOURNAL_WRITE
+            RfsdAllowWriting(Vcb);
+#endif
+
             ClearFlag(VolumeDeviceObject->Flags, DO_DEVICE_INITIALIZING);
         }
 
@@ -1002,12 +1017,8 @@ RfsdDismountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             __leave;
         }
 */
-#if DISABLED
-        RfsdFlushFiles(Vcb, FALSE);
-
-        RfsdFlushVolume(Vcb, FALSE);
-
-        RfsdPurgeVolume(Vcb, TRUE);
+#if RFSD_JOURNAL_WRITE
+        RfsdSuspendWriting(Vcb, TRUE);
 #endif
         ExReleaseResourceForThreadLite(
                 &Vcb->MainResource,
