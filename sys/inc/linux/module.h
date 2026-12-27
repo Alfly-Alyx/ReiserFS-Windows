@@ -13,6 +13,9 @@
 
 /* INCLUDES *************************************************************/
 
+// Makes NonPagedPool non-executable on Windows 8 and later (see ExInitializeDriverRuntime in init.c)
+#define POOL_NX_OPTIN 1
+
 #include "ntifs.h"
 #include "linux/types.h"
 
