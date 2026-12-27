@@ -45,7 +45,7 @@ The driver makes every change, in short steps that go through the journal: the p
 | 5 | read-only, locked, or writing off in the driver |
 | 6 | failure |
 
-Only one optimization runs per disk: the program holds `Global\VolFormatOptimize-Disk<n>`, the same name as VolFormat. The installer adds the task `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), with the same settings as the `ScheduledDefrag` task of Windows: automatic maintenance, every 7 days, not on battery. It never replaces `defrag.exe`. **Not yet tried on a volume.**
+Only one optimization runs per disk: the program holds `Global\VolFormatOptimize-Disk<n>`, the same name as VolFormat. The installer adds the task `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), with the same settings as the `ScheduledDefrag` task of Windows: automatic maintenance, every 7 days, not on battery. It never replaces `defrag.exe`. Tried on Windows Server 2022, except TRIM and the automatic start.
 
 ## Tests
 
