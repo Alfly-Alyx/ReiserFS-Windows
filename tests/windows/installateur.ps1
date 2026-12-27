@@ -74,6 +74,13 @@ Verifie 'la tache tourne et reussit' ($r.LastRunTime -ge $debut.AddSeconds(-2) -
 $o = Lance "$prog\rfsdopt.exe" @('/AUTO'); Verifie 'la meme commande a la main' ($LASTEXITCODE -eq 0 -and $o -match 'Volume\{') "$LASTEXITCODE $o"; Note "         $o"
 Detache $d
 
+Note '[installateur] mise a jour, un autre driver a la place de celui qui tourne'
+[IO.File]::WriteAllBytes("$t\rfsd2.sys", [byte[]]([IO.File]::ReadAllBytes($Pilote) + 0))      # jamais charge
+& "$root\outils\installation\build.ps1" -Sys "$t\rfsd2.sys" -Outils $outils -Sortie "$t\rfsd-setup2.exe" -Nsis $nsis | Out-Null
+$code = Attend "$t\rfsd-setup2.exe" '/S'
+Verifie 'mise a jour : code 3010, redemarrer' ($code -eq 3010) $code
+Verifie 'mise a jour : le nouveau driver est en place, l''ancien tourne' ((Get-FileHash "$sys32\drivers\rfsd.sys").Hash -eq (Get-FileHash "$t\rfsd2.sys").Hash -and (Service).State -eq 'Running') (Service).State
+
 Note '[installateur] desinstallation'
 $code = Attend "$prog\Uninstall.exe" '/S'
 for ($i = 0; $i -lt 60 -and (Test-Path "$desinst\rfsd"); $i++) { Start-Sleep 1 }; Start-Sleep 3     # le vrai travail se fait dans une copie
@@ -81,8 +88,8 @@ $s = Service; Note "  apres : code $code, service '$($s.State)', marque pour sup
 Verifie 'desinstalle : service retire, ou au redemarrage' (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\rfsd) -or (Valeur HKLM:\SYSTEM\CurrentControlSet\Services\rfsd 'DeleteFlag') -eq 1)
 $reste = @("$sys32\drivers\rfsd.sys", "$sys32\urfsd.dll") + @(Get-ChildItem $prog -ErrorAction SilentlyContinue | ForEach-Object FullName) | Where-Object { Test-Path $_ }
 $attente = @(Valeur 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations')
-$oublies = $reste | Where-Object { $attente -notcontains "\??\$_" }
-Verifie 'desinstalle : fichiers retires, ou au redemarrage' (-not $oublies) ($oublies -join ', '); Note "  au redemarrage : $($reste -join ', ')"
+$oublies = $reste | Where-Object { $x = $_; -not ($attente | Where-Object { "$_".EndsWith("\??\$x") }) }      # Windows met parfois *1 devant
+Verifie 'desinstalle : fichiers retires, ou au redemarrage' (-not $oublies) "$($oublies -join ', ') ; en attente : $($attente -join ' | ')"; Note "  au redemarrage : $($reste -join ', ')"
 Verifie 'desinstalle : nos cles' (-not (Test-Path "$desinst\rfsd") -and -not (Test-Path HKLM:\SOFTWARE\rfsd) -and -not (Test-Path "$verifs\ReiserFS") -and -not (Test-Path "$formats\ReiserFS"))
 Verifie 'desinstalle : tache retiree' (-not (Get-ScheduledTask @tache -ErrorAction SilentlyContinue))
 $dossiers = New-Object -ComObject Schedule.Service; $dossiers.Connect(); $vide = try { $null = $dossiers.GetFolder('\ReiserFS for Windows'); $true } catch { $false }
@@ -92,5 +99,4 @@ Verifie 'desinstalle : VolFormat garde' (Valeur "$desinst\VolFormat" 'DisplayVer
 
 Note '[installateur] reinstallation aussitot, sans redemarrer'
 $code = Attend $setup '/S'
-$s = Service; Note "  code $code, service '$($s.State)', marque pour suppression : $((Valeur HKLM:\SYSTEM\CurrentControlSet\Services\rfsd 'DeleteFlag'))"
-Verifie 'reinstalle : code 0, ou 4 qui demande de redemarrer' ($code -in 0, 4) $code
+Verifie 'reinstalle trop tot : code 3, rien n''est ecrit' ($code -eq 3 -and -not (Test-Path "$sys32\drivers\rfsd.sys") -and -not (Test-Path "$desinst\rfsd")) $code
