@@ -2,8 +2,10 @@
 ; Se compile avec build.ps1, qui donne SYS, OUTILS et SORTIE.
 ; rfsd-setup.exe /S installe sans fenetre. Codes de sortie :
 ;   0  tout est en place, le driver tourne
-;   3  fichiers non ecrits, ou Windows non pris en charge
+;   3  rien d'installe : fichiers non ecrits, Windows non pris en charge, ou desinstallation a finir par un redemarrage
 ;   4  installe, mais Windows a refuse de demarrer le driver
+;   3010  installe, mais l'ancien driver tourne jusqu'au redemarrage de Windows
+; Un driver de systeme de fichiers ne se decharge pas : une mise a jour finit au redemarrage, sans gener les volumes ouverts.
 ; VolFormat est facultatif : son absence ne change pas le code de sortie.
 Unicode true
 !include "MUI2.nsh"
@@ -26,6 +28,7 @@ Unicode true
 !define VF_ADRESSE "https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.0/VolFormat-setup.exe"
 !define VF_SHA256 "69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea"
 
+!define SERVICE "SYSTEM\CurrentControlSet\Services\${NOM}"
 !define TACHE "ReiserFS for Windows\Optimize"
 
 Name "${AFFICHE}"
@@ -47,8 +50,14 @@ LangString WINDOWS ${LANG_ENGLISH} "${AFFICHE} needs Windows 10 version 2004 or 
 LangString WINDOWS ${LANG_FRENCH} "${AFFICHE} demande Windows 10 version 2004 ou plus récent, en 64 bits (x64)."
 LangString FICHIERS ${LANG_ENGLISH} "The files could not be written."
 LangString FICHIERS ${LANG_FRENCH} "Les fichiers n'ont pas pu être écrits."
-LangString DEMARRAGE ${LANG_ENGLISH} "Everything is installed, but Windows did not start the driver (sc.exe code $1). If the driver is only test-signed, Windows refuses it unless test signing is enabled. If an older version was running, restart Windows."
-LangString DEMARRAGE ${LANG_FRENCH} "Tout est installé, mais Windows n'a pas démarré le driver (code $1 de sc.exe). Si le driver n'a qu'une signature de test, Windows le refuse tant que ce mode n'est pas activé. Si une ancienne version tournait, redémarrer Windows."
+LangString DEMARRAGE ${LANG_ENGLISH} "Everything is installed, but Windows did not start the driver (sc.exe code $1). If the driver is only test-signed, Windows refuses it unless test signing is enabled."
+LangString DEMARRAGE ${LANG_FRENCH} "Tout est installé, mais Windows n'a pas démarré le driver (code $1 de sc.exe). Si le driver n'a qu'une signature de test, Windows le refuse tant que ce mode n'est pas activé."
+LangString REDEMARRER ${LANG_ENGLISH} "Everything is installed. The new version of the driver will be used after Windows restarts."
+LangString REDEMARRER ${LANG_FRENCH} "Tout est installé. La nouvelle version du driver servira après le redémarrage de Windows."
+LangString A_FINIR ${LANG_ENGLISH} "${AFFICHE} was removed, but Windows has not restarted since. Restart Windows, then run this installation again."
+LangString A_FINIR ${LANG_FRENCH} "${AFFICHE} a été désinstallé, mais Windows n'a pas redémarré depuis. Redémarrer Windows, puis relancer cette installation."
+LangString RETIRE ${LANG_ENGLISH} "${AFFICHE} is removed. The driver stays in memory until Windows restarts."
+LangString RETIRE ${LANG_FRENCH} "${AFFICHE} est désinstallé. Le driver reste en mémoire jusqu'au redémarrage de Windows."
 LangString TACHE_ECHEC ${LANG_ENGLISH} "The automatic optimization task could not be created (code $0). The rest is installed."
 LangString TACHE_ECHEC ${LANG_FRENCH} "La tâche d'optimisation automatique n'a pas pu être créée (code $0). Le reste est installé."
 LangString VF_PRESENT ${LANG_ENGLISH} "VolFormat is already installed."
@@ -70,6 +79,13 @@ Function ${un}.onInit
     ${OrIfNot} ${AtLeastWin10}
     ${OrIfNot} ${AtLeastBuild} 19041
         MessageBox MB_ICONSTOP "$(WINDOWS)" /SD IDOK
+        SetErrorLevel 3
+        Quit
+    ${EndIf}
+    ; Service retire mais encore en memoire : Windows l'effacera au redemarrage, meme si on le recree avant.
+    ReadRegDWORD $0 HKLM "${SERVICE}" "DeleteFlag"
+    ${If} $0 == 1
+        MessageBox MB_ICONEXCLAMATION "$(A_FINIR)" /SD IDOK
         SetErrorLevel 3
         Quit
     ${EndIf}
@@ -99,9 +115,14 @@ FunctionEnd
 Section
     SetOutPath $INSTDIR
     ${DisableX64FSRedirection}
-    nsExec::Exec '"$WINDIR\System32\sc.exe" stop ${NOM}'
-    Pop $0
-    !insertmacro Ecarter "$WINDIR\System32\drivers\rfsd.sys"
+    ; Le meme driver deja en place reste tel quel : une reinstallation ne demande pas de redemarrer.
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\rfsd.sys" "${SYS}"
+    nsExec::Exec '"$WINDIR\System32\fc.exe" /b "$PLUGINSDIR\rfsd.sys" "$WINDIR\System32\drivers\rfsd.sys"'
+    Pop $R1     ; 0 : identique
+    ${If} $R1 != 0
+        !insertmacro Ecarter "$WINDIR\System32\drivers\rfsd.sys"
+    ${EndIf}
     !insertmacro Ecarter "$WINDIR\System32\urfsd.dll"
     ClearErrors
     File "${OUTILS}\mkreiserfs.exe"
@@ -112,7 +133,9 @@ Section
     File /oname=README-reiserfsprogs.txt "..\reiserfsprogs\README"     ; licence des outils
     File /oname=CREDITS-reiserfsprogs.txt "..\reiserfsprogs\CREDITS"
     File /oname=$WINDIR\System32\urfsd.dll "${OUTILS}\urfsd.dll"
-    File /oname=$WINDIR\System32\drivers\rfsd.sys "${SYS}"
+    ${If} $R1 != 0
+        File /oname=$WINDIR\System32\drivers\rfsd.sys "${SYS}"
+    ${EndIf}
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     ${If} ${Errors}
         SetErrorLevel 3
@@ -153,7 +176,6 @@ Section
     ${EndIf}
 
     ; Comme la tache ScheduledDefrag de Windows, qui laisse les volumes ReiserFS de cote.
-    InitPluginsDir
     File "/oname=$PLUGINSDIR\optimisation.xml" "optimisation.xml"
     nsExec::Exec '"$WINDIR\System32\schtasks.exe" /Create /F /TN "${TACHE}" /XML "$PLUGINSDIR\optimisation.xml"'
     Pop $0
@@ -167,7 +189,13 @@ Section
     nsExec::Exec '"$WINDIR\System32\sc.exe" start ${NOM}'
     Pop $1
     ${EnableX64FSRedirection}
-    ${If} $1 != 0
+    ${If} $1 == 1056      ; il tournait deja
+        ${If} $R1 != 0
+            DetailPrint "$(REDEMARRER)"
+            MessageBox MB_ICONINFORMATION "$(REDEMARRER)" /SD IDOK
+            SetErrorLevel 3010
+        ${EndIf}
+    ${ElseIf} $1 != 0
         DetailPrint "$(DEMARRAGE)"
         MessageBox MB_ICONEXCLAMATION "$(DEMARRAGE)" /SD IDOK
         SetErrorLevel 4
@@ -222,7 +250,8 @@ Section "Uninstall"
     Pop $0
     nsExec::Exec '"$WINDIR\System32\schtasks.exe" /Delete /F /TN "${TACHE}"'
     Pop $0
-    nsExec::Exec '"$WINDIR\System32\sc.exe" stop ${NOM}'
+    ; Le dossier de la tache, s'il est vide : schtasks le laisse.
+    nsExec::Exec '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$s = New-Object -ComObject Schedule.Service; $$s.Connect(); $$s.GetFolder($\'\$\').DeleteFolder($\'ReiserFS for Windows$\', 0)"'
     Pop $0
     nsExec::Exec '"$WINDIR\System32\sc.exe" delete ${NOM}'
     Pop $0
@@ -237,11 +266,20 @@ Section "Uninstall"
     Delete "$INSTDIR\README-reiserfsprogs.txt"
     Delete "$INSTDIR\CREDITS-reiserfsprogs.txt"
     Delete "$INSTDIR\Uninstall.exe"
-    RMDir "$INSTDIR"
+    ${If} ${FileExists} "$INSTDIR\*.tmp"
+        RMDir /REBOOTOK "$INSTDIR"      ; il garde l'ancien driver, encore en memoire
+    ${Else}
+        RMDir "$INSTDIR"
+    ${EndIf}
     ; Seulement nos cles : celles des autres drivers restent.
     DeleteRegKey HKLM "${VERIFS}\ReiserFS"
     DeleteRegKey /ifempty HKLM "${VERIFS}"
     !insertmacro RetirerFormat
     DeleteRegKey HKLM "Software\${NOM}"
     DeleteRegKey HKLM "${DESINST}"
+    ReadRegDWORD $0 HKLM "${SERVICE}" "DeleteFlag"
+    ${If} $0 == 1
+        DetailPrint "$(RETIRE)"
+        MessageBox MB_ICONINFORMATION "$(RETIRE)" /SD IDOK
+    ${EndIf}
 SectionEnd
