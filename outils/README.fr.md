@@ -1,0 +1,71 @@
+# Outils ReiserFS pour Windows
+
+[English](README.md)
+
+Portage de `mkreiserfs` (formatage) et `reiserfsck` (vérification et réparation), tirés de reiserfsprogs 3.6.27.
+
+- `reiserfsprogs/` : sources d'origine. Le premier commit les importe sans changement ; les suivants montrent chaque adaptation.
+- `windows/` : couche de compatibilité et script de compilation.
+
+**Pas encore essayé sur un vrai volume.** Les tests ne portent que sur des images. Le code pour les volumes (`X:`, à lancer en administrateur) est écrit :
+
+- un volume n'est ouvert en écriture qu'après verrouillage ; s'il est utilisé, rien n'est écrit ;
+- les disques entiers (`\\.\PhysicalDriveN`) et le volume de Windows sont refusés.
+
+```powershell
+pwsh outils/windows/build.ps1
+outils\windows\out\mkreiserfs.exe -f -f -l MonDisque image.img
+outils\windows\out\reiserfsck.exe --check image.img
+```
+
+`mkreiserfs` efface la cible. `--check` rejoue le journal en mémoire et n'écrit jamais, contrairement à la version d'origine. `--rebuild-tree` doit se faire sur une copie, ou avec `-R fichier` pour pouvoir annuler.
+
+## `chkdsk` et `format`
+
+**`chkdsk X:` ne marche pas sur un volume ReiserFS.** Constaté sous Windows Server 2022 : `chkdsk` ne demande pas son nom au pilote, voit « RAW » et n'appelle pas `urfsd.dll`, quel que soit le type de la partition. En attendant le module commun prévu dans VolFormat, lancer la commande de vérification :
+
+- `reiserfsck --check X:` contrôle sans rien écrire ;
+- `reiserfsck --fix-fixable X:` répare les erreurs simples.
+
+`urfsd.dll` fait la même chose avec sa fonction `ChkdskEx`, prête pour ce module commun. Elle contrôle d'abord, en lecture seule, que le volume est bien du ReiserFS et qu'il ne porte pas la marque d'un autre système. Sinon elle rend la main sans rien écrire. `--rebuild-tree` reste à lancer à la main.
+
+`format`, lui, charge bien `urfsd.dll`, qui doit être dans `System32` :
+
+- `format X: /fs:rfsd /q` lance `mkreiserfs`. La surface n'est jamais vérifiée, même sans `/q`.
+
+L'interface n'est pas documentée par Microsoft. Elle a été relevée sur Windows 10 (19045) et Windows 11 (26100).
+
+## Formatage avec VolFormat
+
+[VolFormat](https://github.com/Alfly-Alyx/VolFormat) est la fenêtre de formatage. `urfsd.dll` lui ajoute ReiserFS par la fonction `FormatVolume` ; `volformat/` contient les fichiers copiés de son SDK (licence MIT). Il suffit d'une clé dans le registre, que VolFormat soit déjà installé ou non :
+
+| `HKLM\SOFTWARE\VolFormat\FileSystems\ReiserFS` | |
+|---|---|
+| `Library` (REG_SZ) | `C:\Windows\System32\urfsd.dll` |
+| `BlockSizes` (REG_SZ) | `4096` |
+| `LabelMax` (REG_DWORD) | `16` |
+
+- Le volume doit faire au moins 33 Mio : le journal en prend 32.
+- Sans l'option de formatage rapide, tout le volume est d'abord rempli de zéros.
+- Le superbloc est écrit en dernier : un formatage interrompu ne ressemble pas à un volume valide.
+
+`mkreiserfs.exe` et `reiserfsck.exe` sont cherchés dans le dossier noté dans `HKLM\SOFTWARE\rfsd` (valeur `Dossier`), sinon à côté de `urfsd.dll`.
+
+## Tests
+
+```powershell
+python -I tests/test_outils.py outils/windows/out DOSSIER_DE_TRAVAIL [IMAGE_REISERFS]
+python -I tests/test_urfsd.py outils/windows/out
+```
+
+Ils formatent des images de 40 Mio, 200 Mio et 5 Gio, vérifient les cibles refusées et, avec une vraie image, imitent un arrachage pendant une écriture, détruisent la racine de l'arbre puis contrôlent que `--rebuild-tree` retrouve tous les fichiers à l'identique.
+
+## Défauts d'origine corrigés
+
+- Liste des blocs sauvegardés par `-R` : décalages comptés en octets au lieu d'éléments, et position tronquée à 8 bits.
+- Reconnaissance du fichier d'annulation : test inversé.
+- Recherche du début de la fin d'un fichier de plus de 4 Gio : masque sur 32 bits.
+
+## Licence
+
+GPL v2, avec la clause des auteurs qui demande de garder leurs crédits : voir `reiserfsprogs/README`.
