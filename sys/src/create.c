@@ -48,12 +48,19 @@ typedef struct _RFSD_SCANDIR_CALLBACK_CONTEXT {
 #pragma alloc_text(PAGE, RfsdScanDirCallback)
 #endif
 
+// Nothing is looked up below a file or a symbolic link
+#define IsLastNode(Mcb) \
+    (!FlagOn((Mcb)->FileAttr, FILE_ATTRIBUTE_DIRECTORY) || FlagOn((Mcb)->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT))
+#define LinkOnTheWay(Mcb) \
+    (FlagOn((Mcb)->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT) ? STATUS_REPARSE : STATUS_OBJECT_PATH_NOT_FOUND)
+
 NTSTATUS
 RfsdLookupFileName (IN PRFSD_VCB    Vcb,
             IN PUNICODE_STRING      FullFileName,
             IN PRFSD_MCB            ParentMcb,
             OUT PRFSD_MCB *         RfsdMcb,
-            IN OUT PRFSD_INODE      Inode)					// An allocated, but unfilled inode, to which the matching file's information will be put
+            IN OUT PRFSD_INODE      Inode,					// An allocated, but unfilled inode, to which the matching file's information will be put
+            OUT PUSHORT             Remaining OPTIONAL)		// With STATUS_REPARSE: a link was met on the way, and this many bytes of the name follow it
 {
     NTSTATUS        Status;
     UNICODE_STRING  FileName;
@@ -141,9 +148,9 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
 
                 Status = STATUS_SUCCESS;
 
-                if (!IsFlagOn(Mcb->FileAttr, FILE_ATTRIBUTE_DIRECTORY)) {
+                if (IsLastNode(Mcb)) {
                     if (i < FullFileName->Length/2) {
-                        Status = STATUS_OBJECT_PATH_NOT_FOUND;
+                        Status = LinkOnTheWay(Mcb);
                     }
 
                     break;
@@ -182,9 +189,9 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
                     ExFreePool(FoundName.Buffer);
                     ParentMcb = Mcb;
 
-                    if (!IsFlagOn(Mcb->FileAttr, FILE_ATTRIBUTE_DIRECTORY)) {
+                    if (IsLastNode(Mcb)) {
                         if (i < FullFileName->Length/2) {
-                            Status = STATUS_OBJECT_PATH_NOT_FOUND;
+                            Status = LinkOnTheWay(Mcb);
                         }
 
                         break;
@@ -220,6 +227,8 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
                         if (S_ISDIR(in.i_mode)) {
                             SetFlag(FileAttr, FILE_ATTRIBUTE_DIRECTORY);
                         }
+                        key.k_offset = key.k_type = 0;
+                        SetFlag(FileAttr, RfsdLinkAttributes(Vcb, &(ParentMcb->Key), &key, &in));
                     }
 
                     SetFlag(ParentMcb->Flags, MCB_IN_USE);
@@ -240,8 +249,21 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
                     Mcb->DeOffset = off;
                     RfsdAddMcbNode(Vcb, ParentMcb, Mcb);
                     ParentMcb = Mcb;
+
+                    if (FlagOn(FileAttr, FILE_ATTRIBUTE_REPARSE_POINT) && i < FullFileName->Length/2) {
+                        Status = STATUS_REPARSE;
+                        break;
+                    }
                 }
             }
+        }
+    }
+
+    if (Status == STATUS_REPARSE) {
+        if (Remaining) {
+            *Remaining = FullFileName->Length - (USHORT) (i * sizeof(WCHAR));
+        } else {
+            Status = STATUS_OBJECT_PATH_NOT_FOUND;
         }
     }
 
@@ -370,6 +392,7 @@ RfsdCreateFile(PRFSD_IRP_CONTEXT IrpContext, PRFSD_VCB Vcb)
 
     ACCESS_MASK         DesiredAccess;
     ULONG               ShareAccess;
+    USHORT              Remaining = 0;
 
     PAGED_CODE();
 
@@ -485,7 +508,26 @@ RfsdCreateFile(PRFSD_IRP_CONTEXT IrpContext, PRFSD_VCB Vcb)
                         &FileName,
                         ParentMcb,
                         &RfsdMcb,
-                        Inode );
+                        Inode,
+                        &Remaining );
+
+        // A symbolic link: the I/O manager starts again from its target
+        if (Status == STATUS_REPARSE ||
+            (NT_SUCCESS(Status) && FlagOn(RfsdMcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT) &&
+             !FlagOn(Options, FILE_OPEN_REPARSE_POINT) && !OpenTargetDirectory)) {
+
+            PREPARSE_DATA_BUFFER    Data;
+            ULONG                   Size;
+
+            Status = RfsdBuildReparsePoint(Vcb, &(RfsdMcb->Key), Inode, &Data, &Size);
+            if (NT_SUCCESS(Status)) {
+                Data->Reserved = Remaining;
+                Irp->Tail.Overlay.AuxiliaryBuffer = (PCHAR) Data;
+                Irp->IoStatus.Information = IO_REPARSE_TAG_SYMLINK;
+                Status = STATUS_REPARSE;
+            }
+            __leave;
+        }
 
         if (!NT_SUCCESS(Status)) {
             UNICODE_STRING  PathName;
@@ -539,7 +581,8 @@ Dissecting:
                                 &RealName,
                                 ParentMcb,
                                 &RetMcb,
-                                Inode      );
+                                Inode,
+                                NULL       );
 
                 if (!NT_SUCCESS(Status)) {
                     Status = STATUS_OBJECT_PATH_NOT_FOUND;
@@ -656,7 +699,8 @@ Dissecting:
                                 &RealName,
                                 ParentMcb,
                                 &RfsdMcb,
-                                Inode      );
+                                Inode,
+                                NULL       );
 
                     if (NT_SUCCESS(Status)) {
 
@@ -771,6 +815,9 @@ DbgBreak();
                         __leave;
                     }
                 }
+            } else if (DirectoryFile) {
+                Status = STATUS_NOT_A_DIRECTORY;
+                __leave;
             }
 
             Irp->IoStatus.Information = FILE_OPENED;

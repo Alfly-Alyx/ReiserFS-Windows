@@ -1037,7 +1037,30 @@ RfsdLookupFileName (
         IN PUNICODE_STRING      FullFileName,
         IN PRFSD_MCB            ParentMcb,
         OUT PRFSD_MCB *         RfsdMcb,
-        IN OUT PRFSD_INODE      Inode);
+        IN OUT PRFSD_INODE      Inode,
+        OUT PUSHORT             Remaining OPTIONAL);
+
+//
+// link.c
+//
+
+ULONG
+RfsdLinkAttributes (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Directory,
+        IN PRFSD_KEY_IN_MEMORY  Key,
+        IN PRFSD_INODE          Inode);
+
+NTSTATUS
+RfsdBuildReparsePoint (
+        IN PRFSD_VCB                Vcb,
+        IN PRFSD_KEY_IN_MEMORY      Key,
+        IN PRFSD_INODE              Inode,
+        OUT PREPARSE_DATA_BUFFER *  Data,
+        OUT PULONG                  Size);
+
+NTSTATUS
+RfsdGetReparsePoint (IN PRFSD_IRP_CONTEXT IrpContext);
 
 NTSTATUS
 RfsdCreateFile(
@@ -1167,7 +1190,8 @@ RfsdProcessDirEntry(
             IN ULONG         FileIndex,
             IN PUNICODE_STRING   pName,
             IN BOOLEAN       Single,
-			IN PVOID		 pPreviousEntry	);
+			IN PVOID		 pPreviousEntry,
+			IN PRFSD_KEY_IN_MEMORY pDirectoryKey	);
 
 NTSTATUS
 RfsdQueryDirectory (IN PRFSD_IRP_CONTEXT IrpContext);

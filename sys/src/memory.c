@@ -401,6 +401,9 @@ RfsdAllocateFcb (IN PRFSD_VCB   Vcb,
 
     if (Fcb == NULL) {
         Fcb = (PRFSD_FCB) ExAllocatePoolWithTag(NonPagedPool, sizeof(RFSD_FCB), RFSD_POOL_TAG);
+        if (!Fcb) {
+            return NULL;
+        }
 
         RtlZeroMemory(Fcb, sizeof(RFSD_FCB));
 
@@ -445,7 +448,9 @@ RfsdAllocateFcb (IN PRFSD_VCB   Vcb,
 
 #endif
 
-    RfsdMcb->FileAttr = FILE_ATTRIBUTE_NORMAL;
+    // Only the lookup knows where the target of a link is: keep what it found
+    RfsdMcb->FileAttr = FILE_ATTRIBUTE_NORMAL |
+        (S_ISLNK(Inode->i_mode) ? FlagOn(RfsdMcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) : 0);
     
     if (S_ISDIR(Inode->i_mode)) {
         SetFlag(RfsdMcb->FileAttr, FILE_ATTRIBUTE_DIRECTORY);
@@ -471,7 +476,7 @@ RfsdAllocateFcb (IN PRFSD_VCB   Vcb,
 
     // NOTE: In EXT2, the low part was stored in i_size (a 32-bit value); the high part would be stored in the acl field...
 	// However, on ReiserFS, the i_size is a 64-bit value.
-	Fcb->Header.FileSize.QuadPart = Fcb->Inode->i_size;
+	Fcb->Header.FileSize.QuadPart = FlagOn(RfsdMcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT) ? 0 : Fcb->Inode->i_size;
     
 
     Fcb->Header.AllocationSize.QuadPart = 
