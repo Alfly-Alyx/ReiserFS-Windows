@@ -314,7 +314,7 @@ Verifie 'inscription lue dans l''installateur' ($n -eq 5 -and $marques -like '65
 
 $r = Rattache $d; $x = $r.Substring(0, 2)
 $o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
-$o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie 'chkdsk /F /X' ($LASTEXITCODE -in 0, 1) "$LASTEXITCODE $o"
+$o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie 'chkdsk /F /X : volume sain' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
 foreach ($a in @(@('/A'), @('/O'), @())) { $o = Lance "$sys32\defrag.com" (@($x) + $a); Verifie "defrag $a" ($LASTEXITCODE -eq 0 -and $o -notmatch '0x89') "$LASTEXITCODE $o"; Note "         $o" }
 $o = Lance "$sys32\defrag.com" @($env:SystemDrive, '/A'); Verifie 'defrag d''un volume NTFS : celui de Windows' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
 Detache $d

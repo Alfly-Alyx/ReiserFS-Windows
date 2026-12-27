@@ -1,0 +1,96 @@
+# Essai de l'installateur, lance par essai.ps1 -Installateur dans une machine jetable. ASCII seulement.
+# Rien n'est garde : ni l'installateur ni le pilote ne quittent la machine.
+$nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+if (-not (Test-Path $nsis)) { throw 'NSIS absent de cette machine' }
+$sys32 = "$env:SystemRoot\System32"; $prog = "$env:ProgramFiles\rfsd"; $outils = "$t\outils"; $setup = "$t\rfsd-setup.exe"
+$desinst = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
+$verifs = 'HKLM:\SOFTWARE\VolFormat\Checkers'; $formats = 'HKLM:\SOFTWARE\VolFormat\FileSystems'
+$tache = @{ TaskPath = '\ReiserFS for Windows\'; TaskName = 'Optimize' }
+
+$c = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Essai rfsd' -CertStoreLocation Cert:\LocalMachine\My
+$null = Set-AuthenticodeSignature $Pilote $c -HashAlgorithm SHA256
+& "$root\outils\windows\build.ps1" -Out $outils | Out-String
+& "$root\outils\installation\build.ps1" -Sys $Pilote -Outils $outils -Sortie $setup -Nsis $nsis | Out-String
+
+function Attend($fichier, $a) { $p = Start-Process $fichier -ArgumentList $a -PassThru; if (-not $p.WaitForExit(240000)) { $p.Kill(); return -99 }; $p.ExitCode }
+function Valeur($cle, $nom) { $k = Get-Item $cle -ErrorAction SilentlyContinue; if ($k) { $k.GetValue($nom) } }
+function Service { Get-CimInstance Win32_SystemDriver -Filter "Name='rfsd'" }
+function Image($icone) { $b = $icone.ToBitmap(); $s = New-Object Text.StringBuilder; for ($y = 0; $y -lt $b.Height; $y++) { for ($x = 0; $x -lt $b.Width; $x++) { $p = $b.GetPixel($x, $y); $null = $s.Append($(if ($p.A) { $p.ToArgb() } else { 0 })).Append(' ') } }; "$($b.Width)x$($b.Height) $s" }
+Add-Type -AssemblyName System.Drawing
+
+# Ce que tout passage doit laisser
+function Installe($cas) {
+    foreach ($f in "$sys32\drivers\rfsd.sys", "$sys32\urfsd.dll", "$prog\mkreiserfs.exe", "$prog\reiserfsck.exe", "$prog\rfsdopt.exe", "$prog\COPYING.txt", "$prog\CREDITS-reiserfsprogs.txt", "$prog\Uninstall.exe") { if (-not (Test-Path $f)) { Verifie "$cas : fichiers" $false $f } }
+    Verifie "$cas : le pilote est celui de l'installateur" ((Get-FileHash "$sys32\drivers\rfsd.sys").Hash -eq (Get-FileHash $Pilote).Hash)
+    $s = Service
+    Verifie "$cas : service lance, au demarrage de Windows" ($s.State -eq 'Running' -and $s.StartMode -eq 'System' -and $s.ServiceType -eq 'File System Driver') "$($s.State) $($s.StartMode) $($s.ServiceType)"
+    Verifie "$cas : nom du service" ($s.DisplayName -eq 'ReiserFS for Windows') $s.DisplayName
+    $k = Get-Item "$desinst\rfsd"
+    Verifie "$cas : nom et version dans les applications" ($k.GetValue('DisplayName') -eq 'ReiserFS for Windows' -and $k.GetValue('DisplayVersion') -eq '0.28') "$($k.GetValue('DisplayName')) $($k.GetValue('DisplayVersion'))"
+    Verifie "$cas : pas d'editeur" ($k.GetValueNames() -notcontains 'Publisher' -and -not (Get-Item $setup).VersionInfo.CompanyName)
+    Verifie "$cas : cle Checkers\ReiserFS" ((Valeur "$verifs\ReiserFS" 'Library') -eq "$sys32\urfsd.dll" -and (Valeur "$verifs\ReiserFS" 'Signatures') -like '65588:*' -and (Valeur "$verifs\ReiserFS" 'OptimizeProgram') -eq "$prog\rfsdopt.exe")
+    Verifie "$cas : tache creee" (Get-ScheduledTask @tache -ErrorAction SilentlyContinue)
+    Verifie "$cas : pas d'uraw.dll ni de defrag.com" (-not (Test-Path "$sys32\uraw.dll") -and -not (Test-Path "$sys32\defrag.com"))
+    Verifie "$cas : cles des autres drivers" ((Valeur "$verifs\Autre" 'Library') -eq 'x' -and (Valeur "$formats\Autre" 'Library') -eq 'x')
+    Verifie "$cas : rien ne traine dans le dossier" (-not (Get-ChildItem $prog -Filter 'VolFormat-setup.exe'))
+}
+
+# Les cles d'un autre driver, a ne jamais toucher
+foreach ($k in "$verifs\Autre", "$formats\Autre") { $null = New-Item $k -Force; Set-ItemProperty $k Library x }
+$null = New-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters -Force
+$null = New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters WritingSupport -PropertyType DWord -Value 1 -Force
+Verifie 'depart : VolFormat absent' (-not (Test-Path "$desinst\VolFormat"))
+
+Note '[installateur] sans acces a GitHub, donc sans VolFormat'
+$hosts = "$sys32\drivers\etc\hosts"; $avant = [IO.File]::ReadAllBytes($hosts)
+[IO.File]::AppendAllText($hosts, "`r`n127.0.0.1 github.com`r`n"); Clear-DnsClientCache
+$code = Attend $setup '/S'
+[IO.File]::WriteAllBytes($hosts, $avant); Clear-DnsClientCache
+Verifie 'sans VolFormat : code 0' ($code -eq 0) $code
+Installe 'sans VolFormat'
+Verifie 'sans VolFormat : pas d''entree de formatage' (-not (Test-Path "$formats\ReiserFS") -and -not (Test-Path "$desinst\VolFormat"))
+$ico = Image (New-Object Drawing.Icon("$root\setup\reiserfs.ico", 32, 32))
+foreach ($f in $setup, "$prog\Uninstall.exe") { Verifie "icone de $(Split-Path $f -Leaf)" ((Image ([Drawing.Icon]::ExtractAssociatedIcon($f))) -eq $ico) }
+Verifie 'icone des applications' ((Valeur "$desinst\rfsd" 'DisplayIcon') -eq "$prog\Uninstall.exe")
+
+Note '[installateur] relance, avec acces a GitHub : VolFormat vraiment telecharge'
+$code = Attend $setup '/S'
+Verifie 'relance : code 0' ($code -eq 0) $code
+Installe 'relance'
+Verifie 'VolFormat telecharge et installe' (Valeur "$desinst\VolFormat" 'DisplayVersion') (Valeur "$desinst\VolFormat" 'DisplayVersion')
+Verifie 'entree ReiserFS dans VolFormat' ((Valeur "$formats\ReiserFS" 'Library') -eq "$sys32\urfsd.dll" -and (Valeur "$formats\ReiserFS" 'BlockSizes') -eq '4096' -and (Valeur "$formats\ReiserFS" 'LabelMax') -eq 16)
+
+Note '[installateur] un volume, avec ce qui vient d''etre installe'
+[IO.File]::WriteAllBytes("$t\vide.img", (New-Object byte[] (128MB)))
+$null = Lance "$prog\mkreiserfs.exe" @('-f', '-f', "$t\vide.img")
+$d = Attache "$t\vide.img" @('gpt', '0', 'linux'); $l = Lettre $d
+Verifie 'le volume a une lettre' $l
+$ecrit = try { [IO.File]::WriteAllText("${l}:\essai.txt", 'essai'); [IO.File]::ReadAllText("${l}:\essai.txt") } catch { "$_" }
+Verifie 'le volume se lit et s''ecrit' ($ecrit -eq 'essai') $ecrit
+$debut = Get-Date
+Start-ScheduledTask @tache
+for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; $r = Get-ScheduledTaskInfo @tache; if ($r.LastRunTime -ge $debut.AddSeconds(-2) -and (Get-ScheduledTask @tache).State -ne 'Running') { break } }
+Verifie 'la tache tourne et reussit' ($r.LastRunTime -ge $debut.AddSeconds(-2) -and $r.LastTaskResult -eq 0) "$($r.LastRunTime) code $($r.LastTaskResult)"
+$o = Lance "$prog\rfsdopt.exe" @('/AUTO'); Verifie 'la meme commande a la main' ($LASTEXITCODE -eq 0 -and $o -match 'Volume\{') "$LASTEXITCODE $o"; Note "         $o"
+Detache $d
+
+Note '[installateur] desinstallation'
+$code = Attend "$prog\Uninstall.exe" '/S'
+for ($i = 0; $i -lt 60 -and (Test-Path "$desinst\rfsd"); $i++) { Start-Sleep 1 }; Start-Sleep 3     # le vrai travail se fait dans une copie
+$s = Service; Note "  apres : code $code, service '$($s.State)', marque pour suppression : $((Valeur HKLM:\SYSTEM\CurrentControlSet\Services\rfsd 'DeleteFlag'))"
+Verifie 'desinstalle : service retire, ou au redemarrage' (-not (Test-Path HKLM:\SYSTEM\CurrentControlSet\Services\rfsd) -or (Valeur HKLM:\SYSTEM\CurrentControlSet\Services\rfsd 'DeleteFlag') -eq 1)
+$reste = @("$sys32\drivers\rfsd.sys", "$sys32\urfsd.dll") + @(Get-ChildItem $prog -ErrorAction SilentlyContinue | ForEach-Object FullName) | Where-Object { Test-Path $_ }
+$attente = @(Valeur 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations')
+$oublies = $reste | Where-Object { $attente -notcontains "\??\$_" }
+Verifie 'desinstalle : fichiers retires, ou au redemarrage' (-not $oublies) ($oublies -join ', '); Note "  au redemarrage : $($reste -join ', ')"
+Verifie 'desinstalle : nos cles' (-not (Test-Path "$desinst\rfsd") -and -not (Test-Path HKLM:\SOFTWARE\rfsd) -and -not (Test-Path "$verifs\ReiserFS") -and -not (Test-Path "$formats\ReiserFS"))
+Verifie 'desinstalle : tache retiree' (-not (Get-ScheduledTask @tache -ErrorAction SilentlyContinue))
+$dossiers = New-Object -ComObject Schedule.Service; $dossiers.Connect(); $vide = try { $null = $dossiers.GetFolder('\ReiserFS for Windows'); $true } catch { $false }
+Verifie 'desinstalle : dossier de la tache' (-not $vide)
+Verifie 'desinstalle : cles des autres drivers gardees' ((Valeur "$verifs\Autre" 'Library') -eq 'x' -and (Valeur "$formats\Autre" 'Library') -eq 'x')
+Verifie 'desinstalle : VolFormat garde' (Valeur "$desinst\VolFormat" 'DisplayVersion')
+
+Note '[installateur] reinstallation aussitot, sans redemarrer'
+$code = Attend $setup '/S'
+$s = Service; Note "  code $code, service '$($s.State)', marque pour suppression : $((Valeur HKLM:\SYSTEM\CurrentControlSet\Services\rfsd 'DeleteFlag'))"
+Verifie 'reinstalle : code 0, ou 4 qui demande de redemarrer' ($code -in 0, 4) $code
