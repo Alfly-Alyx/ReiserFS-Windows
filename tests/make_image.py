@@ -284,6 +284,12 @@ with open(os.path.join(folder, "noms.txt"), "w") as f:      # numero, mode, lien
     for name, obj in names.items():
         mode, links, data, _ = objects.get(obj, (DIR, 2, bytes(48), 0))
         f.write("%d %d %d %d %s %s\n" % (obj, mode, links, len(data), shown(name).encode("utf-16-be").hex(), name.hex()))
+# La meme, arrachee : lisible seulement par son journal
+image[:] = names_image()
+folder2 = os.path.join(out, "noms-journal")
+os.makedirs(folder2, exist_ok=True)
+with open(os.path.join(folder2, "reiserfs.img"), "wb") as f:
+    f.write(torn_image())
 for obj, (_, _, data, _) in objects.items():
     with open(os.path.join(folder, "%d.bin" % obj), "wb") as f:
         f.write(data)

@@ -151,9 +151,15 @@ $e.Dispose(); $f.Close(); Start-Sleep 2
 Verifie 'le systeme tient' $true
 
 Note '[journal] volume arrache, a relire depuis son journal'
-$d = Attache "$t\images\journal\reiserfs.img" @('gpt')
+$d = Attache "$t\images\noms-journal\reiserfs.img" @('gpt')
 $l = Lettre $d
-Verifie 'disque GPT monte' ($l -and [Vol]::Systeme("${l}:\") -notlike 'erreur*') "$l $(if ($l) { [Vol]::Systeme("${l}:\"); Start-Sleep 3; [Vol]::Systeme("${l}:\"); (Partition1 $d).DriveLetter })"
+Verifie 'disque GPT monte, relu depuis le journal' ($l -and (Test-Path "${l}:\dossier\dedans") -and [IO.File]::ReadAllText("${l}:\nom1") -eq 'trois noms') "$l"
+
+Note '[defrag] ce que Windows repond pour ce volume'
+Lance 'defrag.exe' @("${l}:", '/A', '/V')
+Lance 'defrag.exe' @("${l}:", '/L', '/V')
+Lance 'defrag.exe' @("${l}:", '/O', '/V')
+try { Optimize-Volume -DriveLetter $l -Analyze -ErrorAction Stop } catch { "Optimize-Volume : $_" }
 Detache $d
 
 foreach ($cas in @('8000000000000000', 'sans lettre'), @('4000000000000000', 'cachee')) {
