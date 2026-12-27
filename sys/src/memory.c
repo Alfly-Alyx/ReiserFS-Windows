@@ -1692,6 +1692,9 @@ RfsdFreeVcb (IN PRFSD_VCB Vcb )
     }
 
     RfsdFreeReplay(Vcb);
+#if RFSD_JOURNAL_WRITE
+    RfsdFreeGroup(Vcb);
+#endif
 
     ExDeleteResourceLite(&Vcb->McbResource);
 

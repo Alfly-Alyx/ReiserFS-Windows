@@ -204,6 +204,11 @@ RfsdReadVolume (IN PRFSD_IRP_CONTEXT IrpContext)
                     __leave;
                 }
 
+#if RFSD_JOURNAL_WRITE
+                // A program that reads the disk itself sees every change
+                RfsdSyncChanges(Vcb);
+#endif
+
                 BlockArray.Irp = NULL;
                 BlockArray.Lba = ByteOffset.QuadPart;;
                 BlockArray.Offset = 0;
@@ -557,6 +562,19 @@ RfsdReadBlocks (
 				  Status = STATUS_SUCCESS;
 				  continue;
 			  }
+
+#if RFSD_JOURNAL_WRITE
+			  // A tail in a block of the tree that is changed, but not on the disk yet
+			  if (Vcb->GroupCount > 0) {
+				  PUCHAR Changed = RfsdGroupBlock(Vcb, (ULONG) (offsetFromDisk / Vcb->BlockSize));
+
+				  if (Changed) {
+					  RtlCopyMemory((PUCHAR)Buffer + bufferPos, Changed + offsetFromDisk % Vcb->BlockSize, (SIZE_T) lengthToRead);
+					  Status = STATUS_SUCCESS;
+					  continue;
+				  }
+			  }
+#endif
 
 			  // (a descriptor never spans two blocks)
 			  offsetFromDisk = (ULONGLONG) RfsdMapBlock(Vcb, (ULONG) (offsetFromDisk / Vcb->BlockSize)) * Vcb->BlockSize

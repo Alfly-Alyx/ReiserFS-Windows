@@ -170,6 +170,10 @@ int  k_state(void);
 unsigned long k_mtime(unsigned long, unsigned long);
 long k_write(unsigned long, unsigned long, unsigned __int64, void *, unsigned long, unsigned long);
 unsigned long k_map(unsigned long);
+long k_sync(void);
+const unsigned char *k_changed(unsigned long);
+extern int Grouped;
+extern unsigned long FewBlocks;
 
 enum { SECTOR = 512, FILES = 60, WRITES = 150, CUTS = 3000, CHECKS = 40, FIRST_TIME = 2000000000 };
 
@@ -474,6 +478,7 @@ int main(int argc, char **argv)
     if (argc == 4 && !strcmp(argv[1], "-image")) return check_image(argv[2], argv[3]);
     if (argc >= 4 && !strcmp(argv[1], "-coupures")) return check_cuts(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
     if (argc >= 6) RandomState += strtoul(argv[5], NULL, 10) * 2654435761UL;       /* autre tirage */
+    Grouped = getenv("RFSD_GROUPE") != NULL;
     if (argc >= 4 && !strcmp(argv[1], "-arbre")) return check_changes(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "-nombreux")) return check_many(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
     if (argc != 3) return 2;

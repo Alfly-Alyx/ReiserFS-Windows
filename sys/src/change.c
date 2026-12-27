@@ -7,9 +7,13 @@
  * Off unless the registry value WritingSupport is set, and only for volumes that object.c
  * can change safely.  Any other volume stays read-only, as before.
  *
- * What a program writes is on the disk when its request ends: the cache never holds data
+ * What a program writes goes to the disk before its request ends: the cache never holds data
  * that is not there yet, except for files changed through a mapping, which Windows writes
  * later with paging requests.  A full disk or a failure is thus reported to the program.
+ *
+ * The names, the sizes and the places of the blocks follow within a second, together, in one
+ * transaction (see transact.c).  They do not wait when a program flushes the file, writes
+ * through, or closes a file it has changed on a disk that can be unplugged.
  *
  * Locks, in this order:
  *   Vcb->MainResource       names and lists; exclusive for everything but reads and writes
@@ -21,6 +25,7 @@
 /* INCLUDES *****************************************************************/
 
 #include "rfsd.h"
+#include <ntddstor.h>
 
 #if RFSD_JOURNAL_WRITE
 
@@ -32,6 +37,14 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 #define WRITE_PART      (256 * 1024)        // Lets the readers in between two parts
 
+#define COMMIT_DELAY    (-10 * 1000 * 1000)     // 1 second
+
+static KEVENT   CommitStop;     // Set when the driver is about to unload
+static KEVENT   CommitWake;     // Set when a volume has changes to commit
+static PVOID    CommitThread;   // Without it, every change is committed at once
+
+static KSTART_ROUTINE RfsdCommitThread;
+static BOOLEAN RfsdCanBeUnplugged(IN PRFSD_VCB Vcb);
 static ULONG RfsdNow(VOID);
 static NTSTATUS RfsdEndChange(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
 static NTSTATUS RfsdNameToDisk(IN PUNICODE_STRING Name, OUT POEM_STRING Disk);
@@ -53,6 +66,11 @@ static NTSTATUS RfsdSkipVolumeName(IN PRFSD_VCB Vcb, IN OUT PUNICODE_STRING Path
 static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, IN BOOLEAN FromRoot, OUT POEM_STRING Target);
 
 #ifdef ALLOC_PRAGMA
+#pragma alloc_text(INIT, RfsdStartCommits)
+#pragma alloc_text(PAGE, RfsdStopCommits)
+#pragma alloc_text(PAGE, RfsdCommitThread)
+#pragma alloc_text(PAGE, RfsdSyncChanges)
+#pragma alloc_text(PAGE, RfsdCanBeUnplugged)
 #pragma alloc_text(PAGE, RfsdNow)
 #pragma alloc_text(PAGE, RfsdEndChange)
 #pragma alloc_text(PAGE, RfsdNameToDisk)
@@ -107,8 +125,22 @@ RfsdEndChange (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
 {
     PAGED_CODE();
 
+    if (Vcb->GroupCount > 0 && Vcb->JournalReady) {
+        if (!CommitThread) {
+            NTSTATUS SyncStatus = RfsdSyncVolume(Vcb);
+
+            if (NT_SUCCESS(Status)) {
+                Status = SyncStatus;
+            }
+        } else if (!KeReadStateEvent(&CommitWake)) {
+            KeSetEvent(&CommitWake, IO_NO_INCREMENT, FALSE);
+        }
+    }
     if (!Vcb->JournalReady) {
         InterlockedOr((LONG *) &Vcb->Flags, VCB_READ_ONLY);
+    }
+    if (Vcb->GroupFailed) {
+        InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_CAN_WRITE);   // until the next mount
     }
     ExReleaseResourceLite(&Vcb->TreeResource);
     return Status;
@@ -207,7 +239,142 @@ RfsdSetSizes (IN PRFSD_FCB Fcb, IN LONGLONG Size)
     Fcb->Header.AllocationSize.QuadPart = CEILING_ALIGNED(Size, (ULONGLONG) Fcb->Vcb->BlockSize);
 }
 
+/* COMMITS ******************************************************************/
+
+VOID
+RfsdStartCommits (VOID)
+{
+    HANDLE Thread;
+
+    KeInitializeEvent(&CommitStop, NotificationEvent, FALSE);
+    KeInitializeEvent(&CommitWake, NotificationEvent, FALSE);
+
+    if (NT_SUCCESS(PsCreateSystemThread(&Thread, THREAD_ALL_ACCESS, NULL, NULL, NULL, RfsdCommitThread, NULL))) {
+        if (!NT_SUCCESS(ObReferenceObjectByHandle(Thread, THREAD_ALL_ACCESS, NULL, KernelMode, &CommitThread, NULL))) {
+            CommitThread = NULL;
+            KeSetEvent(&CommitStop, IO_NO_INCREMENT, FALSE);
+            ZwWaitForSingleObject(Thread, FALSE, NULL);
+        }
+        ZwClose(Thread);
+    }
+}
+
+/* No volume is mounted any more.  The caller can hold RfsdGlobal->Resource. */
+VOID
+RfsdStopCommits (VOID)
+{
+    PAGED_CODE();
+
+    if (CommitThread) {
+        KeSetEvent(&CommitStop, IO_NO_INCREMENT, FALSE);
+        KeWaitForSingleObject(CommitThread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(CommitThread);
+        CommitThread = NULL;
+    }
+}
+
+/* One second after a change, commits it with those that followed. */
+_Use_decl_annotations_
+static VOID
+RfsdCommitThread (PVOID Context)
+{
+    PVOID           Events[2] = { &CommitStop, &CommitWake };
+    LARGE_INTEGER   Delay;
+    PLIST_ENTRY     Entry;
+    PRFSD_VCB       Vcb;
+    BOOLEAN         Again;
+
+    UNREFERENCED_PARAMETER(Context);
+    PAGED_CODE();
+
+    Delay.QuadPart = COMMIT_DELAY;
+
+    while (KeWaitForMultipleObjects(2, Events, WaitAny, Executive, KernelMode, FALSE, NULL, NULL) != STATUS_WAIT_0 &&
+           KeWaitForSingleObject(&CommitStop, Executive, KernelMode, FALSE, &Delay) != STATUS_SUCCESS) {
+
+        KeClearEvent(&CommitWake);
+        Again = FALSE;
+
+        FsRtlEnterFileSystem();
+
+        // Never waits for it: a mount can hold it for long, and RfsdStopCommits waits for us
+        if (ExAcquireResourceSharedLite(&RfsdGlobal->Resource, FALSE)) {
+            for (Entry = RfsdGlobal->VcbList.Flink; Entry != &RfsdGlobal->VcbList; Entry = Entry->Flink) {
+                Vcb = CONTAINING_RECORD(Entry, RFSD_VCB, Next);
+                if (Vcb->GroupCount > 0 && !Vcb->GroupFailed && !NT_SUCCESS(RfsdSyncChanges(Vcb)) && !Vcb->GroupFailed) {
+                    Again = TRUE;                   // Not enough memory
+                }
+            }
+            ExReleaseResourceLite(&RfsdGlobal->Resource);
+        } else {
+            Again = TRUE;
+        }
+
+        FsRtlExitFileSystem();
+
+        if (Again) {
+            KeSetEvent(&CommitWake, IO_NO_INCREMENT, FALSE);
+        }
+    }
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* Everything done so far is on the disk when this returns.  The caller does not hold Vcb->TreeResource. */
+NTSTATUS
+RfsdSyncChanges (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    if (Vcb->GroupCount == 0 && !Vcb->DataWritten) {
+        return Vcb->GroupFailed ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
+    }
+    RfsdBeginChange(Vcb);
+    return RfsdEndChange(Vcb, RfsdSyncVolume(Vcb));
+}
+
 /* VOLUME *******************************************************************/
+
+/* Only the disks that are normally inside the computer, or say that they stay, cannot. */
+static BOOLEAN
+RfsdCanBeUnplugged (IN PRFSD_VCB Vcb)
+{
+    STORAGE_PROPERTY_QUERY      Query = { StorageDeviceProperty, PropertyStandardQuery };
+    STORAGE_HOTPLUG_INFO        Plug;
+    PSTORAGE_DEVICE_DESCRIPTOR  Device;
+    ULONG                       Size = 1024;
+    BOOLEAN                     Unplugged = TRUE;
+
+    PAGED_CODE();
+
+    Device = ExAllocatePoolWithTag(NonPagedPool, Size, RFSD_POOL_TAG);
+    if (!Device) {
+        return TRUE;
+    }
+    RtlZeroMemory(Device, Size);
+    if (NT_SUCCESS(RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_STORAGE_QUERY_PROPERTY, &Query, sizeof(Query), Device, &Size)) &&
+        Size >= (ULONG) FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawPropertiesLength) && !Device->RemovableMedia) {
+
+        switch (Device->BusType) {
+        case BusTypeScsi:
+        case BusTypeAtapi:
+        case BusTypeAta:
+        case BusTypeRAID:
+        case BusTypeSas:
+        case BusTypeSata:
+        case BusTypeNvme:
+            Unplugged = FALSE;
+        }
+    }
+    ExFreePool(Device);
+
+    Size = sizeof(Plug);
+    if (!Unplugged &&
+        NT_SUCCESS(RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0, &Plug, &Size)) &&
+        Size >= sizeof(Plug) && (Plug.MediaRemovable || Plug.DeviceHotplug)) {
+        Unplugged = TRUE;
+    }
+    return Unplugged;
+}
 
 /* Called once by the mount, when the Vcb is complete. */
 VOID
@@ -234,6 +401,7 @@ RfsdAllowWriting (IN PRFSD_VCB Vcb)
     // Blocks read ahead could be older than the ones just written
     SetFlag(Vcb->StreamObj->Flags, FO_RANDOM_ACCESS);
 
+    Vcb->SyncOnClose = RfsdCanBeUnplugged(Vcb);
     SetFlag(Vcb->Flags, VCB_CAN_WRITE);
     RfsdResumeWriting(Vcb);
 }
@@ -469,6 +637,10 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
             } __except (FsRtlIsNtstatusExpected(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
                 Status = GetExceptionCode();
             }
+        }
+
+        if (NT_SUCCESS(Status) && (IsFlagOn(FileObject->Flags, FO_WRITE_THROUGH) || IsFlagOn(IrpSp->Flags, SL_WRITE_THROUGH))) {
+            Status = RfsdSyncChanges(Vcb);
         }
 
         if (NT_SUCCESS(Status)) {

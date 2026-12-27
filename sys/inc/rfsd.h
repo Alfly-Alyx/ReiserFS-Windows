@@ -608,6 +608,14 @@ typedef struct _RFSD_VCB {
     ULONG                       JournalMountId;
     BOOLEAN                     JournalReady;           // The volume can be changed
     ULONG                       NextFreeBlock;          // Where to start looking for one
+
+    // Changes that are made, but that the journal does not hold yet (see transact.c)
+    struct _RFSD_TRANSACTION_BLOCK *Group;
+    ULONG                       GroupCount;
+    ULONG                       GroupReleased;          // Blocks freed, but not to be given again yet
+    BOOLEAN                     GroupFailed;            // The disk refused them: nothing more is written
+    BOOLEAN                     DataWritten;            // Contents of files since the last flush of the disk
+    BOOLEAN                     SyncOnClose;            // The disk may be unplugged at any time
     
 } RFSD_VCB, *PRFSD_VCB;
 
@@ -1969,8 +1977,9 @@ typedef struct _RFSD_TRANSACTION_BLOCK {
     ULONG       Block;
     BOOLEAN     Dirty;                  // To be written
     BOOLEAN     Checked;                // A block of the tree found valid
+    BOOLEAN     Forgotten;              // A block that the tree no longer uses
     PUCHAR      Buffer;
-    PUCHAR      Original;               // Bitmaps: before the transaction
+    PUCHAR      Released;               // Bitmaps: blocks freed since the last commit
 } RFSD_TRANSACTION_BLOCK, *PRFSD_TRANSACTION_BLOCK;
 
 typedef struct _RFSD_TRANSACTION_MEMORY {
@@ -1981,6 +1990,7 @@ typedef struct _RFSD_TRANSACTION_MEMORY {
 typedef struct _RFSD_TRANSACTION {
     PRFSD_VCB                   Vcb;
     ULONG                       Count;
+    ULONG                       Released;
     PRFSD_TRANSACTION_BLOCK     Entry;
     PRFSD_TRANSACTION_MEMORY    Memory;
 } RFSD_TRANSACTION, *PRFSD_TRANSACTION;
@@ -2035,6 +2045,15 @@ RfsdWriteBlock (
 
 NTSTATUS
 RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction);
+
+PUCHAR
+RfsdGroupBlock (IN PRFSD_VCB Vcb, IN ULONG Block);
+
+NTSTATUS
+RfsdSyncVolume (IN PRFSD_VCB Vcb);
+
+VOID
+RfsdFreeGroup (IN PRFSD_VCB Vcb);
 
 NTSTATUS
 RfsdStartWriting (IN PRFSD_VCB Vcb);
@@ -2231,6 +2250,15 @@ RfsdRenameObject (
 //
 // Change.c
 //
+
+VOID
+RfsdStartCommits (VOID);
+
+VOID
+RfsdStopCommits (VOID);
+
+NTSTATUS
+RfsdSyncChanges (IN PRFSD_VCB Vcb);
 
 VOID
 RfsdAllowWriting (IN PRFSD_VCB Vcb);
