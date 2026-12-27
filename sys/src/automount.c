@@ -329,12 +329,13 @@ RfsdAssignDriveLetter (IN PUNICODE_STRING VolumeName, IN BOOLEAN Hidden)
     }
 
     Attributes = RfsdGptAttributes(Volume);
-    if (Hidden) {
-        Status = FlagOn(Attributes, GPT_BASIC_DATA_ATTRIBUTE_HIDDEN) ? STATUS_SUCCESS : RfsdShowVolume(Volume);
+    if (Attributes & (GPT_BASIC_DATA_ATTRIBUTE_HIDDEN | GPT_BASIC_DATA_ATTRIBUTE_NO_DRIVE_LETTER)) {
+        // A hidden volume stays so: once shown, the mount manager gives it a letter by itself
+        Status = STATUS_SUCCESS;
         goto errorout;
     }
-    if (Attributes & (GPT_BASIC_DATA_ATTRIBUTE_HIDDEN | GPT_BASIC_DATA_ATTRIBUTE_NO_DRIVE_LETTER)) {
-        Status = STATUS_SUCCESS;        // A letter can still be given by hand
+    if (Hidden) {
+        Status = RfsdShowVolume(Volume);
         goto errorout;
     }
 
