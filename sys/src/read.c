@@ -428,7 +428,7 @@ RfsdReadInode (
             OUT PULONG              dwRet )					// some kind of size [probably bytes read?]
 {
     PRFSD_BDL   Bdl     = NULL;
-    ULONG       blocks, i, j;
+    ULONG       blocks, i;
     NTSTATUS    Status = STATUS_UNSUCCESSFUL;
     IO_STATUS_BLOCK IoStatus;
 
@@ -492,20 +492,26 @@ RfsdReadInode (
 
 	
 	{
-	  ULONGLONG bufferPos = 0;
+	  ULONGLONG readEnd = Offset + Size;
 
-      for(i = 0, j = 0; i < blocks; i++) {
+      for(i = 0; i < blocks; i++) {
 		  if ( // The block is needed for the user's requested contents
 			   // (The user's requested offset lies within the block, or the block's start is within the user's requested range)
 			  ( (Offset >= Bdl[i].Offset) && (Offset < (Bdl[i].Offset + Bdl[i].Length)) ) ||		// The user's offset is within the block's range
 			  ( (Bdl[i].Offset >= Offset) && (Bdl[i].Offset < (Offset + Size)) )					// The block's offset is within the user's range
 		      )
 		  {
-			  ULONGLONG	offsetFromDisk	= Bdl[i].Lba;			  
-			  ULONGLONG	lengthToRead	= min(Size - bufferPos, Bdl[i].Length);
-			  j++;
+			  // The part of this block that lies within the user's range (both relative to the file)
+			  ULONGLONG	copyStart		= max(Offset, Bdl[i].Offset);
+			  ULONGLONG	copyEnd			= min(readEnd, Bdl[i].Offset + Bdl[i].Length);
+			  ULONGLONG	offsetFromDisk	= Bdl[i].Lba + (copyStart - Bdl[i].Offset);
+			  ULONGLONG	bufferPos		= copyStart - Offset;
+			  ULONGLONG	lengthToRead;
 
-			  //KdPrint(("Rfsd: blocks = %u, i = %u, j = %u\n", blocks, i, j));
+			  if (copyEnd <= copyStart) { continue; }		// (an empty block descriptor)
+			  lengthToRead = copyEnd - copyStart;
+
+			  //KdPrint(("Rfsd: blocks = %u, i = %u\n", blocks, i));
 			  //KdPrint(("Rfsd: Bdl[%u].Lba = %I64u, Bdl[%u].Offset = %I64u, Bdl[%u].Length = %u\n", i, Bdl[i].Lba, i, Bdl[i].Offset, i, Bdl[i].Length));
 			  //KdPrint(("Rfsd: offsetFromDisk = %I64u, lengthToRead = %I64u\n", offsetFromDisk, lengthToRead));
 			  //KdPrint(("Rfsd: Buffer = %p, bufferPos = %I64u\n", Buffer, bufferPos));
@@ -521,7 +527,7 @@ RfsdReadInode (
 					  &IoStatus   );
 
 			  Status = IoStatus.Status;
-			  bufferPos += IoStatus.Information;
+			  if (!NT_SUCCESS(Status)) { goto errorout; }
 			  //KdPrint(("Rfsd: IoStatus.Status = %#x, IoStatus.Information = %u\n", IoStatus.Status, IoStatus.Information));
 		  }
       }
