@@ -95,7 +95,8 @@ RfsdProcessDirEntry(
             IN ULONG         FileIndex,								// Byte offset of the dentry??  (This will just be placed into the file info structure of the same name)
             IN PUNICODE_STRING   pName,								// Filled unicode equivalent of the name (as pulled out from the dentry)
             IN BOOLEAN       Single, 								// Whether or not QueryDirectory is only supposed to return a single entry
-			IN PVOID		 pPreviousEntry	)						// A pointer to the previous dir entry in Buffer, which will be linked into the newly added entry if one is created
+			IN PVOID		 pPreviousEntry,						// A pointer to the previous dir entry in Buffer, which will be linked into the newly added entry if one is created
+			IN PRFSD_KEY_IN_MEMORY pDirectoryKey )					// The directory being listed, where the target of a relative link starts
 {
     RFSD_INODE inode;
     PFILE_DIRECTORY_INFORMATION FDI;
@@ -108,6 +109,7 @@ RfsdProcessDirEntry(
     ULONG dwBytes = 0;
     LONGLONG    FileSize;
     LONGLONG    AllocationSize;
+    ULONG       LinkAttributes = 0;
 
     PAGED_CODE();
 
@@ -131,9 +133,14 @@ RfsdProcessDirEntry(
 		  DbgBreak();
 		  return 0;
 	  }
+
+	  key.k_offset = key.k_type = 0;
+	  if (FileInformationClass != FileNamesInformation) {
+		  LinkAttributes = RfsdLinkAttributes(Vcb, pDirectoryKey, &key, &inode);
+	  }
 	}
 
-    FileSize  = (LONGLONG) inode.i_size;
+    FileSize  = LinkAttributes ? 0 : (LONGLONG) inode.i_size;
     AllocationSize = CEILING_ALIGNED(FileSize, (ULONGLONG)Vcb->BlockSize);		// TODO: THIS ISN'T QUITE RIGHT
 
 	// Link the previous entry into this entry
@@ -165,6 +172,8 @@ RfsdProcessDirEntry(
         if (S_ISDIR(inode.i_mode))
             FDI->FileAttributes |= FILE_ATTRIBUTE_DIRECTORY;
 
+        FDI->FileAttributes |= LinkAttributes;
+
         FDI->FileNameLength = NameLength;
         RtlCopyMemory(FDI->FileName, pName->Buffer, NameLength);
         dwBytes = InfoLength + NameLength - sizeof(WCHAR); 
@@ -190,6 +199,10 @@ RfsdProcessDirEntry(
 
         if (S_ISDIR(inode.i_mode))
             FFI->FileAttributes |= FILE_ATTRIBUTE_DIRECTORY;
+
+        FFI->FileAttributes |= LinkAttributes;
+        if (LinkAttributes)
+            FFI->EaSize = IO_REPARSE_TAG_SYMLINK;       // Where Windows expects the tag
 
         FFI->FileNameLength = NameLength;
         RtlCopyMemory(FFI->FileName, pName->Buffer, NameLength);
@@ -218,6 +231,10 @@ RfsdProcessDirEntry(
 
         if (S_ISDIR(inode.i_mode))
             FBI->FileAttributes |= FILE_ATTRIBUTE_DIRECTORY;
+
+        FBI->FileAttributes |= LinkAttributes;
+        if (LinkAttributes)
+            FBI->EaSize = IO_REPARSE_TAG_SYMLINK;       // Where Windows expects the tag
 
         FBI->FileNameLength = NameLength;
         RtlCopyMemory(FBI->FileName, pName->Buffer, NameLength);
@@ -1054,7 +1071,8 @@ RfsdDirectoryCallback(
 					offsetDentry_toSequentialSpan,
                     &InodeFileName,
                     pCallbackContext->ReturnSingleEntry,
-					pCallbackContext->pPreviousEntry);
+					pCallbackContext->pPreviousEntry,
+					pCallbackContext->pDirectoryKey);
 
                 if (dwBytesWritten <= 0) {
 					Status = STATUS_EVENT_DONE;

@@ -1,12 +1,13 @@
 /*
  * Noms, liens et fichiers speciaux. Inclus par host.c.
  *
- * Un lien symbolique est montre comme un petit fichier qui contient le chemin de sa cible. Il
- * n'est jamais suivi : un lien casse, en boucle ou qui sort du volume ne peut donc rien faire.
+ * Un lien symbolique est montre a Windows comme un point d'analyse. Le pilote ne le suit jamais
+ * pour ouvrir un fichier : il rend la cible a Windows, qui repart de la.
  */
 
 void  k_names_start(void);
 void *k_open(const unsigned short *, unsigned long *, unsigned long *, unsigned long *, unsigned __int64 *, unsigned short *, unsigned long *);
+int   k_link(const unsigned short *, unsigned short *, unsigned long *);
 int   k_to_windows(const unsigned char *, unsigned long, unsigned short *);
 int   k_to_disk(const unsigned short *, unsigned long, unsigned char *);
 
@@ -15,7 +16,8 @@ static int check_names(const char *dir)
     unsigned long obj, mode, links, size, count = 0, i, got_obj, got_mode, got_links, attributes, returned;
     unsigned __int64 got_size;
     char path[1100], wide[1100], raw[1100];
-    unsigned short name[300], shown[300], back[300];
+    unsigned short name[300], shown[300], back[300], target[1100];
+    unsigned long rest;
     unsigned char disk[600], again[600], data[700], want[700];
     int failures = 0, length;
     void *first, *second;
@@ -45,7 +47,8 @@ static int check_names(const char *dir)
         got_obj = 0;
         if (!k_open(name, &got_obj, &got_mode, &got_links, &got_size, shown, &attributes) || got_obj != obj || got_mode != mode ||
             got_links != links || got_size != size || memcmp(shown, name + 1, chars * 2 + 2) ||
-            attributes != (mode >> 12 == 4 ? FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_NORMAL : FILE_ATTRIBUTE_NORMAL)) {
+            attributes != (FILE_ATTRIBUTE_NORMAL | (mode >> 12 == 10 ? FILE_ATTRIBUTE_REPARSE_POINT : 0) |
+                           (mode >> 12 == 4 || obj == 30 || obj == 37 || obj == 38 ? FILE_ATTRIBUTE_DIRECTORY : 0))) {
             printf("  ECHEC  nom %s : objet %lu au lieu de %lu\n", raw, got_obj, obj);
             failures++;
             continue;
@@ -80,7 +83,20 @@ static int check_names(const char *dir)
     EXPECT(got_obj == 22);
     second = OPEN(L"\\nom2");
     EXPECT(got_obj == 22 && first != second);
-    /* Un lien vers un dossier n'est pas un dossier */
+#define LINK(path, want, after) EXPECT(k_link(path, target, &rest) && !wcscmp(target, want) && rest == 2 * wcslen(after) && \
+                                       !wcscmp((path) + wcslen(path) - rest / 2, after))
+    LINK(L"\\relatif", L"Makefile", L"");
+    LINK(L"\\absolu", L"\\usr\\share\\doc", L"");
+    LINK(L"\\casse", L"nulle part", L"");
+    LINK(L"\\boucle1\\x", L"boucle2", L"\\x");
+    LINK(L"\\sort", L"..\\..\\dehors", L"");
+    LINK(L"\\vers dossier\\dedans", L"dossier", L"\\dedans");
+    LINK(L"\\VERS DOSSIER\\absent\\y", L"dossier", L"\\absent\\y");
+    LINK(L"\\rond", L"\\dossier\\..\\dossier\\.", L"");
+    LINK(L"\\vers dedans", L"dossier\\dedans", L"");
+    EXPECT(!k_link(L"\\Makefile", target, &rest));
+    EXPECT(!k_link(L"\\dossier", target, &rest));
+    /* Sans la demande de suivre, rien n'est ouvert derriere un lien */
     EXPECT(OPEN(L"\\dossier\\dedans"));
     EXPECT(!OPEN(L"\\vers dossier\\dedans"));
     EXPECT(!OPEN(L"\\boucle1\\x"));

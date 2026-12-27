@@ -30,6 +30,38 @@ extern PRFSD_GLOBAL RfsdGlobal;
 #endif // !RFSD_READ_ONLY
 #endif
 
+/*
+ * The path from the root of the volume.  When it does not fit, Windows expects what fits, the
+ * full length, and STATUS_BUFFER_OVERFLOW.  On return, Length is what was used of the buffer.
+ */
+static NTSTATUS
+RfsdFillFileName (IN PRFSD_FCB Fcb, OUT PFILE_NAME_INFORMATION Info, IN OUT PULONG Length)
+{
+    ULONG           Room = *Length - FIELD_OFFSET(FILE_NAME_INFORMATION, FileName);
+    UNICODE_STRING  FullName;
+    NTSTATUS        Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    if (!RfsdGetFullFileName(Fcb->RfsdMcb, &FullName)) {
+        *Length = 0;
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    if (Room >= FullName.Length) {
+        Room = FullName.Length;
+    } else {
+        Room &= ~1UL;
+        Status = STATUS_BUFFER_OVERFLOW;
+    }
+    Info->FileNameLength = FullName.Length;
+    RtlCopyMemory(Info->FileName, FullName.Buffer, Room);
+    *Length = FIELD_OFFSET(FILE_NAME_INFORMATION, FileName) + Room;
+
+    ExFreePool(FullName.Buffer);
+    return Status;
+}
+
 __drv_mustHoldCriticalRegion
 NTSTATUS
 RfsdQueryInformation (IN PRFSD_IRP_CONTEXT IrpContext)
@@ -126,6 +158,10 @@ RfsdQueryInformation (IN PRFSD_IRP_CONTEXT IrpContext)
 
         FileSize  = (LONGLONG) Fcb->Inode->i_size;
 
+        if (FlagOn(Fcb->RfsdMcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT)) {
+            FileSize = 0;           // The target is read as a reparse point
+        }
+
         AllocationSize = CEILING_ALIGNED(FileSize, (ULONGLONG)Vcb->BlockSize);
        
         switch (FileInformationClass) {
@@ -170,7 +206,7 @@ RfsdQueryInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                 FATI = (PFILE_ATTRIBUTE_TAG_INFORMATION) Buffer;
                 
                 FATI->FileAttributes = Fcb->RfsdMcb->FileAttr;
-                FATI->ReparseTag = 0;
+                FATI->ReparseTag = FlagOn(FATI->FileAttributes, FILE_ATTRIBUTE_REPARSE_POINT) ? IO_REPARSE_TAG_SYMLINK : 0;
                 
                 Irp->IoStatus.Information = sizeof(FILE_ATTRIBUTE_TAG_INFORMATION);
                 Status = STATUS_SUCCESS;
@@ -251,26 +287,13 @@ RfsdQueryInformation (IN PRFSD_IRP_CONTEXT IrpContext)
             
         case FileNameInformation:
             {
-                PFILE_NAME_INFORMATION FileNameInformation;
-                
-                if (Length < sizeof(FILE_NAME_INFORMATION) +
-                    Fcb->RfsdMcb->ShortName.Length - sizeof(WCHAR)) {
+                if (Length < sizeof(FILE_NAME_INFORMATION)) {
                     Status = STATUS_INFO_LENGTH_MISMATCH;
                     __leave;
                 }
-                
-                FileNameInformation = (PFILE_NAME_INFORMATION) Buffer;
-                
-                FileNameInformation->FileNameLength = Fcb->RfsdMcb->ShortName.Length;
-                
-                RtlCopyMemory(
-                    FileNameInformation->FileName,
-                    Fcb->RfsdMcb->ShortName.Buffer,
-                    Fcb->RfsdMcb->ShortName.Length );
-                
-                Irp->IoStatus.Information = sizeof(FILE_NAME_INFORMATION) +
-                    Fcb->RfsdMcb->ShortName.Length - sizeof(WCHAR);
-                Status = STATUS_SUCCESS;
+
+                Status = RfsdFillFileName(Fcb, (PFILE_NAME_INFORMATION) Buffer, &Length);
+                Irp->IoStatus.Information = Length;
                 __leave;
             }
             
@@ -365,24 +388,9 @@ RfsdQueryInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                 FilePositionInformation->CurrentByteOffset =
                     FileObject->CurrentByteOffset;
                 
-                if (Length < sizeof(FILE_ALL_INFORMATION) +
-                    Fcb->RfsdMcb->ShortName.Length - sizeof(WCHAR)) {
-                    Irp->IoStatus.Information = sizeof(FILE_ALL_INFORMATION);
-                    Status = STATUS_BUFFER_OVERFLOW;
-                    __leave;
-                }
-                
-                FileNameInformation->FileNameLength = Fcb->RfsdMcb->ShortName.Length;
-                
-                RtlCopyMemory(
-                    FileNameInformation->FileName,
-                    Fcb->RfsdMcb->ShortName.Buffer,
-                    Fcb->RfsdMcb->ShortName.Length
-                    );
-                
-                Irp->IoStatus.Information = sizeof(FILE_ALL_INFORMATION) +
-                    Fcb->RfsdMcb->ShortName.Length - sizeof(WCHAR);
-                Status = STATUS_SUCCESS;
+                Length -= FIELD_OFFSET(FILE_ALL_INFORMATION, NameInformation);
+                Status = RfsdFillFileName(Fcb, FileNameInformation, &Length);
+                Irp->IoStatus.Information = FIELD_OFFSET(FILE_ALL_INFORMATION, NameInformation) + Length;
                 __leave;
             }
         
@@ -1185,7 +1193,8 @@ RfsdSetRenameInfo(
                 &FileName,
                 TargetMcb,
                 &Mcb,
-                &Inode ); 
+                &Inode,
+                NULL ); 
 
     if (NT_SUCCESS(Status)) {
 
