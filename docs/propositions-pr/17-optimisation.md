@@ -17,9 +17,9 @@ The command `rfsdopt` and its maintenance task are in `ajout/outil-optimisation`
 
 **Branch:** `ajout/optimisation`, on top of `ajout/regroupement`.
 
-**Checked:** off Windows, with simulated cuts and free blocks filled with junk; eight files in 2,357 pieces come back to 8, with the same contents. Windows Server 2022, x64: defragmentation of 35 files, contents unchanged after mounting again, `reiserfsck` clean; two optimizations of one disk refused; maintenance task created. **TRIM is not proven on Windows:** the virtual disk used did not take it. Not tried on a real SSD or hard disk.
+**Checked:** off Windows, with simulated cuts and free blocks filled with junk; eight files in 2,357 pieces come back to 8, with the same contents. Windows Server 2022, x64: defragmentation of 35 files, contents unchanged after mounting again, `reiserfsck` clean; two optimizations of one disk refused; maintenance task created. Windows and two kinds of virtual disk accept the TRIM of the free space, and contents are unchanged after mounting again. How much room the disk really gets back was not measured. Not tried on a real SSD or hard disk.
 
-**Issues:** Refs #17: TRIM still has to be checked on Windows.
+**Issues:** Refs #17: the automatic start and real disks still have to be checked.
 
 ## Français
 
@@ -38,6 +38,6 @@ La commande `rfsdopt` et sa tâche de maintenance sont dans `ajout/outil-optimis
 
 **Branche :** `ajout/optimisation`, au-dessus d'`ajout/regroupement`.
 
-**Vérifié :** hors de Windows, avec des coupures simulées et des blocs libres remplis de n'importe quoi ; huit fichiers en 2 357 morceaux reviennent à 8, avec le même contenu. Windows Server 2022, x64 : défragmentation de 35 fichiers, contenu inchangé après remontage, `reiserfsck` sans erreur ; deux optimisations du même disque refusées ; tâche de maintenance créée. **Le TRIM n'est pas prouvé sous Windows :** le disque virtuel utilisé ne l'a pas pris. Non essayé sur un vrai SSD ni un vrai disque dur.
+**Vérifié :** hors de Windows, avec des coupures simulées et des blocs libres remplis de n'importe quoi ; huit fichiers en 2 357 morceaux reviennent à 8, avec le même contenu. Windows Server 2022, x64 : défragmentation de 35 fichiers, contenu inchangé après remontage, `reiserfsck` sans erreur ; deux optimisations du même disque refusées ; tâche de maintenance créée. Windows et deux sortes de disque virtuel acceptent le TRIM de l'espace libre, et le contenu est inchangé après remontage. La place vraiment récupérée par le disque n'a pas été mesurée. Non essayé sur un vrai SSD ni un vrai disque dur.
 
-**Issues :** Refs #17 : le TRIM reste à vérifier sous Windows.
+**Issues :** Refs #17 : le lancement automatique et les vrais disques restent à vérifier.

@@ -12,11 +12,11 @@ A volume is written only once locked. Whole disks and the Windows volume are ref
 
 **License:** reiserfsprogs is GPL v2, with a clause that keeps the authors' credits. The three files of VolFormat are MIT.
 
-**Checked:** x64 build; tests on image files, including a simulated unplugging and a destroyed tree root. On Windows Server 2022, with a virtual disk mounted by the driver: `format`, `reiserfsck --check` and `--fix-fixable` succeed. NTFS, FAT32 and exFAT images given to `ChkdskEx` stay identical. Not tried on Windows 10 and 11, nor on a damaged volume mounted by the driver.
+**Checked:** x64 build; tests on image files, including a simulated unplugging and a destroyed tree root. On Windows Server 2022, with a virtual disk mounted by the driver: `format`, `reiserfsck --check` and `--fix-fixable` succeed. NTFS, FAT32 and exFAT images given to `ChkdskEx` stay identical. With a test build of the VolFormat module, `chkdsk` reports a wrong count of free blocks on a mounted volume, and `chkdsk /F /X` repairs it. Not tried on Windows 10 and 11.
 
 **Depends on:** `ajout/ecriture-volume-verrouille`, for `reiserfsck --fix-fixable` and `format` on a volume mounted by rfsd.
 
-**Issues:** Refs #18: `chkdsk` does not reach this module yet.
+**Issues:** Refs #18: `chkdsk` works once the VolFormat module is installed, and that module is not released yet.
 
 ## Français
 
@@ -30,8 +30,8 @@ Un volume n'est écrit qu'après verrouillage. Les disques entiers et le volume 
 
 **Licence :** reiserfsprogs est sous GPL v2, avec une clause qui garde les crédits des auteurs. Les trois fichiers de VolFormat sont sous licence MIT.
 
-**Vérifié :** Compilation x64 ; tests sur des images, avec un arrachage imité et une racine d'arbre détruite. Sous Windows Server 2022, sur un disque virtuel monté par le pilote : `format`, `reiserfsck --check` et `--fix-fixable` réussissent. Les images NTFS, FAT32 et exFAT données à `ChkdskEx` restent identiques. Non essayé sous Windows 10 et 11, ni sur un volume abîmé monté par le pilote.
+**Vérifié :** Compilation x64 ; tests sur des images, avec un arrachage imité et une racine d'arbre détruite. Sous Windows Server 2022, sur un disque virtuel monté par le pilote : `format`, `reiserfsck --check` et `--fix-fixable` réussissent. Les images NTFS, FAT32 et exFAT données à `ChkdskEx` restent identiques. Avec une version d'essai du module de VolFormat, `chkdsk` signale un nombre de blocs libres faux sur un volume monté, et `chkdsk /F /X` le répare. Non essayé sous Windows 10 et 11.
 
 **Dépend de :** `ajout/ecriture-volume-verrouille`, pour `reiserfsck --fix-fixable` et `format` sur un volume monté par rfsd.
 
-**Issues :** Refs #18 : `chkdsk` n'appelle pas encore ce module.
+**Issues :** Refs #18 : `chkdsk` marche une fois le module de VolFormat installé, et ce module n'est pas encore publié.

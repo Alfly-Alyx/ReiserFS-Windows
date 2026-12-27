@@ -66,7 +66,7 @@ Known limits:
 
 Linked to the driver in `ajout/ecriture-journalisee` (`change.c`), off by default: `WritingSupport` = 1 in the registry turns it on. On Windows Server 2022, 76 checks out of 76 pass: 1,800 random operations compared with NTFS, `robocopy`, full disk, four unpluggings of a virtual disk during writing. `reiserfsck` finds no error afterwards. Snapshots (`vssadmin`) are refused by Windows for this volume.
 
-Grouped transactions, in `ajout/regroupement`, so that many small files are written faster. Changes are committed together after about one second, instead of one by one. They are committed at once when a program flushes a file or writes through, and when a changed file is closed on a disk that can be unplugged. After a cut, the volume is exactly as one of the operations since the last commit left it. A block freed in a group is not used again before the commit. Passed off Windows with 2,500 cuts on each of three sequences; mistakes added on purpose are caught. Not yet tried on Windows, and the gain is not measured there yet.
+Grouped transactions, in `ajout/regroupement`, so that many small files are written faster. Changes are committed together after about one second, instead of one by one. They are committed at once when a program flushes a file or writes through, and when a changed file is closed on a disk that can be unplugged. After a cut, the volume is exactly as one of the operations since the last commit left it. A block freed in a group is not used again before the commit. Passed off Windows with 2,500 cuts on each of three sequences; mistakes added on purpose are caught. On Windows Server 2022, 1,000 small files take 2 seconds instead of about 20.
 
 Hibernation, in `ajout/veille`: if another system changed the volume while the PC slept, nothing more is written until the next mount. Not tried yet with a real hibernation.
 
@@ -137,7 +137,7 @@ Rule shared by all the drivers against two optimizations of one disk, proposed b
 
 Compared, and chosen: both together. The driver makes the changes, under its own locks and through the journal; a maintenance task, with the settings of `ScheduledDefrag`, only chooses the moment.
 
-**State:** the driver part, the command `rfsdopt` and the task are in `integration/0.28`. So are the registrations for the shared `chkdsk` and `defrag.com` modules of VolFormat, whose interfaces are not declared final yet. On Windows Server 2022, defragmentation, the refusal of a second optimization and the creation of the task pass. Still to check: TRIM on a disk that takes it, and the automatic start of the task.
+**State:** the driver part, the command `rfsdopt` and the task are in `integration/0.28`. So are the registrations for the shared `chkdsk` and `defrag.com` modules of VolFormat, whose interfaces are not declared final yet. On Windows Server 2022, defragmentation, TRIM on virtual disks, the refusal of a second optimization, the creation of the task, and the real `chkdsk` and `defrag` through test builds of the VolFormat modules pass. Still to check: the automatic start of the task, and real disks.
 
 ### 7. Diagnostics and sleep
 

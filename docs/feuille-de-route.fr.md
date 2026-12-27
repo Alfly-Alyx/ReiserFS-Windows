@@ -66,7 +66,7 @@ Limites connues :
 
 Reliée au pilote dans `ajout/ecriture-journalisee` (`change.c`), éteinte par défaut : `WritingSupport` = 1 dans le registre l'allume. Sous Windows Server 2022, 76 contrôles sur 76 passent : 1 800 opérations au hasard comparées à NTFS, `robocopy`, disque plein, quatre arrachages d'un disque virtuel pendant l'écriture. `reiserfsck` ne trouve ensuite aucune erreur. Windows refuse les clichés instantanés (`vssadmin`) pour ce volume.
 
-Transactions regroupées, dans `ajout/regroupement`, pour écrire plus vite de nombreux petits fichiers. Les changements sont validés ensemble au bout d'une seconde environ, au lieu d'un par un. Ils le sont aussitôt quand un programme vide un fichier ou écrit sans cache, et quand un fichier modifié est fermé sur un disque qui peut être arraché. Après une coupure, le volume est exactement tel que l'une des opérations faites depuis la dernière validation l'a laissé. Un bloc libéré dans un groupe ne resert pas avant la validation. Réussi hors de Windows avec 2 500 coupures sur chacune de trois suites ; des fautes ajoutées exprès sont bien vues. Pas encore essayé sous Windows, où le gain n'est pas encore mesuré.
+Transactions regroupées, dans `ajout/regroupement`, pour écrire plus vite de nombreux petits fichiers. Les changements sont validés ensemble au bout d'une seconde environ, au lieu d'un par un. Ils le sont aussitôt quand un programme vide un fichier ou écrit sans cache, et quand un fichier modifié est fermé sur un disque qui peut être arraché. Après une coupure, le volume est exactement tel que l'une des opérations faites depuis la dernière validation l'a laissé. Un bloc libéré dans un groupe ne resert pas avant la validation. Réussi hors de Windows avec 2 500 coupures sur chacune de trois suites ; des fautes ajoutées exprès sont bien vues. Sous Windows Server 2022, 1 000 petits fichiers prennent 2 secondes au lieu de 20 environ.
 
 Veille prolongée, dans `ajout/veille` : si un autre système a modifié le volume pendant que le PC dormait, plus rien n'est écrit jusqu'au montage suivant. Pas encore essayé avec une vraie veille prolongée.
 
@@ -137,7 +137,7 @@ Règle commune à tous les pilotes contre deux optimisations du même disque, pr
 
 Comparé, et choisi : les deux ensemble. Le pilote fait les changements, sous ses propres verrous et par le journal ; une tâche de maintenance, avec les réglages de `ScheduledDefrag`, choisit seulement le moment.
 
-**État :** la partie du pilote, la commande `rfsdopt` et la tâche sont dans `integration/0.28`. Les inscriptions aux modules communs `chkdsk` et `defrag.com` de VolFormat y sont aussi ; leurs interfaces ne sont pas encore déclarées définitives. Sous Windows Server 2022, la défragmentation, le refus d'une seconde optimisation et la création de la tâche passent. Reste à vérifier : le TRIM sur un disque qui l'accepte, et le lancement automatique de la tâche.
+**État :** la partie du pilote, la commande `rfsdopt` et la tâche sont dans `integration/0.28`. Les inscriptions aux modules communs `chkdsk` et `defrag.com` de VolFormat y sont aussi ; leurs interfaces ne sont pas encore déclarées définitives. Sous Windows Server 2022, la défragmentation, le TRIM sur des disques virtuels, le refus d'une seconde optimisation, la création de la tâche, et les vrais `chkdsk` et `defrag` par des versions d'essai des modules de VolFormat passent. Reste à vérifier : le lancement automatique de la tâche, et de vrais disques.
 
 ### 7. Diagnostic et mise en veille
 
