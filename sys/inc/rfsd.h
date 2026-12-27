@@ -59,6 +59,7 @@ typedef __u16 RFSD_KEY_VERSION;
 
 
 #define	RFSD_LEAF_BLOCK_LEVEL	1
+#define	RFSD_MAX_BLOCK_LEVEL	5		// MAX_HEIGHT in Linux
 
 #include <ntdddisk.h>
 
@@ -1502,6 +1503,7 @@ _NavigateToLeafNode(
 	IN	PRFSD_VCB					Vcb,
 	IN	PRFSD_KEY_IN_MEMORY			Key,				
 	IN	ULONG						StartingBlockNumber,	
+	IN	USHORT						MaxLevel,
 	OUT	PULONG						out_NextBlockNumber,
 	IN	BOOLEAN						ReturnOnFirstMatch,
 	IN	RFSD_KEY_COMPARISON			(*fpComparisonFunction)(PRFSD_KEY_IN_MEMORY, PRFSD_KEY_IN_MEMORY),

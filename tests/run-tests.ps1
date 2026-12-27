@@ -34,5 +34,8 @@ foreach ($group in 'base', 'decalage', 'creux', 'abime') {
     & "$Out\lecture.exe" $Out $group
     if ($LASTEXITCODE) { $failed += $group }
 }
+'[hasard]'
+& "$Out\lecture.exe" -hasard $Out
+if ($LASTEXITCODE) { $failed += 'hasard' }
 if ($failed) { "ECHEC : $($failed -join ', ')"; exit 1 }
 'Tous les tests passent.'

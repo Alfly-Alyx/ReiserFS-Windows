@@ -4,15 +4,20 @@
  * de memoire arrete le test.
  *
  * Usage : lecture.exe DOSSIER GROUPE
+ *         lecture.exe -hasard DOSSIER        (arbre abime au hasard : aucun plantage permis)
  */
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 int  k_mount(void);
 long k_read(unsigned long, unsigned __int64, void *, unsigned long, unsigned __int64 *, unsigned long *);
 
 static FILE *Image;
+static unsigned char *Memory;    /* image abimee, a la place du fichier */
+static size_t MemorySize;
+static unsigned long Seed;
 
 void *host_alloc(size_t size)
 {
@@ -36,14 +41,75 @@ void host_free(void *p)
 
 int host_read(unsigned __int64 offset, void *buffer, unsigned long size)
 {
+    if (Memory) {
+        if (offset + size > MemorySize) return 0;
+        memcpy(buffer, Memory + offset, size);
+        return 1;
+    }
     return _fseeki64(Image, (__int64) offset, SEEK_SET) == 0 && fread(buffer, 1, size, Image) == size;
 }
 
 static LONG WINAPI on_crash(EXCEPTION_POINTERS *e)
 {
-    printf("  ECHEC  plantage %08lx (depassement de memoire probable)\n", e->ExceptionRecord->ExceptionCode);
+    printf("  ECHEC  plantage %08lx, tirage %lu (depassement de memoire probable)\n", e->ExceptionRecord->ExceptionCode, Seed);
     fflush(stdout);
     ExitProcess(3);
+}
+
+static unsigned long next_random(void)
+{
+    static unsigned long state = 2463534242UL;
+    state ^= state << 13; state ^= state >> 17; state ^= state << 5;
+    return state;
+}
+
+/* Abime les blocs de l'arbre (racine 40, feuilles 41 et 42), puis lit tous les fichiers. */
+static int check_damaged(const char *dir)
+{
+    enum { BLOCK = 4096, TREE = 40, DRAWS = 3000 };
+    char path[MAX_PATH];
+    unsigned char *original, *buffer = host_alloc(16384);
+    unsigned long i, obj, clean = 0, read = 0;
+
+    snprintf(path, sizeof(path), "%s\\reiserfs.img", dir);
+    Image = fopen(path, "rb");
+    if (!Image || !k_mount()) { printf("  ECHEC  image illisible\n"); return 2; }
+    _fseeki64(Image, 0, SEEK_END);
+    MemorySize = (size_t) _ftelli64(Image);
+    original = malloc(MemorySize);
+    rewind(Image);
+    if (!original || fread(original, 1, MemorySize, Image) != MemorySize) return 2;
+    Memory = malloc(MemorySize);
+    if (!Memory) return 2;
+
+    for (Seed = 0; Seed < DRAWS; Seed++) {
+        unsigned char *block = Memory + (TREE + Seed % 3) * BLOCK;
+        memcpy(Memory, original, MemorySize);
+        switch (Seed / 3 % 4) {
+        case 0:     /* bloc entier perdu */
+            for (i = 0; i < BLOCK; i++) block[i] = (unsigned char) next_random();
+            if (Seed % 2) block[0] = (unsigned char) (1 + next_random() % 4), block[1] = 0;
+            break;
+        case 1:     /* en-tete : niveau et nombre d'elements */
+            *(unsigned short *) block = (unsigned short) (next_random() % 7);
+            *(unsigned short *) (block + 2) = (unsigned short) next_random();
+            break;
+        case 2:     /* cles, positions, longueurs et references */
+            for (i = 0; i < 1 + Seed % 8; i++) block[24 + next_random() % 300] = (unsigned char) next_random();
+            break;
+        case 3:     /* le noeud se designe lui-meme */
+            *(unsigned short *) block = 2;
+            *(unsigned short *) (block + 2) = 0;
+            *(unsigned long *) (block + 24) = TREE + Seed % 3;
+        }
+        for (obj = 10; obj <= 14; obj++) {
+            unsigned __int64 size = 0;
+            unsigned long returned = 0;
+            if (k_read(obj, 0, buffer, 12000, &size, &returned) < 0) clean++; else read++;
+        }
+    }
+    printf("  %d arbres abimes : %lu erreurs propres, %lu lectures, aucun plantage\n", DRAWS, clean, read);
+    return 0;
 }
 
 int main(int argc, char **argv)
@@ -55,6 +121,7 @@ int main(int argc, char **argv)
 
     if (argc != 3) return 2;
     SetUnhandledExceptionFilter(on_crash);
+    if (!strcmp(argv[1], "-hasard")) return check_damaged(argv[2]);
     snprintf(path, sizeof(path), "%s\\reiserfs.img", argv[1]);
     Image = fopen(path, "rb");
     snprintf(path, sizeof(path), "%s\\cases.txt", argv[1]);

@@ -65,6 +65,7 @@ int k_mount(void)
     if (!TestVcb.SuperBlock || !SuperblockContainsMagicKey(TestVcb.SuperBlock))
         return 0;
     TestVcb.BlockSize = TestVcb.SuperBlock->s_blocksize;
+    TestVcb.Header.FileSize.QuadPart = (LONGLONG) TestVcb.SuperBlock->s_blocks_count * TestVcb.BlockSize;
     return 1;
 }
 

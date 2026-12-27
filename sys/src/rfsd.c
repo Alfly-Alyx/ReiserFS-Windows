@@ -278,7 +278,9 @@ RfsdLoadInode (IN PRFSD_VCB Vcb,
 		{ if (pBlockBuffer) {ExFreePool(pBlockBuffer);} return FALSE; }
 	
 	// Copy the item into the inode / stat data structure
-	RtlCopyMemory(Inode, pItemBuffer, sizeof(RFSD_INODE));	
+	// (the stat data of version 1 is shorter, and can be at the very end of the block)
+	RtlZeroMemory(Inode, sizeof(RFSD_INODE));
+	RtlCopyMemory(Inode, pItemBuffer, min(pItemHeader->ih_item_len, sizeof(RFSD_INODE)));
 
 	// Cleanup
 	if (pBlockBuffer)
@@ -340,15 +342,27 @@ RfsdLoadBlock (
     Offset = (LONGLONG) dwBlk;
     Offset = Offset * Vcb->BlockSize;
 
-    if (!RfsdCopyRead(
-            Vcb->StreamObj,
-            (PLARGE_INTEGER)&Offset,
-            Vcb->BlockSize,
-            PIN_WAIT,
-            Buffer,
-			&IoStatus )) {
-		return FALSE;
-	}
+    // The cache manager must not be asked for data after the end of the volume.
+    if (dwBlk >= Vcb->SuperBlock->s_blocks_count ||
+        Offset + Vcb->BlockSize > Vcb->Header.FileSize.QuadPart) {
+        return FALSE;
+    }
+
+    // It raises an exception if the disk can't be read, for example when it has been unplugged.
+    __try {
+        if (!RfsdCopyRead(
+                Vcb->StreamObj,
+                (PLARGE_INTEGER)&Offset,
+                Vcb->BlockSize,
+                PIN_WAIT,
+                Buffer,
+                &IoStatus )) {
+            return FALSE;
+        }
+    } __except (FsRtlIsNtstatusExpected(GetExceptionCode()) ?
+                EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return FALSE;
+    }
 
     if (!NT_SUCCESS(IoStatus.Status)) {
         return FALSE;
@@ -735,6 +749,11 @@ RfsdBuildBDL2(
 
 			  // The items describe more blocks than the size of the file allows: the volume is damaged
 			  if (idxCurrentBD >= countMaxBD) { Status = STATUS_FILE_CORRUPT_ERROR; goto errorout; }
+
+			  // The block must be on the volume, and the free space at its end can't be larger than itself
+			  if (*BlockRef >= Vcb->SuperBlock->s_blocks_count ||
+				  (idxBlockRef == (countBlockRefs - 1) && pItemHeader->u.ih_free_space_reserved > Vcb->BlockSize))
+				  { Status = STATUS_FILE_CORRUPT_ERROR; goto errorout; }
 
 			  // Build a block descriptor for this block reference
 			  pBdl[idxCurrentBD].Lba		= (LONGLONG) *BlockRef * (LONGLONG) Vcb->BlockSize;
@@ -2907,7 +2926,7 @@ NavigateToLeafNode(
 {
     PAGED_CODE();
 
-	return _NavigateToLeafNode(Vcb, Key, StartingBlockNumber, out_NextBlockNumber, TRUE, &CompareKeys, NULL, NULL);
+	return _NavigateToLeafNode(Vcb, Key, StartingBlockNumber, RFSD_MAX_BLOCK_LEVEL, out_NextBlockNumber, TRUE, &CompareKeys, NULL, NULL);
 }
 
 NTSTATUS
@@ -2923,7 +2942,7 @@ RfsdParseFilesystemTree(
 
     PAGED_CODE();
 
-	return _NavigateToLeafNode(Vcb, Key, StartingBlockNumber, &out, FALSE, &CompareShortKeys, fpDirectoryCallback, pContext);
+	return _NavigateToLeafNode(Vcb, Key, StartingBlockNumber, RFSD_MAX_BLOCK_LEVEL, &out, FALSE, &CompareShortKeys, fpDirectoryCallback, pContext);
 }
 
 
@@ -2940,6 +2959,7 @@ _NavigateToLeafNode(
 		    IN	PRFSD_VCB					Vcb,
 			IN	PRFSD_KEY_IN_MEMORY			Key,						// Key to search for.
 			IN	ULONG						StartingBlockNumber,		// Block number of an internal or leaf node, to start the search from
+			IN	USHORT						MaxLevel,					// Highest level this block can have.  It decreases at each step, so a damaged tree can't be followed forever.
 			OUT	PULONG						out_NextBlockNumber,			// Block number of the leaf node that contains Key (when a callback is in use, this is typically ignored -- it returns the block number at which the callback was last triggered)
 			IN	BOOLEAN						ReturnOnFirstMatch,			// Whether or not the function should return upon finding the first leaf node containing the Key
 			IN	RFSD_KEY_COMPARISON (*fpComparisonFunction)(PRFSD_KEY_IN_MEMORY, PRFSD_KEY_IN_MEMORY),
@@ -2950,7 +2970,7 @@ _NavigateToLeafNode(
 			)
 {	
 	NTSTATUS				Status = STATUS_SUCCESS;
-	ULONG					leafNodeBlockNumber;					// The result to be calculated
+	ULONG					leafNodeBlockNumber = 0;				// The result to be calculated
 	PRFSD_DISK_NODE_REF		pTargetDiskNodeReference = NULL;		// 
 
 	// Read in this disk node's data
@@ -2963,6 +2983,7 @@ _NavigateToLeafNode(
 
 	// Sanity check that we could read the block and the header is there
 	if (!pBlockBuffer) { return STATUS_INVALID_HANDLE; }
+	if (pBlockHeader->blk_level > MaxLevel) { ExFreePool(pBlockBuffer); return STATUS_INVALID_HANDLE; }
 
 	// If this block is a leaf, just return it (or invoke the given callback on the leaf block)	
 	if (pBlockHeader->blk_level == RFSD_LEAF_BLOCK_LEVEL)
@@ -3024,6 +3045,7 @@ _NavigateToLeafNode(
 				  // Continue recursion downwards; eventually a leaf node will be returned.
 				  Status = _NavigateToLeafNode(
 					  Vcb, Key, pTargetDiskNodeReference->dc_block_number, 
+					  (USHORT) (pBlockHeader->blk_level - 1),
 					  &(leafNodeBlockNumber),
 					  ReturnOnFirstMatch, fpComparisonFunction, fpDirectoryCallback, pContext);	// <
 
