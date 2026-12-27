@@ -1,0 +1,61 @@
+# Essai du pilote dans une machine Windows Server 2022 de GitHub, jetee apres usage.
+# Declenchement a la main seulement : les minutes sont decomptees du compte.
+name: Essai Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      branche:
+        description: Branche a essayer
+        default: integration/0.28
+      etape:
+        description: "etat : lire les reglages de la machine ; essai : compiler, charger et lire"
+        type: choice
+        options: [etat, essai]
+        default: etat
+
+permissions:
+  contents: read
+
+concurrency: essai-windows
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Reglages de la machine
+        shell: powershell
+        run: |
+          Add-Type -TypeDefinition @'
+          using System.Runtime.InteropServices;
+          public static class CI {
+            [StructLayout(LayoutKind.Sequential)] public struct I { public uint Length, Options; }
+            [DllImport("ntdll")] public static extern int NtQuerySystemInformation(int c, ref I i, int n, out int r);
+            public static uint Options() { var i = new I(); i.Length = 8; int r; return NtQuerySystemInformation(103, ref i, 8, out r) < 0 ? 0 : i.Options; }
+          }
+          '@
+          $o = [CI]::Options()
+          "Windows : $([Environment]::OSVersion.Version)"
+          "integrite du code : 0x{0:X} (signature de test : {1}, integrite de la memoire : {2})" -f $o, [bool]($o -band 2), [bool]($o -band 0x400)
+          try { "Secure Boot : $(Confirm-SecureBootUEFI)" } catch { "Secure Boot : $($_.Exception.Message)" }
+          bcdedit /enum '{current}'
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Directory | ForEach-Object { "$($_.Name) : noyau $(Test-Path "$($_.FullName)\km\ntifs.h")" }
+          "signature_test=$([bool]($o -band 2))" >> $env:GITHUB_ENV
+          exit 0
+      - uses: actions/checkout@v4
+        if: inputs.etape == 'essai'
+        with:
+          ref: ${{ inputs.branche }}
+          persist-credentials: false
+      - name: Essai
+        if: inputs.etape == 'essai'
+        shell: powershell
+        run: ./tests/windows/essai.ps1 -Resultats "$env:RUNNER_TEMP\resultats"
+      - name: Resultats
+        if: always() && inputs.etape == 'essai'
+        uses: actions/upload-artifact@v4
+        with:
+          name: resultats
+          path: ${{ runner.temp }}/resultats
+          retention-days: 7
