@@ -18,6 +18,8 @@
 int  k_mount(void);
 long k_read(unsigned long, unsigned long, unsigned __int64, void *, unsigned long, unsigned __int64 *, unsigned long *);
 
+extern unsigned long Damage;     /* fois ou le pilote a signale un volume abime */
+
 static FILE *Image;
 static unsigned char *Memory;    /* image abimee, a la place du fichier */
 static size_t MemorySize;
@@ -119,7 +121,7 @@ static int check_damaged(const char *dir)
     enum { BLOCK = 4096, TREE = 40, DRAWS = 3000 };
     char path[MAX_PATH];
     unsigned char *original, *buffer = host_alloc(16384);
-    unsigned long i, obj, clean = 0, read = 0;
+    unsigned long i, obj, clean = 0, read = 0, told = 0, silent = 0;
 
     snprintf(path, sizeof(path), "%s\\reiserfs.img", dir);
     Image = fopen(path, "rb");
@@ -152,14 +154,17 @@ static int check_damaged(const char *dir)
             *(unsigned short *) (block + 2) = 0;
             *(unsigned long *) (block + 24) = TREE + Seed % 3;
         }
+        Damage = 0;
         for (obj = 10; obj <= 14; obj++) {
             unsigned __int64 size = 0;
             unsigned long returned = 0;
             if (k_read(2, obj, 0, buffer, 12000, &size, &returned) < 0) clean++; else read++;
         }
+        if (Damage) told++; else if (Seed / 3 % 4 == 3) silent++;
     }
     printf("  %d arbres abimes : %lu erreurs propres, %lu lectures, aucun plantage\n", DRAWS, clean, read);
-    return 0;
+    printf("  %lu signales a Windows, %lu noeuds qui se designent eux-memes sans signalement\n", told, silent);
+    return silent != 0;
 }
 
 /* --- Ecriture et coupures ------------------------------------------------------- */
@@ -467,7 +472,7 @@ static int check_cuts(const char *image, const char *dir, const char *fsck)
 #include "arbre.c"
 #include "noms.c"
 
-int main(int argc, char **argv)
+static int run(int argc, char **argv)
 {
     char path[MAX_PATH], group[32];
     unsigned long obj, off, len, size;
@@ -524,4 +529,17 @@ int main(int argc, char **argv)
     }
     fclose(cases);
     return failures || !count ? 1 : 0;
+}
+
+/* Un volume sain n'est jamais signale abime, meme apres une coupure ; un volume abime l'est toujours */
+int main(int argc, char **argv)
+{
+    int status = run(argc, argv);
+    int damaged = argc == 3 && (!strcmp(argv[2], "abime") || !strcmp(argv[1], "-hasard"));
+
+    if (!status && !damaged != !Damage) {
+        printf("  ECHEC  volume %s, signale abime %lu fois\n", damaged ? "abime" : "sain", Damage);
+        return 1;
+    }
+    return status;
 }

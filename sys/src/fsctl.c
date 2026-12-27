@@ -32,6 +32,7 @@ RfsdIsMediaWriteProtected (
 #pragma alloc_text(PAGE, RfsdUnlockVcb)
 #pragma alloc_text(PAGE, RfsdUnlockVolume)
 #pragma alloc_text(PAGE, RfsdAllowExtendedDasdIo)
+#pragma alloc_text(PAGE, RfsdIsVolumeDirty)
 #pragma alloc_text(PAGE, RfsdUserFsRequest)
 #pragma alloc_text(PAGE, RfsdIsMediaWriteProtected)
 #pragma alloc_text(PAGE, RfsdMountVolume)
@@ -483,6 +484,38 @@ RfsdAllowExtendedDasdIo(IN PRFSD_IRP_CONTEXT IrpContext)
     }
 }
 
+/* Asked by Windows, chkdsk and "fsutil dirty query".  Same rules as FAT and NTFS. */
+__drv_mustHoldCriticalRegion
+NTSTATUS
+RfsdIsVolumeDirty (IN PRFSD_IRP_CONTEXT IrpContext)
+{
+    PIRP                Irp = IrpContext->Irp;
+    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PRFSD_VCB           Vcb;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    Vcb = (PRFSD_VCB) IrpContext->DeviceObject->DeviceExtension;
+
+    if (IrpContext->DeviceObject == RfsdGlobal->DeviceObject ||
+        IrpSp->FileObject->FsContext != Vcb ||                      // A file, not the volume
+        !Irp->AssociatedIrp.SystemBuffer ||
+        IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(ULONG)) {
+        Status = STATUS_INVALID_PARAMETER;
+    } else if (!IsMounted(Vcb) || IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING)) {
+        Status = STATUS_VOLUME_DISMOUNTED;
+    } else {
+        // GroupFailed: the disk was unplugged or changed elsewhere, so nothing is known about it
+        *(PULONG) Irp->AssociatedIrp.SystemBuffer = Vcb->Damaged && !Vcb->GroupFailed ? VOLUME_IS_DIRTY : 0;
+        Irp->IoStatus.Information = sizeof(ULONG);
+        Status = STATUS_SUCCESS;
+    }
+
+    RfsdCompleteIrpContext(IrpContext, Status);
+    return Status;
+}
+
 __drv_mustHoldCriticalRegion
 NTSTATUS
 RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
@@ -527,6 +560,10 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         
     case FSCTL_IS_VOLUME_MOUNTED:
         Status = RfsdIsVolumeMounted(IrpContext);
+        break;
+
+    case FSCTL_IS_VOLUME_DIRTY:
+        Status = RfsdIsVolumeDirty(IrpContext);
         break;
 
     case FSCTL_INVALIDATE_VOLUMES:
@@ -759,6 +796,11 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
 		// Vcb->SectorBits = RFSDLog(SECTOR_SIZE);	// NOTE: SectorBits are unused for ReiserFS
         
 		Status = RfsdReplayJournal(Vcb, RfsdSb);
+		if (Status == STATUS_FILE_CORRUPT_ERROR) {
+			// Refused, the volume would be shown as RAW and Windows would offer to format it
+			RfsdReportDamage(Vcb);
+			Status = STATUS_SUCCESS;
+		}
 		if (!NT_SUCCESS(Status)) {
 			__leave;
 		}
@@ -782,6 +824,11 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             //
 
             RfsdReferenceVpb(Vcb->Vpb);
+
+            // reiserfsck found errors, or was stopped while repairing them
+            if (RfsdSb->s_fs_state != 0) {
+                RfsdReportDamage(Vcb);
+            }
 
 #if RFSD_JOURNAL_WRITE
             RfsdAllowWriting(Vcb);

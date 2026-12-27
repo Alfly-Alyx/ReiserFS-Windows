@@ -44,6 +44,7 @@ static KEVENT   CommitWake;     // Set when a volume has changes to commit
 static PVOID    CommitThread;   // Without it, every change is committed at once
 
 static KSTART_ROUTINE RfsdCommitThread;
+static VOID RfsdTellDamage(IN PRFSD_VCB Vcb);
 static BOOLEAN RfsdCanBeUnplugged(IN PRFSD_VCB Vcb);
 static BOOLEAN RfsdDiskSays(IN PRFSD_VCB Vcb, IN STORAGE_PROPERTY_ID Property);
 static ULONG RfsdGetSetting(IN ULONG Root, IN PCWSTR Path, IN PCWSTR Name, IN ULONG Default);
@@ -71,6 +72,8 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(INIT, RfsdStartCommits)
 #pragma alloc_text(PAGE, RfsdStopCommits)
 #pragma alloc_text(PAGE, RfsdCommitThread)
+#pragma alloc_text(PAGE, RfsdReportDamage)
+#pragma alloc_text(PAGE, RfsdTellDamage)
 #pragma alloc_text(PAGE, RfsdSyncChanges)
 #pragma alloc_text(PAGE, RfsdCanBeUnplugged)
 #pragma alloc_text(PAGE, RfsdDiskSays)
@@ -140,6 +143,9 @@ RfsdEndChange (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
         } else if (!KeReadStateEvent(&CommitWake)) {
             KeSetEvent(&CommitWake, IO_NO_INCREMENT, FALSE);
         }
+    }
+    if (Status == STATUS_FILE_CORRUPT_ERROR) {
+        RfsdReportDamage(Vcb);
     }
     if (!Vcb->JournalReady) {
         InterlockedOr((LONG *) &Vcb->Flags, VCB_READ_ONLY);
@@ -290,6 +296,56 @@ RfsdStopCommits (VOID)
     }
 }
 
+/*
+ * What the volume contains contradicts itself: only a repair makes it safe to change again.
+ * A disk that can't be read, or that was unplugged, is not damaged.  The caller can hold any
+ * lock of the volume, so the thread does the rest.
+ */
+VOID
+RfsdReportDamage (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    if (InterlockedExchange(&Vcb->Damaged, TRUE)) {
+        return;
+    }
+    RfsdPrint((DBG_ERROR, "RfsdReportDamage: the volume must be repaired\n"));
+
+    if (CommitThread) {
+        KeSetEvent(&CommitWake, IO_NO_INCREMENT, FALSE);
+    } else {
+        InterlockedOr((LONG *) &Vcb->Flags, VCB_READ_ONLY);
+        InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_CAN_WRITE);
+    }
+}
+
+/*
+ * Programs that registered for the events of the volume can offer to repair it.  They may
+ * open it at once, so no lock is held.  The caller has added one to Vcb->ReferenceCount.
+ */
+static VOID
+RfsdTellDamage (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    FsRtlNotifyVolumeEvent(Vcb->StreamObj, FSRTL_VOLUME_NEEDS_CHKDSK);
+
+    FsRtlEnterFileSystem();
+    ExAcquireResourceExclusiveLite(&RfsdGlobal->Resource, TRUE);
+
+    ExAcquireResourceExclusiveLite(&Vcb->MainResource, TRUE);
+    Vcb->ReferenceCount--;
+    ExReleaseResourceLite(&Vcb->MainResource);
+
+    // It went away in the meantime
+    if (!IsMounted(Vcb) || IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING)) {
+        RfsdCheckDismount(NULL, Vcb, FALSE);
+    }
+
+    ExReleaseResourceLite(&RfsdGlobal->Resource);
+    FsRtlExitFileSystem();
+}
+
 /* One second after a change, commits it with those that followed. */
 _Use_decl_annotations_
 static VOID
@@ -299,6 +355,7 @@ RfsdCommitThread (PVOID Context)
     LARGE_INTEGER   Delay;
     PLIST_ENTRY     Entry;
     PRFSD_VCB       Vcb;
+    PRFSD_VCB       Damaged;
     BOOLEAN         Again;
 
     UNREFERENCED_PARAMETER(Context);
@@ -311,6 +368,7 @@ RfsdCommitThread (PVOID Context)
 
         KeClearEvent(&CommitWake);
         Again = FALSE;
+        Damaged = NULL;
 
         FsRtlEnterFileSystem();
 
@@ -321,6 +379,19 @@ RfsdCommitThread (PVOID Context)
                 if (Vcb->GroupCount > 0 && !Vcb->GroupFailed && !NT_SUCCESS(RfsdSyncChanges(Vcb)) && !Vcb->GroupFailed) {
                     Again = TRUE;                   // Not enough memory
                 }
+                if (Vcb->Damaged && !Vcb->DamageHandled) {
+                    if (Damaged || !ExAcquireResourceExclusiveLite(&Vcb->MainResource, FALSE)) {
+                        Again = TRUE;
+                        continue;
+                    }
+                    RfsdSuspendWriting(Vcb, TRUE);  // What programs have already written is kept
+                    Vcb->DamageHandled = TRUE;
+                    if (IsMounted(Vcb) && !IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING) && !Vcb->GroupFailed) {
+                        Vcb->ReferenceCount++;
+                        Damaged = Vcb;
+                    }
+                    ExReleaseResourceLite(&Vcb->MainResource);
+                }
             }
             ExReleaseResourceLite(&RfsdGlobal->Resource);
         } else {
@@ -329,6 +400,9 @@ RfsdCommitThread (PVOID Context)
 
         FsRtlExitFileSystem();
 
+        if (Damaged) {
+            RfsdTellDamage(Damaged);
+        }
         if (Again) {
             KeSetEvent(&CommitWake, IO_NO_INCREMENT, FALSE);
         }
@@ -491,7 +565,7 @@ RfsdResumeWriting (IN PRFSD_VCB Vcb)
 {
     PAGED_CODE();
 
-    if (!IsFlagOn(Vcb->Flags, VCB_CAN_WRITE) || !IsFlagOn(Vcb->Flags, VCB_READ_ONLY) ||
+    if (Vcb->Damaged || !IsFlagOn(Vcb->Flags, VCB_CAN_WRITE) || !IsFlagOn(Vcb->Flags, VCB_READ_ONLY) ||
         FlagOn(Vcb->Flags, VCB_RAW_WRITTEN | VCB_DISMOUNT_PENDING | VCB_WRITE_PROTECTED)) {
         return;
     }
