@@ -490,14 +490,10 @@ RfsdReadInode (
         goto errorout;
     }
 
-    if (blocks <= 0) {
-        Status = STATUS_SUCCESS;
-        goto errorout;
-    }
-
 	
 	{
 	  ULONGLONG readEnd = Offset + Size;
+	  ULONGLONG readDone = Offset;		// Everything before this position (relative to the file) is in the buffer
 
       for(i = 0; i < blocks; i++) {
 		  if ( // The block is needed for the user's requested contents
@@ -515,6 +511,12 @@ RfsdReadInode (
 
 			  if (copyEnd <= copyStart) { continue; }		// (an empty block descriptor)
 			  lengthToRead = copyEnd - copyStart;
+
+			  // What no item describes is a hole too
+			  if (copyStart > readDone) {
+				  RtlZeroMemory((PUCHAR)Buffer + (readDone - Offset), (SIZE_T) (copyStart - readDone));
+			  }
+			  readDone = max(readDone, copyEnd);
 
 			  //KdPrint(("Rfsd: blocks = %u, i = %u\n", blocks, i));
 			  //KdPrint(("Rfsd: Bdl[%u].Lba = %I64u, Bdl[%u].Offset = %I64u, Bdl[%u].Length = %u\n", i, Bdl[i].Lba, i, Bdl[i].Offset, i, Bdl[i].Length));
@@ -548,6 +550,10 @@ RfsdReadInode (
 		  }
       }
 
+	  // The size of the file may be larger than what its items describe: the end is a hole (left by ftruncate)
+	  if (readDone < readEnd) {
+		  RtlZeroMemory((PUCHAR)Buffer + (readDone - Offset), (SIZE_T) (readEnd - readDone));
+	  }
 	}
 
 errorout:
