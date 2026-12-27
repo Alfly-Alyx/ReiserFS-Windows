@@ -883,6 +883,16 @@ RfsdLoadItem(
 	IN	RFSD_KEY_COMPARISON (*fpComparisonFunction)(PRFSD_KEY_IN_MEMORY, PRFSD_KEY_IN_MEMORY)
 	);
 //
+// Automount.c
+//
+
+VOID
+RfsdStartAutoMount (VOID);
+
+VOID
+RfsdStopAutoMount (VOID);
+
+//
 // Block.c
 //
 

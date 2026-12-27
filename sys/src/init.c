@@ -454,5 +454,7 @@ DriverEntry (
 
     IoRegisterFileSystem(DeviceObject);
 
+    RfsdStartAutoMount();
+
     return Status;
 }
