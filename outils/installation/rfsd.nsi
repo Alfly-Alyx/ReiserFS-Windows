@@ -26,6 +26,8 @@ Unicode true
 !define VF_ADRESSE "https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.0/VolFormat-setup.exe"
 !define VF_SHA256 "69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea"
 
+!define TACHE "ReiserFS for Windows\Optimize"
+
 Name "${AFFICHE}"
 OutFile "${SORTIE}"
 RequestExecutionLevel admin
@@ -45,6 +47,8 @@ LangString FICHIERS ${LANG_ENGLISH} "The files could not be written."
 LangString FICHIERS ${LANG_FRENCH} "Les fichiers n'ont pas pu être écrits."
 LangString DEMARRAGE ${LANG_ENGLISH} "Everything is installed, but Windows did not start the driver (sc.exe code $1). If the driver is only test-signed, Windows refuses it unless test signing is enabled. If an older version was running, restart Windows."
 LangString DEMARRAGE ${LANG_FRENCH} "Tout est installé, mais Windows n'a pas démarré le driver (code $1 de sc.exe). Si le driver n'a qu'une signature de test, Windows le refuse tant que ce mode n'est pas activé. Si une ancienne version tournait, redémarrer Windows."
+LangString TACHE_ECHEC ${LANG_ENGLISH} "The automatic optimization task could not be created (code $0). The rest is installed."
+LangString TACHE_ECHEC ${LANG_FRENCH} "La tâche d'optimisation automatique n'a pas pu être créée (code $0). Le reste est installé."
 LangString VF_PRESENT ${LANG_ENGLISH} "VolFormat is already installed."
 LangString VF_PRESENT ${LANG_FRENCH} "VolFormat est déjà installé."
 LangString VF_COURS ${LANG_ENGLISH} "Downloading VolFormat..."
@@ -100,6 +104,7 @@ Section
     ClearErrors
     File "${OUTILS}\mkreiserfs.exe"
     File "${OUTILS}\reiserfsck.exe"
+    File "${OUTILS}\rfsdopt.exe"
     File /oname=COPYING.txt "..\..\COPYING.TXT"
     File /oname=LICENSE-VolFormat.txt "..\volformat\LICENSE.txt"
     File /oname=README-reiserfsprogs.txt "..\reiserfsprogs\README"     ; licence des outils
@@ -135,6 +140,15 @@ Section
     ${Else}
         !insertmacro RetirerFormat
         DetailPrint "$(VF_ECHEC)"
+    ${EndIf}
+
+    ; Comme la tache ScheduledDefrag de Windows, qui laisse les volumes ReiserFS de cote.
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\optimisation.xml" "optimisation.xml"
+    nsExec::Exec '"$WINDIR\System32\schtasks.exe" /Create /F /TN "${TACHE}" /XML "$PLUGINSDIR\optimisation.xml"'
+    Pop $0
+    ${If} $0 != 0
+        DetailPrint "$(TACHE_ECHEC)"
     ${EndIf}
 
     ; Demarrage avec Windows : les volumes ReiserFS sont alors reconnus des le branchement.
@@ -194,6 +208,10 @@ FunctionEnd
 ; VolFormat reste : d'autres drivers peuvent s'en servir.
 Section "Uninstall"
     ${DisableX64FSRedirection}
+    nsExec::Exec '"$WINDIR\System32\schtasks.exe" /End /TN "${TACHE}"'
+    Pop $0
+    nsExec::Exec '"$WINDIR\System32\schtasks.exe" /Delete /F /TN "${TACHE}"'
+    Pop $0
     nsExec::Exec '"$WINDIR\System32\sc.exe" stop ${NOM}'
     Pop $0
     nsExec::Exec '"$WINDIR\System32\sc.exe" delete ${NOM}'
@@ -203,6 +221,7 @@ Section "Uninstall"
     ${EnableX64FSRedirection}
     Delete "$INSTDIR\mkreiserfs.exe"
     Delete "$INSTDIR\reiserfsck.exe"
+    Delete "$INSTDIR\rfsdopt.exe"
     Delete "$INSTDIR\COPYING.txt"
     Delete "$INSTDIR\LICENSE-VolFormat.txt"
     Delete "$INSTDIR\README-reiserfsprogs.txt"
