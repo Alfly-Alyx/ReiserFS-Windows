@@ -445,7 +445,8 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
             SetFlag(FileObject->Flags, FO_FILE_SIZE_CHANGED);
         }
 
-        if (Cached) {
+        // Looked at again: a program can map the file at any time
+        if (Fcb->SectionObject.DataSectionObject) {
             __try {
                 if (NewSize != OldSize) {
                     CcSetFileSizes(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize);
