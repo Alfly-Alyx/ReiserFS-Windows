@@ -37,8 +37,13 @@ function Installe($cas) {
 
 # Les cles d'un autre driver, a ne jamais toucher
 foreach ($k in "$verifs\Autre", "$formats\Autre") { $null = New-Item $k -Force; Set-ItemProperty $k Library x }
-$null = New-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters -Force
-$null = New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters WritingSupport -PropertyType DWord -Value 1 -Force
+$reglages = 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters'
+# Deux volumes branches avant l'installation : un que Windows ouvre comme RAW avec une lettre, un qu'il cache
+[IO.File]::WriteAllBytes("$t\avant.img", (New-Object byte[] (128MB)))
+$null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', "$t\avant.img")
+$dw = Attache "$t\avant.img" @('gpt', '0', 'windows'); $dl = Attache "$t\avant.img" @('gpt', '0', 'linux'); Start-Sleep 5
+$lw = Lettre $dw; Note "  avant : windows '$lw' $([Vol]::Systeme("${lw}:\"))"
+function Ecrit($l) { try { [IO.File]::WriteAllText("${l}:\essai.txt", 'essai'); [IO.File]::ReadAllText("${l}:\essai.txt") } catch { "$_" } }
 Verifie 'depart : VolFormat absent' (-not (Test-Path "$desinst\VolFormat"))
 
 Note '[installateur] sans acces a GitHub, donc sans VolFormat'
@@ -48,6 +53,8 @@ $code = Attend $setup '/S'
 [IO.File]::WriteAllBytes($hosts, $avant); Clear-DnsClientCache
 Verifie 'sans VolFormat : code 0' ($code -eq 0) $code
 Installe 'sans VolFormat'
+Verifie 'ecriture allumee par l''installateur' ((Valeur $reglages 'WritingSupport') -eq 1)
+foreach ($x in @(@('ouvert comme RAW', $dw), @('cache par Windows', $dl))) { $l = Lettre $x[1]; $e = Ecrit $l; Verifie "volume deja branche, $($x[0]) : monte et ecrit sans rien faire" ($e -eq 'essai') "'$l' $e"; Detache $x[1] }
 Verifie 'sans VolFormat : pas d''entree de formatage' (-not (Test-Path "$formats\ReiserFS") -and -not (Test-Path "$desinst\VolFormat"))
 $ico = Image (New-Object Drawing.Icon("$root\setup\reiserfs.ico", 32, 32))
 foreach ($f in $setup, "$prog\Uninstall.exe") { Verifie "icone de $(Split-Path $f -Leaf)" ((Image ([Drawing.Icon]::ExtractAssociatedIcon($f))) -eq $ico) }
@@ -65,7 +72,7 @@ Note '[installateur] un volume, avec ce qui vient d''etre installe'
 $null = Lance "$prog\mkreiserfs.exe" @('-f', '-f', "$t\vide.img")
 $d = Attache "$t\vide.img" @('gpt', '0', 'linux'); $l = Lettre $d
 Verifie 'le volume a une lettre' $l
-$ecrit = try { [IO.File]::WriteAllText("${l}:\essai.txt", 'essai'); [IO.File]::ReadAllText("${l}:\essai.txt") } catch { "$_" }
+$ecrit = Ecrit $l
 Verifie 'le volume se lit et s''ecrit' ($ecrit -eq 'essai') $ecrit
 $debut = Get-Date
 Start-ScheduledTask @tache
@@ -73,6 +80,12 @@ for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; $r = Get-ScheduledTaskInfo @tache
 Verifie 'la tache tourne et reussit' ($r.LastRunTime -ge $debut.AddSeconds(-2) -and $r.LastTaskResult -eq 0) "$($r.LastRunTime) code $($r.LastTaskResult)"
 $o = Lance "$prog\rfsdopt.exe" @('/AUTO'); Verifie 'la meme commande a la main' ($LASTEXITCODE -eq 0 -and $o -match 'Volume\{') "$LASTEXITCODE $o"; Note "         $o"
 Detache $d
+
+Note '[installateur] choix de l''utilisateur'
+Set-ItemProperty $reglages WritingSupport 0 -Type DWord
+$code = Attend $setup '/S'; Verifie 'ecriture eteinte expres : gardee, code 0' ($code -eq 0 -and (Valeur $reglages 'WritingSupport') -eq 0) $code
+Remove-ItemProperty $reglages WritingSupport          # comme la premiere version d'essai
+$code = Attend $setup '/S'; Verifie 'aucun choix : ecriture allumee, code 3010' ($code -eq 3010 -and (Valeur $reglages 'WritingSupport') -eq 1) $code
 
 Note '[installateur] mise a jour, un autre driver a la place de celui qui tourne'
 [IO.File]::WriteAllBytes("$t\rfsd2.sys", [byte[]]([IO.File]::ReadAllBytes($Pilote) + 0))      # jamais charge
