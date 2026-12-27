@@ -981,6 +981,24 @@ Openit:
 
             Status = STATUS_SUCCESS;
 
+#if RFSD_JOURNAL_WRITE
+            // The cache of an earlier open remembers the size it had then: reading beyond it
+            // stops Windows.  Another name of the file may have made it longer since.
+            if (!IsFlagOn(Vcb->Flags, VCB_READ_ONLY) && !IsDirectory(Fcb) &&
+                Fcb->OpenHandleCount == 1 && Fcb->SectionObject.DataSectionObject) {
+                ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+                __try {
+                    CcSetFileSizes(IrpSp->FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize);
+                } __except (FsRtlIsNtstatusExpected(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+                    Status = GetExceptionCode();
+                }
+                ExReleaseResourceLite(&Fcb->MainResource);
+                if (!NT_SUCCESS(Status)) {
+                    __leave;
+                }
+            }
+#endif
+
             RfsdPrint((DBG_INFO, "RfsdCreateFile: %s OpenCount: %u ReferCount: %u\n",
                 Fcb->AnsiFileName.Buffer, Fcb->OpenHandleCount, Fcb->ReferenceCount));
 
