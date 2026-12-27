@@ -48,13 +48,17 @@ def direct_item(objid, offset, data):
     return key(objid, offset + 1, DIRECT), data, 0xFFFF
 
 
+# Linux garde la cible d'un lien symbolique dans l'ancien format
+OLD_DIRECT = struct.pack("<I", 0xFFFFFFFF)
+
+
 def write_leaf(block, items):
     buf = bytearray(BS)
     end = BS
     for i, (k, body, extra) in enumerate(items):
         end -= len(body)
         buf[end:end + len(body)] = body
-        struct.pack_into("<16sHHHH", buf, 24 + 24 * i, k, extra, len(body), end, 0 if k[12:] == struct.pack("<I", 500) else 1)
+        struct.pack_into("<16sHHHH", buf, 24 + 24 * i, k, extra, len(body), end, 0 if k[12:] in (struct.pack("<I", 500), OLD_DIRECT) else 1)
     free = end - 24 - 24 * len(items)
     assert free >= 0
     struct.pack_into("<HHHH", buf, 0, 1, len(items), free, 0)
@@ -225,11 +229,13 @@ objects = {     # numero : mode, nombre de noms, contenu, peripherique
     27: (LNK, 1, b"boucle2", 0), 28: (LNK, 1, b"boucle1", 0), 29: (LNK, 1, b"../../dehors", 0), 30: (LNK, 1, b"dossier", 0),
     31: (LNK, 1, b"l" * 600, 0), 32: (FIFO, 1, b"", 0), 33: (CHR, 1, b"", 0x0103), 34: (BLK, 1, b"", 0x0801), 35: (SOCK, 1, b"", 0),
     36: (REG, 1, b"simple", 0),
+    37: (LNK, 1, b"vers dossier", 0), 38: (LNK, 1, b"/dossier/../dossier//./", 0), 39: (LNK, 1, b"dossier/dedans", 0),
 }
 names = {
     b"Makefile": 20, b"makefile": 21, b"nom1": 22, b"nom2": 22, b"NOM1": 22, b"raccourci.lnk": 23,
     b"relatif": 24, b"absolu": 25, b"casse": 26, b"boucle1": 27, b"boucle2": 28, b"sort": 29, b"vers dossier": 30, b"long": 31,
     b"tube": 32, b"peripherique": 33, b"disque": 34, b"prise": 35, b"dossier": 40,
+    b"double": 37, b"rond": 38, b"vers dedans": 39,
     "\u00e9t\u00e9 \u20ac".encode(): 36, "rire \U0001F600".encode(): 36, b"latin\xe9": 36, b"a:b*c?": 36, b"antislash\\ici": 36, b"point.": 36,
     b"espace ": 36, "\uf03a".encode(): 36, "\uf041".encode(): 36, b"\xed\xa0\x80": 36, b"\xc0\xafx": 36, b"fin\xe2\x82": 36, b"ctrl\x01": 36,
 }
@@ -265,7 +271,10 @@ def names_image():
     for obj, (mode, links, data, rdev) in sorted(objects.items()):
         items.append((key(obj, 0, STAT), struct.pack("<HHIQIIIIIII", mode, 0, links, len(data), 0, 0, 0, 0, 0, 1, rdev), 0xFFFF))
         if data:
-            items.append(direct_item(obj, 0, data + bytes(-len(data) % 8)))
+            item = direct_item(obj, 0, data + bytes(-len(data) % 8))
+            if mode == LNK:
+                item = (struct.pack("<III", 2, obj, 1) + OLD_DIRECT,) + item[1:]
+            items.append(item)
     items.append((key(40, 0, STAT), struct.pack("<HHIQIIIIIII", DIR, 0, 2, 48, 0, 0, 0, 0, 0, 1, 0), 0xFFFF))
     items.append(directory_item((2, 40), [(1, (2, 40), b"."), (2, (1, 2), b".."), (r5(b"dedans"), (2, 36), b"dedans")]))
     saved = bytes(image)

@@ -4,6 +4,9 @@
  *
  * Un modele en memoire dit ce que le volume doit contenir apres chaque operation. Apres une
  * coupure, le volume doit etre exactement dans l'etat d'avant ou d'apres l'operation coupee.
+ *
+ * Deux noms d'un meme fichier sont deux noeuds avec la meme cle et les memes donnees. Un lien
+ * symbolique contient le chemin d'un autre noeud : rien de ce qu'on lui fait ne doit toucher ce noeud.
  */
 
 unsigned long k_free(void);
@@ -11,6 +14,9 @@ void k_rewind(void);
 unsigned long k_links(const unsigned long *);
 long k_lookup(const unsigned long *, const char *, unsigned long *);
 long k_create(const unsigned long *, const char *, int, unsigned long, unsigned long *);
+long k_symlink(const unsigned long *, const char *, const char *, unsigned long, unsigned long *);
+long k_hardlink(const unsigned long *, const unsigned long *, const char *, int, unsigned long);
+unsigned long k_type(const unsigned long *);
 long k_remove(const unsigned long *, const char *, unsigned long);
 long k_rename(const unsigned long *, const char *, const unsigned long *, const char *, int, unsigned long);
 long k_resize(const unsigned long *, unsigned __int64, unsigned long);
@@ -19,11 +25,12 @@ long k_resize(const unsigned long *, unsigned __int64, unsigned long);
 #define COLLISION       ((long) 0xC0000035)
 #define NOT_EMPTY       ((long) 0xC0000101)
 #define BAD_PARAMETER   ((long) 0xC000000D)
+#define IS_DIRECTORY    ((long) 0xC00000BA)
 
 enum { NODES = 160, OPS = 500, TREE_CUTS = 2500, ADOPTED = 25, FILE_MAX = 300000, NAME = 256 };
 
 typedef struct {
-    char alive, is_dir, fixed;      /* fixed : deja dans l'image, reste en place */
+    char alive, is_dir, is_link, fixed; /* fixed : deja dans l'image, reste en place */
     int parent;
     char name[NAME];
     unsigned long key[2], size;
@@ -199,6 +206,11 @@ static int find_node(const NODE *m, int parent, const char *name)
     return 0;
 }
 
+static int is_same(const NODE *a, const NODE *b)
+{
+    return a->key[0] == b->key[0] && a->key[1] == b->key[1];
+}
+
 static int check_content(const NODE *n, const OP *torn, const NODE *after)
 {
     static unsigned char *buffer;
@@ -240,14 +252,21 @@ static int is_model(const NODE *m, const NODE *other, const OP *op, int torn, in
             if (!n->fixed) {
                 unsigned long links = n->is_dir ? 2 : 1;
                 int j;
-                for (j = 1; n->is_dir && j < NODES; j++) if (m[j].alive && m[j].is_dir && m[j].parent == i) links++;
+                for (j = 1; j < NODES; j++) if (m[j].alive && j != i && (n->is_dir ? m[j].is_dir && m[j].parent == i : is_same(&m[j], n))) links++;
+                if (k_type(key) != (n->is_dir ? 0x4000u : n->is_link ? 0xA000u : 0x8000u)) {
+                    snprintf(Why, sizeof(Why), "%s : type %lx", n->name, k_type(key));
+                    return 0;
+                }
                 if (k_links(key) != links) {
                     snprintf(Why, sizeof(Why), "%s : %lu liens au lieu de %lu", n->name, k_links(key), links);
                     return 0;
                 }
             }
-            if (!n->is_dir && (all || i == target || next_random() % 16 == 0) &&
-                !check_content(n, i == target && torn ? op : NULL, &other[i])) return 0;
+            if (!n->is_dir) {
+                int written = target > 0 && is_same(n, &m[target]);
+                if ((all || i == target || written || next_random() % 16 == 0) &&
+                    !check_content(n, written && torn ? op : NULL, &other[i])) return 0;
+            }
         }
         n = &other[i];
         if (n->alive && m[n->parent].alive && m[n->parent].key[1] == other[n->parent].key[1] && !find_node(m, n->parent, n->name)) {
@@ -286,6 +305,22 @@ static int pick(int is_dir, int movable)
     return is_dir ? 0 : -1;
 }
 
+/* Un fichier ordinaire, qui peut etre ecrit */
+static int pick_file(void)
+{
+    int tries, i;
+    for (tries = 0; tries < 100; tries++) if ((i = pick(0, 0)) >= 0 && !Model[i].is_link) return i;
+    return -1;
+}
+
+/* Toutes les entrees du fichier changent ensemble */
+static void set_data(const NODE *file, unsigned long size, unsigned char *data)
+{
+    NODE same = *file;
+    int i;
+    for (i = 1; i < NODES; i++) if (Model[i].alive && !Model[i].is_dir && is_same(&Model[i], &same)) { Model[i].size = size; Model[i].data = data; }
+}
+
 static int free_node(void)
 {
     int i;
@@ -313,7 +348,52 @@ static int random_op(int step, unsigned long limit)
     if (next_random() % 2) k_rewind();
     if (step <= 5) what = 65;           /* d'abord des fichiers qui ont leur fin dans l'arbre */
 
-    if (what < 25) {                                    /* creer */
+    if (what < 25 && next_random() % 3 == 0) {          /* lien physique, vers un fichier ou un lien symbolique */
+        int replace = next_random() % 2;
+        op->what = "lien physique";
+        i = next_random() % 20 == 0 ? pick(1, 1) : pick(0, 0);
+        node = free_node();
+        if ((int) i <= 0 || !node) return 1;
+        dir = pick(1, 0);
+        if (next_random() % 4 == 0) {
+            target = pick(0, 1);
+            if (target > 0) { dir = Model[target].parent; strcpy(name, Model[target].name); }
+        }
+        target = find_node(Model, dir, name);
+        if (Model[i].is_dir) expected = IS_DIRECTORY;
+        else if (target && (!replace || Model[target].is_dir)) expected = COLLISION;
+        status = k_hardlink(Model[i].key, Model[dir].key, name, replace, time);
+        if (!expected && status >= 0 && !(target && is_same(&Model[target], &Model[i]))) {
+            if (target) Model[target].alive = 0;
+            Model[node] = Model[i];
+            Model[node].fixed = 0;
+            Model[node].parent = dir;
+            strcpy(Model[node].name, name);
+        }
+    } else if (what < 25 && next_random() % 3 == 0) {   /* lien symbolique, casse ou non */
+        static char path[4096];
+        op->what = "lien symbolique";
+        dir = pick(1, 0);
+        node = free_node();
+        if (!node) return 1;
+        i = next_random() % NODES;
+        snprintf(path, sizeof(path), "%s%s", next_random() % 2 ? "/" : "../", Model[i].name[0] ? Model[i].name : ".");
+        if (next_random() % 5 == 0) {
+            unsigned long length = 1 + next_random() % 3976;
+            memset(path, 'l', length);
+            path[length] = 0;
+        }
+        if (find_node(Model, dir, name)) expected = COLLISION;
+        status = k_symlink(Model[dir].key, name, path, time, Model[node].key);
+        if (status >= 0 && !expected) {
+            Model[node].alive = Model[node].is_link = 1;
+            Model[node].is_dir = Model[node].fixed = 0;
+            Model[node].parent = dir;
+            Model[node].size = (unsigned long) strlen(path);
+            Model[node].data = (unsigned char *) _strdup(path);
+            strcpy(Model[node].name, name);
+        }
+    } else if (what < 25) {                             /* creer */
         int is_dir = next_random() % 4 == 0;
         op->what = is_dir ? "nouveau dossier" : "nouveau fichier";
         dir = pick(1, 0);
@@ -324,7 +404,7 @@ static int random_op(int step, unsigned long limit)
         if (status >= 0 && !expected) {
             Model[node].alive = 1;
             Model[node].is_dir = (char) is_dir;
-            Model[node].fixed = 0;
+            Model[node].is_link = Model[node].fixed = 0;
             Model[node].parent = dir;
             Model[node].size = 0;
             Model[node].data = NULL;
@@ -335,7 +415,7 @@ static int random_op(int step, unsigned long limit)
         unsigned char *data;
         NODE *n;
         op->what = "ecriture";
-        node = pick(0, 0);
+        node = pick_file();
         if (node < 0) return 1;
         n = &Model[node];
         offset = next_random() % 3 == 0 ? n->size : next_random() % (n->size + (next_random() % 4 ? 1 : 60000));
@@ -349,14 +429,13 @@ static int random_op(int step, unsigned long limit)
         op->offset = offset;
         op->length = length;
         status = k_write(n->key[0], n->key[1], offset, data + offset, length, time);
-        n->size = size;
-        n->data = data;
+        set_data(n, size, data);
     } else if (what < 70) {                             /* changer la taille */
         unsigned long size;
         unsigned char *data = NULL;
         NODE *n;
         op->what = "taille";
-        node = pick(0, 0);
+        node = pick_file();
         if (node < 0) return 1;
         n = &Model[node];
         size = step <= 5 || next_random() % 4 == 0 ? 0 : next_random() % (n->size + (next_random() % 3 ? 1 : 80000));
@@ -367,8 +446,7 @@ static int random_op(int step, unsigned long limit)
             if (n->size) memcpy(data, n->data, min(size, n->size));
         }
         status = k_resize(n->key, size, time);
-        n->size = size;
-        n->data = data;
+        set_data(n, size, data);
     } else if (what < 85) {                             /* renommer, deplacer, remplacer */
         int replace = next_random() % 2;
         op->what = "renommage";

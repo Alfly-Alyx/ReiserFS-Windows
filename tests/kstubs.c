@@ -160,10 +160,33 @@ long k_lookup(const unsigned long *Dir, const char *Name, unsigned long *Found)
 long k_create(const unsigned long *Dir, const char *Name, int IsDir, unsigned long Time, unsigned long *Created)
 {
     RFSD_KEY_IN_MEMORY Directory = KEY_OF(Dir), Key = { 0, 0 };
-    long Status = RfsdCreateObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), (BOOLEAN) IsDir, Time, &Key);
+    long Status = RfsdCreateObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), (BOOLEAN) IsDir, NULL, 0, Time, &Key);
     Created[0] = Key.k_dir_id;
     Created[1] = Key.k_objectid;
     return Status;
+}
+
+long k_symlink(const unsigned long *Dir, const char *Name, const char *Target, unsigned long Time, unsigned long *Created)
+{
+    RFSD_KEY_IN_MEMORY Directory = KEY_OF(Dir), Key = { 0, 0 };
+    long Status = RfsdCreateObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), FALSE, Target, (ULONG) strlen(Target), Time, &Key);
+    Created[0] = Key.k_dir_id;
+    Created[1] = Key.k_objectid;
+    return Status;
+}
+
+long k_hardlink(const unsigned long *Object, const unsigned long *Dir, const char *Name, int Replace, unsigned long Time)
+{
+    RFSD_KEY_IN_MEMORY File = KEY_OF(Object), Directory = KEY_OF(Dir);
+    return RfsdLinkObject(&TestVcb, &File, &Directory, Name, (ULONG) strlen(Name), (BOOLEAN) Replace, Time);
+}
+
+/* Le type du fichier, 0xA000 pour un lien symbolique */
+unsigned long k_type(const unsigned long *Object)
+{
+    RFSD_KEY_IN_MEMORY Key = KEY_OF(Object);
+    RFSD_INODE Inode;
+    return RfsdLoadInode(&TestVcb, &Key, &Inode) ? Inode.i_mode & 0xF000 : 0;
 }
 
 long k_remove(const unsigned long *Dir, const char *Name, unsigned long Time)
@@ -235,7 +258,7 @@ void *k_open(const unsigned short *Path, unsigned long *Object, unsigned long *M
     RFSD_INODE Inode;
 
     RtlInitUnicodeString(&Name, Path);
-    if (!NT_SUCCESS(RfsdLookupFileName(&TestVcb, &Name, NULL, &Mcb, &Inode)) || !Mcb)
+    if (!NT_SUCCESS(RfsdLookupFileName(&TestVcb, &Name, NULL, &Mcb, &Inode, NULL)) || !Mcb)
         return NULL;
     *Object = Mcb->Key.k_objectid;
     *Mode = Inode.i_mode;
@@ -244,6 +267,32 @@ void *k_open(const unsigned short *Path, unsigned long *Object, unsigned long *M
     *Attributes = Mcb->FileAttr;
     RtlCopyMemory(Shown, Mcb->ShortName.Buffer, Mcb->ShortName.Length + 2);
     return Mcb;
+}
+
+/* Ce que Windows recoit en ouvrant un lien : la cible, et la suite du chemin en octets. 0 si ce n'est pas un lien. */
+int k_link(const unsigned short *Path, unsigned short *Target, unsigned long *Rest)
+{
+    UNICODE_STRING Name;
+    PRFSD_MCB Mcb = NULL;
+    RFSD_INODE Inode;
+    PREPARSE_DATA_BUFFER Data;
+    ULONG Size;
+    USHORT Remaining = 0;
+    int Length;
+
+    RtlInitUnicodeString(&Name, Path);
+    if (!NT_SUCCESS(RfsdLookupFileName(&TestVcb, &Name, NULL, &Mcb, &Inode, &Remaining)) ||
+        !NT_SUCCESS(RfsdBuildReparsePoint(&TestVcb, &Mcb->Key, &Inode, &Data, &Size)))
+        return 0;
+    Length = Data->SymbolicLinkReparseBuffer.SubstituteNameLength;
+    if (Data->ReparseTag != IO_REPARSE_TAG_SYMLINK || Data->SymbolicLinkReparseBuffer.Flags != SYMLINK_FLAG_RELATIVE ||
+        Size != (ULONG) Data->ReparseDataLength + 8 || Size != 20u + Length || Data->SymbolicLinkReparseBuffer.PrintNameLength != Length)
+        Length = 0;
+    RtlCopyMemory(Target, Data->SymbolicLinkReparseBuffer.PathBuffer, Length);
+    Target[Length / 2] = 0;
+    *Rest = Remaining;
+    ExFreePool(Data);
+    return Length / 2;
 }
 
 /* Aller et retour entre le disque et Windows. Renvoie le nombre de caracteres, -1 si refuse. */

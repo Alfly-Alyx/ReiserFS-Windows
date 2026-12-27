@@ -38,6 +38,7 @@
 #define RFSD_IS_TYPE(Inode, Type)   (((Inode)->i_mode & 0xF000) == (Type))
 #define RFSD_REGULAR            0x8000
 #define RFSD_DIRECTORY          0x4000
+#define RFSD_SYMLINK            0xA000
 
 #define RFSD_MAX_POINTERS(BlockSize)    ((ULONG) (RFSD_ITEM_MAX(BlockSize) / sizeof(ULONG)))
 #define RFSD_FILE_MAX(BlockSize)        ((ULONGLONG) 0xFFFFFFFF * (BlockSize))
@@ -71,6 +72,8 @@ static NTSTATUS RfsdDropLink(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE
 static NTSTATUS RfsdIsEmptyDirectory(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Directory);
 static NTSTATUS RfsdFinish(IN OUT PRFSD_TRANSACTION Transaction, IN NTSTATUS Status);
 
+static NTSTATUS RfsdReplaceName(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Directory, IN PRFSD_NAME_PLACE Place, IN PRFSD_TREE_KEY Object, IN ULONG Time);
+
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, RfsdMakeKey)
 #pragma alloc_text(PAGE, RfsdGetInode)
@@ -98,6 +101,8 @@ static NTSTATUS RfsdFinish(IN OUT PRFSD_TRANSACTION Transaction, IN NTSTATUS Sta
 #pragma alloc_text(PAGE, RfsdSetFileSize)
 #pragma alloc_text(PAGE, RfsdCreateObject)
 #pragma alloc_text(PAGE, RfsdRemoveObject)
+#pragma alloc_text(PAGE, RfsdReplaceName)
+#pragma alloc_text(PAGE, RfsdLinkObject)
 #pragma alloc_text(PAGE, RfsdRenameObject)
 #endif
 
@@ -1090,6 +1095,7 @@ RfsdLookupName (
     return Status;
 }
 
+/* With LinkTarget, creates a symbolic link.  Nothing checks that the target exists. */
 NTSTATUS
 RfsdCreateObject (
     IN PRFSD_VCB            Vcb,
@@ -1097,6 +1103,8 @@ RfsdCreateObject (
     IN PCSTR                Name,
     IN ULONG                Length,
     IN BOOLEAN              IsDirectory,
+    IN PCSTR                LinkTarget OPTIONAL,
+    IN ULONG                TargetLength,
     IN ULONG                Time,
     OUT PRFSD_KEY_IN_MEMORY Key )
 {
@@ -1110,10 +1118,17 @@ RfsdCreateObject (
     PRFSD_SUPER_BLOCK   Sb = NULL;
     UCHAR               Body[2 * sizeof(RFSD_DENTRY_HEAD) + 16];
     PRFSD_DENTRY_HEAD   Dot = (PRFSD_DENTRY_HEAD) Body;
-    ULONG               ObjectId = 0;
+    ULONG               ObjectId = 0, Padded = (TargetLength + 7) & ~7;
+    PUCHAR              Target = NULL;
     NTSTATUS            Status;
 
     PAGED_CODE();
+
+    // As Linux, a target fits in a leaf with the stat data
+    if (LinkTarget && (IsDirectory || TargetLength == 0 || TargetLength > Vcb->BlockSize ||
+        Padded > Vcb->BlockSize - 24 - 2 * sizeof(RFSD_ITEM_HEAD) - sizeof(RFSD_INODE))) {
+        return STATUS_INVALID_PARAMETER;
+    }
 
     Status = RfsdCheckName(Vcb, Name, Length);
     if (NT_SUCCESS(Status)) {
@@ -1140,11 +1155,17 @@ RfsdCreateObject (
     if (NT_SUCCESS(Status)) {
         Status = RfsdGetSuperToChange(&Transaction, &Sb);
     }
+    if (NT_SUCCESS(Status) && LinkTarget) {
+        Target = RfsdTransactionMemory(&Transaction, Padded);
+        if (!Target) {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+        }
+    }
     if (NT_SUCCESS(Status)) {
         // Objects are kept near the others of their directory
         RfsdMakeKey(&Object, Parent.ObjectId, ObjectId, 0, RFSD_KEY_TYPE_v2_STAT_DATA);
 
-        Inode.i_mode = IsDirectory ? RFSD_DIRECTORY | 0755 : RFSD_REGULAR | 0644;
+        Inode.i_mode = IsDirectory ? RFSD_DIRECTORY | 0755 : LinkTarget ? RFSD_SYMLINK | 0777 : RFSD_REGULAR | 0644;
         Inode.i_links_count = IsDirectory ? 2 : 1;
         Inode.i_atime = Inode.i_mtime = Inode.i_ctime = Time;
         Inode.u.i_generation = ((struct reiserfs_super_block *) Sb)->s_inode_generation;
@@ -1171,12 +1192,26 @@ RfsdCreateObject (
             RfsdMakeItem(&Items[1], &BodyKey, Body, sizeof(Body));
             Items[1].Head.u.ih_entry_count = 2;
         }
+        if (LinkTarget) {
+            Inode.i_size = TargetLength;
+            Inode.sd_blocks = (Padded + 511) / 512;
+
+            RtlZeroMemory(Target, Padded);
+            RtlCopyMemory(Target, LinkTarget, TargetLength);
+            RfsdMakeKey(&BodyKey, Object.DirId, Object.ObjectId, 1, RFSD_KEY_TYPE_v2_DIRECT);
+            RfsdMakeItem(&Items[1], &BodyKey, Target, Padded);
+
+            // Linux and reiserfsck want the target in the old format
+            Items[1].Head.ih_version = 0;
+            Items[1].Head.ih_key.u.k_offset_v1.k_offset = 1;
+            Items[1].Head.ih_key.u.k_offset_v1.k_uniqueness = RFSD_KEY_TYPE_v1_DIRECT;
+        }
         RfsdMakeItem(&Items[0], &Object, &Inode, sizeof(Inode));
 
         Status = RfsdSearchTree(&Transaction, &Object, &Path);
     }
     if (NT_SUCCESS(Status)) {
-        Status = RfsdReplaceItems(&Transaction, &Path, Path.Item + 1, 0, Items, IsDirectory ? 2 : 1);
+        Status = RfsdReplaceItems(&Transaction, &Path, Path.Item + 1, 0, Items, IsDirectory || LinkTarget ? 2 : 1);
     }
     if (NT_SUCCESS(Status)) {
         Status = RfsdAddName(&Transaction, &Parent, Name, Length, Place.Offset, &Object, IsDirectory ? 1 : 0, Time);
@@ -1231,6 +1266,105 @@ RfsdRemoveObject (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Directory, IN PCSTR N
     }
     if (NT_SUCCESS(Status)) {
         Status = RfsdRemoveName(&Transaction, &Parent, Place.Offset, IsDirectory ? -1 : 0, Time);
+    }
+    return RfsdFinish(&Transaction, Status);
+}
+
+/*
+ * Takes a name from a file, to give it to Object.  A directory never loses its name.  When
+ * Object already has the name, it keeps its others: Windows does so too.
+ */
+static NTSTATUS
+RfsdReplaceName (
+    IN OUT PRFSD_TRANSACTION    Transaction,
+    IN PRFSD_TREE_KEY           Directory,
+    IN PRFSD_NAME_PLACE         Place,
+    IN PRFSD_TREE_KEY           Object,
+    IN ULONG                    Time )
+{
+    PRFSD_INODE     Inode = NULL;
+    NTSTATUS        Status;
+
+    PAGED_CODE();
+
+    Status = RfsdGetInode(Transaction, &Place->Target, FALSE, &Inode);
+    if (NT_SUCCESS(Status) && RFSD_IS_TYPE(Inode, RFSD_DIRECTORY)) {
+        Status = STATUS_OBJECT_NAME_COLLISION;
+    }
+    if (NT_SUCCESS(Status) && Inode->i_links_count <= 1) {
+        if (Place->Target.DirId == Object->DirId && Place->Target.ObjectId == Object->ObjectId) {
+            Status = STATUS_FILE_CORRUPT_ERROR;     // Two names, and a count of one
+        } else {
+            Status = RfsdCutFile(Transaction, &Place->Target, 0, Time);
+        }
+    }
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdDropLink(Transaction, &Place->Target, Time);
+    }
+    return NT_SUCCESS(Status) ? RfsdRemoveName(Transaction, Directory, Place->Offset, 0, Time) : Status;
+}
+
+/* One more name for a file, or for a symbolic link itself. */
+NTSTATUS
+RfsdLinkObject (
+    IN PRFSD_VCB            Vcb,
+    IN PRFSD_KEY_IN_MEMORY  Object,
+    IN PRFSD_KEY_IN_MEMORY  Directory,
+    IN PCSTR                Name,
+    IN ULONG                Length,
+    IN BOOLEAN              Replace,
+    IN ULONG                Time )
+{
+    RFSD_TRANSACTION    Transaction;
+    RFSD_TREE_KEY       Parent, File;
+    RFSD_NAME_PLACE     Place;
+    PRFSD_INODE         Inode = NULL;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    Status = RfsdCheckName(Vcb, Name, Length);
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdBeginTransaction(Vcb, &Transaction);
+    }
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    RfsdMakeKey(&Parent, Directory->k_dir_id, Directory->k_objectid, 0, RFSD_KEY_TYPE_v2_STAT_DATA);
+    RfsdMakeKey(&File, Object->k_dir_id, Object->k_objectid, 0, RFSD_KEY_TYPE_v2_STAT_DATA);
+
+    Status = RfsdGetInode(&Transaction, &File, FALSE, &Inode);
+    if (NT_SUCCESS(Status) && RFSD_IS_TYPE(Inode, RFSD_DIRECTORY)) {
+        Status = STATUS_FILE_IS_A_DIRECTORY;
+    }
+    if (NT_SUCCESS(Status) && Inode->i_links_count >= RFSD_LINK_MAX) {
+        Status = STATUS_TOO_MANY_LINKS;
+    }
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdFindName(&Transaction, &Parent, Name, Length, &Place);
+    }
+    if (NT_SUCCESS(Status) && Place.Found) {
+        if (!Replace) {
+            Status = STATUS_OBJECT_NAME_COLLISION;
+        } else if (Place.Target.DirId == File.DirId && Place.Target.ObjectId == File.ObjectId) {
+            RfsdEndTransaction(&Transaction);       // It has this name
+            return STATUS_SUCCESS;
+        } else {
+            Status = RfsdReplaceName(&Transaction, &Parent, &Place, &File, Time);
+            if (NT_SUCCESS(Status)) {
+                Status = RfsdFindName(&Transaction, &Parent, Name, Length, &Place);
+            }
+        }
+    }
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdAddName(&Transaction, &Parent, Name, Length, Place.Offset, &File, 0, Time);
+    }
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdGetInode(&Transaction, &File, TRUE, &Inode);
+    }
+    if (NT_SUCCESS(Status)) {
+        Inode->i_links_count++;
+        Inode->i_ctime = Time;
     }
     return RfsdFinish(&Transaction, Status);
 }
@@ -1308,23 +1442,11 @@ RfsdRenameObject (
     }
 
     if (NT_SUCCESS(Status) && New.Found) {
-        if (New.Target.DirId == Old.Target.DirId && New.Target.ObjectId == Old.Target.ObjectId) {
-            RfsdEndTransaction(&Transaction);       // Two names of the same file: nothing to do
+        if (!Moved && New.Offset == Old.Offset) {
+            RfsdEndTransaction(&Transaction);       // Its own name: nothing to do
             return STATUS_SUCCESS;
         }
-        Status = Replace ? RfsdGetInode(&Transaction, &New.Target, FALSE, &Inode) : STATUS_OBJECT_NAME_COLLISION;
-        if (NT_SUCCESS(Status) && (IsDirectory || RFSD_IS_TYPE(Inode, RFSD_DIRECTORY))) {
-            Status = STATUS_OBJECT_NAME_COLLISION;
-        }
-        if (NT_SUCCESS(Status) && Inode->i_links_count <= 1) {
-            Status = RfsdCutFile(&Transaction, &New.Target, 0, Time);
-        }
-        if (NT_SUCCESS(Status)) {
-            Status = RfsdDropLink(&Transaction, &New.Target, Time);
-        }
-        if (NT_SUCCESS(Status)) {
-            Status = RfsdRemoveName(&Transaction, &To, New.Offset, 0, Time);
-        }
+        Status = Replace && !IsDirectory ? RfsdReplaceName(&Transaction, &To, &New, &Old.Target, Time) : STATUS_OBJECT_NAME_COLLISION;
     }
 
     if (NT_SUCCESS(Status)) {
