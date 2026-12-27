@@ -5,3 +5,7 @@ DIRS -text
 install.txt -text
 readme.txt -text
 rfsd.reg -text
+
+# Outils ReiserFS : sources importées et portage
+outils/** text eol=lf
+*.ps1 text
