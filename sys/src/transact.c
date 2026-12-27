@@ -34,6 +34,8 @@
 /* DEFINITIONS **************************************************************/
 
 #ifdef ALLOC_PRAGMA
+#pragma alloc_text(PAGE, RfsdWriteBlocks)
+#pragma alloc_text(PAGE, RfsdWriteBlock)
 #pragma alloc_text(PAGE, RfsdBeginTransaction)
 #pragma alloc_text(PAGE, RfsdTransactionRoom)
 #pragma alloc_text(PAGE, RfsdTransactionMemory)
@@ -53,17 +55,106 @@
 #endif
 
 #define RFSD_COMMIT_PART    (64 * 1024)     // Written at once
+#define RFSD_SHORT_SLEEP    10000000        // One second: no other system can start and stop
 #ifndef RFSD_FEW_BLOCKS                     // The tests choose it
 #define RFSD_FEW_BLOCKS     4096            // More than one transaction can take
 #endif
 
 /* FUNCTIONS ****************************************************************/
 
+/* Buffer receives the whole block of the journal header. */
+static NTSTATUS
+RfsdReadHeader (IN PRFSD_VCB Vcb, OUT PVOID Buffer)
+{
+    ULONG Block = Vcb->SuperBlock->s_journal.jp_journal_1st_block + Vcb->SuperBlock->s_journal.jp_journal_size;
+
+    PAGED_CODE();
+
+    return RfsdReadDisk(Vcb, (ULONGLONG) Block * Vcb->BlockSize, Vcb->BlockSize, Buffer, FALSE);
+}
+
+/* The disk now holds this header and Vcb->SuperBlock. */
+static VOID
+RfsdRememberDisk (IN PRFSD_VCB Vcb, IN PRFSD_JOURNAL_HEADER Header)
+{
+    PAGED_CODE();
+
+    *Vcb->DiskHeader = *Header;
+    RtlCopyMemory(Vcb->DiskSuper, Vcb->SuperBlock, SUPER_BLOCK_SIZE);
+    Vcb->DiskKnown = TRUE;
+}
+
+/*
+ * While the PC hibernates, another system can start and change the volume.  What is in memory
+ * is then out of date, and writing it would destroy the volume.  Mounting it for writing always
+ * changes the journal header or the super block: after each sleep, both must still be as we
+ * left them.  Otherwise nothing more is written until the next mount.
+ */
+static NTSTATUS
+RfsdCheckDisk (IN PRFSD_VCB Vcb)
+{
+    LONGLONG    Sleep;
+    PUCHAR      Buffer;
+    BOOLEAN     Same;
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    if (Vcb->GroupFailed) {
+        return STATUS_IO_DEVICE_ERROR;
+    }
+    Sleep = RfsdSleepTime();
+    if (!Vcb->DiskKnown || Sleep - Vcb->DiskSleep < RFSD_SHORT_SLEEP) {
+        return STATUS_SUCCESS;
+    }
+
+    Buffer = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
+    if (!Buffer) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Status = RfsdReadHeader(Vcb, Buffer);
+    Same = NT_SUCCESS(Status) && RtlEqualMemory(Buffer, Vcb->DiskHeader, sizeof(RFSD_JOURNAL_HEADER));
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdReadDisk(Vcb, (ULONGLONG) (SUPER_BLOCK_OFFSET / Vcb->BlockSize) * Vcb->BlockSize, Vcb->BlockSize, Buffer, FALSE);
+        Same = Same && NT_SUCCESS(Status) &&
+               RtlEqualMemory(Buffer + SUPER_BLOCK_OFFSET % Vcb->BlockSize, Vcb->DiskSuper, SUPER_BLOCK_SIZE);
+    }
+    ExFreePool(Buffer);
+
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    if (!Same) {
+        Vcb->GroupFailed = TRUE;
+        Vcb->JournalReady = FALSE;
+        return STATUS_IO_DEVICE_ERROR;
+    }
+    Vcb->DiskSleep = Sleep;
+    return STATUS_SUCCESS;
+}
+
+/* Every write of a mounted volume comes here. */
+NTSTATUS
+RfsdWriteBlocks (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buffer)
+{
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    Status = RfsdCheckDisk(Vcb);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    Vcb->DataWritten = TRUE;
+    return RfsdWriteDisk(Vcb, (ULONGLONG) Block * Vcb->BlockSize, Count * Vcb->BlockSize, Buffer);
+}
+
 NTSTATUS
 RfsdWriteBlock (IN PRFSD_VCB Vcb, IN ULONG Block, IN PVOID Buffer)
 {
-    Vcb->DataWritten = TRUE;
-    return RfsdWriteDisk(Vcb, (ULONGLONG) Block * Vcb->BlockSize, Vcb->BlockSize, Buffer);
+    PAGED_CODE();
+
+    return RfsdWriteBlocks(Vcb, Block, 1, Buffer);
 }
 
 /* Every write done so far is safe on the disk when this returns.  Nothing before Offset will
@@ -79,7 +170,7 @@ RfsdWriteJournalHeader (IN PRFSD_VCB Vcb, IN ULONG LastTransaction, IN ULONG Off
     PRFSD_JOURNAL_HEADER    Header = Buffer;
     NTSTATUS                Status;
 
-    Status = RfsdReadDisk(Vcb, (ULONGLONG) Block * Vcb->BlockSize, Vcb->BlockSize, Buffer, FALSE);
+    Status = RfsdReadHeader(Vcb, Buffer);
     if (!NT_SUCCESS(Status)) {
         return Status;
     }
@@ -118,12 +209,18 @@ RfsdTransactionRoom (IN PRFSD_TRANSACTION Transaction)
 NTSTATUS
 RfsdBeginTransaction (IN PRFSD_VCB Vcb, OUT PRFSD_TRANSACTION Transaction)
 {
+    NTSTATUS Status;
+
     PAGED_CODE();
 
     RtlZeroMemory(Transaction, sizeof(*Transaction));
     Transaction->Vcb = Vcb;
     if (!Vcb->JournalReady) {
         return STATUS_MEDIA_WRITE_PROTECTED;
+    }
+    Status = RfsdCheckDisk(Vcb);        // Now, while the program can still be told
+    if (!NT_SUCCESS(Status)) {
+        return Status;
     }
     Transaction->Entry = ExAllocatePoolWithTag(PagedPool, RFSD_TRANSACTION_MAX * sizeof(RFSD_TRANSACTION_BLOCK), RFSD_POOL_TAG);
     return Transaction->Entry ? STATUS_SUCCESS : STATUS_INSUFFICIENT_RESOURCES;
@@ -367,6 +464,15 @@ RfsdFreeGroup (IN PRFSD_VCB Vcb)
         ExFreePool(Vcb->Group);
         Vcb->Group = NULL;
     }
+    if (Vcb->DiskHeader) {
+        ExFreePool(Vcb->DiskHeader);
+        Vcb->DiskHeader = NULL;
+    }
+    if (Vcb->DiskSuper) {
+        ExFreePool(Vcb->DiskSuper);
+        Vcb->DiskSuper = NULL;
+    }
+    Vcb->DiskKnown = FALSE;
     Vcb->GroupFailed = FALSE;
     Vcb->DataWritten = FALSE;
 }
@@ -522,6 +628,10 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
         Count > JOURNAL_TRANS_HALF(Vcb->BlockSize)) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
+    Status = RfsdCheckDisk(Vcb);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
 
     // Allocate everything first, so that only the disk can fail afterwards
     Desc = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
@@ -561,7 +671,7 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
         for (j = 0; j < Blocks; j++) {
             RtlCopyMemory(Part + j * Vcb->BlockSize, Entry[i + j].Buffer, Vcb->BlockSize);
         }
-        Status = RfsdWriteDisk(Vcb, (ULONGLONG) (First + Position) * Vcb->BlockSize, Blocks * Vcb->BlockSize, Part);
+        Status = RfsdWriteBlocks(Vcb, First + Position, Blocks, Part);
     }
     if (NT_SUCCESS(Status)) {
         Status = RfsdFlushDisk(Vcb);
@@ -588,7 +698,7 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
         for (Blocks = 0; Blocks < PartBlocks && i + Blocks < Count && Entry[i + Blocks].Block == Entry[i].Block + Blocks; Blocks++) {
             RtlCopyMemory(Part + Blocks * Vcb->BlockSize, Entry[i + Blocks].Buffer, Vcb->BlockSize);
         }
-        Status = RfsdWriteDisk(Vcb, (ULONGLONG) Entry[i].Block * Vcb->BlockSize, Blocks * Vcb->BlockSize, Part);
+        Status = RfsdWriteBlocks(Vcb, Entry[i].Block, Blocks, Part);
     }
 
     // 4. Header
@@ -596,6 +706,7 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
         Status = RfsdWriteJournalHeader(Vcb, Vcb->JournalTransaction, (Start + Count + 2) % Size, Desc);
     }
     if (NT_SUCCESS(Status)) {
+        RfsdRememberDisk(Vcb, (PRFSD_JOURNAL_HEADER) Desc);
         Vcb->JournalOffset = (Start + Count + 2) % Size;
         Vcb->JournalTransaction++;
         Vcb->JournalReady = TRUE;
@@ -625,8 +736,10 @@ RfsdSyncVolume (IN PRFSD_VCB Vcb)
 
     PAGED_CODE();
 
-    if (Vcb->GroupFailed) {
-        return STATUS_IO_DEVICE_ERROR;
+    // Even with nothing to write: the caller may be about to send a TRIM
+    Status = RfsdCheckDisk(Vcb);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
     }
     if (Vcb->GroupCount > 0) {
         return RfsdCommitGroup(Vcb);
@@ -764,10 +877,22 @@ RfsdStartWriting (IN PRFSD_VCB Vcb)
             return STATUS_INSUFFICIENT_RESOURCES;
         }
     }
+    if (!Vcb->DiskHeader) {
+        Vcb->DiskHeader = ExAllocatePoolWithTag(PagedPool, sizeof(RFSD_JOURNAL_HEADER), RFSD_POOL_TAG);
+    }
+    if (!Vcb->DiskSuper) {
+        Vcb->DiskSuper = ExAllocatePoolWithTag(PagedPool, SUPER_BLOCK_SIZE, RFSD_POOL_TAG);
+    }
     Buffer = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
-    if (!Buffer) {
+    if (!Buffer || !Vcb->DiskHeader || !Vcb->DiskSuper) {
+        if (Buffer) {
+            ExFreePool(Buffer);
+        }
         return STATUS_INSUFFICIENT_RESOURCES;
     }
+
+    // Writing starts again after a pause: the PC may have slept in between
+    Status = RfsdCheckDisk(Vcb);
 
     for (i = 0; NT_SUCCESS(Status) && i < Vcb->ReplayCount; i++) {
         Status = RfsdReadDisk(Vcb, (ULONGLONG) Vcb->Replay[i].JournalBlock * Vcb->BlockSize, Vcb->BlockSize, Buffer, FALSE);

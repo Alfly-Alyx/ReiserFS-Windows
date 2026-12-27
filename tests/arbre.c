@@ -901,5 +901,30 @@ static int check_many(const char *image, const char *fsck)
     MUST(check_tree("presque plein"));
     if (k_stop() < 0 || !fsck_now(fsck, "fin")) return 1;
     printf("  gros fichier, trou et disque plein : corrects ; blocs libres %lu au depart, %lu a la fin\n", start, k_free());
+
+    /* Pendant que le PC dort, un autre systeme monte le volume : plus rien n'est ecrit */
+    for (turn = 0; turn < 2; turn++) {
+        unsigned char *header = Memory + (unsigned __int64) (U32(Memory + 65536 + 12) + U32(Memory + 65536 + 20)) * 4096, *after;
+        MUST(k_mount() && k_start() >= 0);
+        TRY(k_create(root, "avant", 0, 16, key));
+        TRY(k_write(key[0], key[1], 0, data, 100, 16));
+        if (turn == 0) header[8]++;                                 /* numero de montage du journal */
+        else { TRY(k_sync()); Memory[65536 + 50] ^= 3; }            /* seulement le superbloc */
+        k_sleep();
+        after = malloc(MemorySize);
+        MUST(after);
+        memcpy(after, Memory, MemorySize);
+        MUST(k_write(key[0], key[1], 0, data, 100, 17) < 0);
+        MUST(k_create(root, "apres", 0, 17, key) < 0);
+        MUST(k_optimize(3) < 0);
+        MUST(k_trim() < 0);
+        MUST(k_sync() < 0 && k_stop() < 0 && k_start() < 0);
+        MUST(!memcmp(after, Memory, MemorySize));
+        free(after);
+        MUST(k_mount() && k_start() >= 0);                          /* monte de nouveau, il s'ecrit */
+        if (k_lookup(root, "avant", key) >= 0) TRY(k_remove(root, "avant", 18));
+        MUST(check_tree("apres la veille") && k_stop() >= 0 && fsck_now(fsck, "apres la veille"));
+    }
+    printf("  volume modifie pendant la veille : plus rien n'est ecrit avant un nouveau montage\n");
     return 0;
 }
