@@ -199,6 +199,21 @@ static void dismount(const WCHAR *name)
 	CloseHandle(volume);
 }
 
+/* Le pilote a rencontre un defaut, ou reiserfsck a laisse sa marque : le volume reste en lecture seule. */
+static BOOL is_dirty(const WCHAR *name)
+{
+	HANDLE volume = open_volume(name, GENERIC_READ);
+	DWORD n;
+	ULONG state = 0;
+	BOOL ok;
+
+	if (volume == INVALID_HANDLE_VALUE)
+		return FALSE;
+	ok = DeviceIoControl(volume, FSCTL_IS_VOLUME_DIRTY, NULL, 0, &state, sizeof(state), &n, NULL);
+	CloseHandle(volume);
+	return ok && (state & VOLUME_IS_DIRTY);
+}
+
 /*
  * chkdsk ne regarde que *status : toujours rempli. Rien n'est ecrit sans fix, quelles que soient les options.
  * De celles-ci, seule /x sert ; /v, /r et les autres n'ont pas d'equivalent dans reiserfsck.
@@ -208,6 +223,7 @@ __declspec(dllexport) BOOL WINAPI ChkdskEx(PVOLCHK_STRING volume, PVOID message,
 	WCHAR arguments[256];
 	DWORD rc;
 	int code;
+	BOOL dirty;
 
 	(void)message;
 	if (status)
@@ -224,12 +240,14 @@ __declspec(dllexport) BOOL WINAPI ChkdskEx(PVOLCHK_STRING volume, PVOID message,
 		SetLastError(rc);
 		return FALSE;
 	}
+	dirty = is_dirty(volume->String);
 	if (fix && options && (options->Flags & CHKDSK_DISMOUNT))
 		dismount(volume->String);
 	/* reiserfsck --fix-fixable rend FSCK_FIXED meme s'il n'a rien trouve : seul --check dit si le volume etait sain. */
 	swprintf_s(arguments, _countof(arguments), L"--check --yes --quiet %s", volume->String);
 	code = run(L"reiserfsck.exe", arguments, FALSE);
-	if (fix && code == FSCK_FIXABLE) {
+	/* Un journal illisible ou la marque seule passent --check : la reparation les efface, et remonte le volume. */
+	if (fix && (code == FSCK_FIXABLE || (code == FSCK_OK && dirty))) {
 		swprintf_s(arguments, _countof(arguments), L"--fix-fixable --yes --quiet %s", volume->String);
 		code = run(L"reiserfsck.exe", arguments, TRUE);
 	}
