@@ -62,7 +62,15 @@ typedef __u16 RFSD_KEY_VERSION;
 
 #include <ntdddisk.h>
 
-#pragma pack(1)
+// The structures read from disk are packed in reiserfs.h.  The structures below only exist
+// in memory and contain kernel objects, so they must keep their natural alignment.
+C_ASSERT(sizeof(RFSD_SUPER_BLOCK) == 76);
+C_ASSERT(sizeof(RFSD_INODE) == 44);
+C_ASSERT(sizeof(RFSD_BLOCK_HEAD) == 24);
+C_ASSERT(sizeof(RFSD_DENTRY_HEAD) == 16);
+C_ASSERT(sizeof(RFSD_ITEM_HEAD) == 24);
+C_ASSERT(sizeof(RFSD_KEY_ON_DISK) == 16);
+C_ASSERT(sizeof(RFSD_DISK_NODE_REF) == 8);
 
 /* DEBUG ****************************************************************/
 #if DBG
@@ -826,8 +834,6 @@ typedef struct _RFSD_BDL {
     ULONG        Length;
     PIRP         Irp;
 } RFSD_BDL, *PRFSD_BDL;
-
-#pragma pack()
 
 
 /* FUNCTIONS DECLARATION *****************************************************/
