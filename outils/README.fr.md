@@ -7,7 +7,7 @@ Portage de `mkreiserfs` (formatage) et `reiserfsck` (vérification et réparatio
 - `reiserfsprogs/` : sources d'origine. Le premier commit les importe sans changement ; les suivants montrent chaque adaptation.
 - `windows/` : couche de compatibilité et script de compilation.
 
-**Pas encore essayé sur un vrai volume.** Les tests ne portent que sur des images. Le code pour les volumes (`X:`, à lancer en administrateur) est écrit :
+**Pas encore essayé sur un vrai disque.** Les tests portent sur des images, et sur des disques virtuels sous Windows Server 2022. Le code pour les volumes (`X:`, à lancer en administrateur) est écrit :
 
 - un volume n'est ouvert en écriture qu'après verrouillage ; s'il est utilisé, rien n'est écrit ;
 - les disques entiers (`\\.\PhysicalDriveN`) et le volume de Windows sont refusés.
@@ -27,7 +27,7 @@ outils\windows\out\reiserfsck.exe --check image.img
 - `reiserfsck --check X:` contrôle sans rien écrire ;
 - `reiserfsck --fix-fixable X:` répare les erreurs simples.
 
-`urfsd.dll` fait la même chose avec sa fonction `ChkdskEx`, qui suit l'interface de ce module commun (`volformat/volchk.h`, publié par VolFormat mais pas encore déclaré définitif). Avec `chkdsk /x`, un volume utilisé est démonté avant la réparation. Pas encore essayé à travers le module. Elle contrôle d'abord, en lecture seule, que le volume est bien du ReiserFS et qu'il ne porte pas la marque d'un autre système. Sinon elle rend la main sans rien écrire. `--rebuild-tree` reste à lancer à la main.
+`urfsd.dll` fait la même chose avec sa fonction `ChkdskEx`, qui suit l'interface de ce module commun (`volformat/volchk.h`, publié par VolFormat mais pas encore déclaré définitif). Avec `chkdsk /x`, un volume utilisé est démonté avant la réparation. Essayé sous Windows Server 2022 à travers une version d'essai du module : `chkdsk` signale une erreur et `chkdsk /F /X` la répare. Elle contrôle d'abord, en lecture seule, que le volume est bien du ReiserFS et qu'il ne porte pas la marque d'un autre système. Sinon elle rend la main sans rien écrire. `--rebuild-tree` reste à lancer à la main.
 
 `format`, lui, charge bien `urfsd.dll`, qui doit être dans `System32` :
 
