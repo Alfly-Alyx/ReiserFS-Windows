@@ -1597,7 +1597,7 @@ int reiserfs_iterate_dir(reiserfs_filsys_t fs,
 			    get_deh_offset(deh) == DOT_DOT_OFFSET)
 				continue;
 
-			name = tp_item_body(&path) + get_deh_location(deh);
+			name = (char *)tp_item_body(&path) + get_deh_location(deh);
 			name_len = entry_length(ih, deh, i);
 			if (!name[name_len - 1])
 				name_len = strlen(name);
@@ -1631,7 +1631,9 @@ fail:
 	return ret;
 }
 
+#ifndef _WIN32
 void __attribute__ ((constructor)) init(void)
 {
 	initialize_reiserfs_error_table();
 }
+#endif

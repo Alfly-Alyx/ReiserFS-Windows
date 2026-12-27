@@ -18,7 +18,7 @@
 
 #define id_map_interval(map, id)	(map->index + (id / BM_INTERVAL))
 
-#define id_map_local_count(interval)	(interval + BM_SIZE)
+#define id_map_local_count(interval)	((char *)(interval) + BM_SIZE)
 
 /*
 typedef struct sb_id_map {

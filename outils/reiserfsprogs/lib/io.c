@@ -542,7 +542,7 @@ void init_rollback_file(char *rollback_file, unsigned int *blocksize,
 
 	stat(rollback_file, &buf);
 
-	s_rollback_file = fopen(rollback_file, "w+");
+	s_rollback_file = fopen(rollback_file, "w+b");
 	if (s_rollback_file == NULL) {
 		fprintf(stderr,
 			"Cannot create file %s, work without a rollback file\n",
@@ -597,14 +597,15 @@ int open_rollback_file(char *rollback_file, FILE * log)
 		return -1;
 	}
 
-	s_rollback_file = fopen(rollback_file, "r+");
+	s_rollback_file = fopen(rollback_file, "r+b");
 	if (s_rollback_file == NULL) {
 		fprintf(stderr, "Cannot open file (%s)\n", rollback_file);
 		return -1;
 	}
 
 	fread(string, 28, 1, s_rollback_file);
-	if (!strcmp(string, ROLLBACK_FILE_START_MAGIC)) {
+	/* the test was inverted: any file was accepted */
+	if (memcmp(string, ROLLBACK_FILE_START_MAGIC, 28)) {
 		fprintf(stderr,
 			"Specified file (%s) does not look like a rollback file\n",
 			rollback_file);

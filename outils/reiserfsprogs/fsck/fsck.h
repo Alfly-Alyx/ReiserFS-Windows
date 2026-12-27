@@ -471,15 +471,15 @@ void stage_report(int, reiserfs_filsys_t );
 /*pass1: rebuild super block*/
 void rebuild_sb(reiserfs_filsys_t fs, char *filename, struct fsck_data *data);
 
-#define fsck_log(fmt, list...) \
+#define fsck_log(fmt, ...) \
 {\
 if (!fsck_silent (fs))\
-    reiserfs_warning (fsck_log_file (fs), fmt, ## list);\
+    reiserfs_warning (fsck_log_file (fs), fmt, ## __VA_ARGS__);\
 }
 
-#define fsck_progress(fmt, list...) \
+#define fsck_progress(fmt, ...) \
 {\
-reiserfs_warning (fsck_progress_file(fs), fmt, ## list);\
+reiserfs_warning (fsck_progress_file(fs), fmt, ## __VA_ARGS__);\
 fflush (fsck_progress_file(fs));\
 }
 
@@ -494,8 +494,8 @@ void one_less_corruption(reiserfs_filsys_t fs, int kind);
 #define one_less_corruption(fs,kind) fsck_check_stat (fs)->kind##_corruptions--
 */
 
-#define fsck_exit(fmt, list...) \
+#define fsck_exit(fmt, ...) \
 {\
-reiserfs_warning (fsck_progress_file(fs), fmt, ## list);\
+reiserfs_warning (fsck_progress_file(fs), fmt, ## __VA_ARGS__);\
 exit (EXIT_USER);\
 }

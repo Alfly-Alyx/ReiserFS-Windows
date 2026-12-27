@@ -16,6 +16,7 @@
 #  include <uuid/uuid.h>
 #endif
 
+#ifndef _WIN32
 #ifndef HAVE_REGISTER_PRINTF_SPECIFIER
 #define register_printf_specifier(x, y, z) register_printf_function(x, y, z)
 static int arginfo_ptr(const struct printf_info *info, size_t n, int *argtypes)
@@ -32,6 +33,8 @@ static int arginfo_ptr(const struct printf_info *info, size_t n,
 	}
 	return 1;
 }
+
+#endif
 
 #define FPRINTF \
     if (len == -1) {\
@@ -189,11 +192,38 @@ static int print_sd_uuid(FILE * stream,
 #endif
 }
 
+#ifdef _WIN32
+int win_custom_printf(FILE * stream, char spec, const struct printf_info *info,
+		      const void *const *args)
+{
+	switch (spec) {
+	case 'K':
+		return print_short_key(stream, info, args);
+	case 'k':
+		return print_key(stream, info, args);
+	case 'H':
+		return print_item_head(stream, info, args);
+	case 'b':
+		return print_block_head(stream, info, args);
+	case 'y':
+		return print_disk_child(stream, info, args);
+	case 'M':
+		return print_sd_mode(stream, info, args);
+	case 'U':
+		return print_sd_uuid(stream, info, args);
+	}
+	return -1;
+}
+#endif
+
 void reiserfs_warning(FILE * fp, const char *fmt, ...)
 {
+#ifndef _WIN32
 	static int registered = 0;
+#endif
 	va_list args;
 
+#ifndef _WIN32
 	if (!registered) {
 		registered = 1;
 
@@ -205,6 +235,7 @@ void reiserfs_warning(FILE * fp, const char *fmt, ...)
 		register_printf_specifier('M', print_sd_mode, arginfo_ptr);
 		register_printf_specifier('U', print_sd_uuid, arginfo_ptr);
 	}
+#endif
 
 	va_start(args, fmt);
 	vfprintf(fp, fmt, args);

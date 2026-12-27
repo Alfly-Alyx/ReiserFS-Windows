@@ -9,9 +9,9 @@
 #    include <uuid/uuid.h>
 #endif
 
-#define fsck_conditional_log(sb_found, fmt, list...) {	\
+#define fsck_conditional_log(sb_found, fmt, ...) {	\
     if (sb_found)					\
-    	fsck_log(fmt, ## list);				\
+    	fsck_log(fmt, ## __VA_ARGS__);			\
 }
 
 static int what_fs_version(void)

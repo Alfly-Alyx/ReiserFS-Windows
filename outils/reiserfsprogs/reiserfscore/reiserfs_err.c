@@ -36,6 +36,18 @@ static struct et_list link = { 0, 0 };
 void initialize_reiserfs_error_table_r(struct et_list **list);
 void initialize_reiserfs_error_table(void);
 
+#ifdef _WIN32
+struct et_list *_et_list;
+
+/* long fait 32 bits sous Windows : le code et la base sont tronques de la meme facon. */
+const char *error_message(long code)
+{
+    long n = (long)et_reiserfs_error_table.base - code;	/* codes decroissants */
+
+    return n >= 0 && n < et_reiserfs_error_table.n_msgs ? text[n] : strerror(code);
+}
+#endif
+
 void initialize_reiserfs_error_table(void) {
     initialize_reiserfs_error_table_r(&_et_list);
 }

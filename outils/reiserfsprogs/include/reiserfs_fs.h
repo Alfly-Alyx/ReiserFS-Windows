@@ -35,6 +35,10 @@
 #include <linux/types.h>
 #include "swab.h"
 
+#ifdef _WIN32
+#pragma pack(push, 1)
+#endif
+
 typedef __u16 __bitwise __le16;
 typedef __u32 __bitwise __le32;
 typedef __u64 __bitwise __le64;
@@ -992,11 +996,11 @@ struct disk_child {
 #define set_dc_child_size(dc,val)	set_le16 (dc, dc2_size, val)
 
 #define set_dc(dc, size, blocknr)	\
-({					\
+do {					\
     set_dc_child_blocknr(dc, blocknr);	\
     set_dc_child_size(dc, size);	\
     set_le16(dc, dc2_reserved, 0);	\
-})
+} while (0)
 
 /* Get disk child by buffer header and position in the tree node. */
 #define B_N_CHILD(p_s_bh,n_pos)  ((struct disk_child *)\
@@ -1613,6 +1617,10 @@ static inline void set_key_type_v2(struct reiserfs_key *key, __u32 type)
 	__u64 type64 = type;
 	v2->v = (v2->v & cpu_to_le64(~0ULL >> 4)) | cpu_to_le64(type64 << 60);
 }
+#ifdef _WIN32
+#pragma pack(pop)
+#endif
+
 #endif
 
 /*

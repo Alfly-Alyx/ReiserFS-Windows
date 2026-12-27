@@ -79,7 +79,7 @@ __wsum csum_partial(const void *buff, int len, __wsum wsum)
 	return (__force __wsum)result;
 }
 
-inline __u32 reiserfs_xattr_hash(const char *msg, int len)
+__u32 reiserfs_xattr_hash(const char *msg, int len)
 {
 	return csum_partial(msg, len, 0);
 }
@@ -93,7 +93,7 @@ int reiserfs_check_xattr(const void *body, int len)
 	if (len < hdrsz)
 		return -EINVAL;
 
-	hash = reiserfs_xattr_hash(body + hdrsz, len - hdrsz);
+	hash = reiserfs_xattr_hash((const char *)body + hdrsz, len - hdrsz);
 	disk_hash = le32_to_cpu(xah->h_hash);
 	return xah->h_magic == cpu_to_le32(REISERFS_XATTR_MAGIC) &&
 	      (disk_hash == hash || from32to16(disk_hash) == hash);

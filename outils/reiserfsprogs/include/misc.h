@@ -238,7 +238,9 @@ static inline Type misc_device_##Field(const char *device)		\
 STAT_FIELD(mode, mode_t);
 STAT_FIELD(rdev, dev_t);
 STAT_FIELD(size, off_t);
+#ifndef _WIN32
 STAT_FIELD(blocks, blkcnt_t);
+#endif
 
 __u16 mask16(int from, int count);
 __u32 mask32(int from, int count);

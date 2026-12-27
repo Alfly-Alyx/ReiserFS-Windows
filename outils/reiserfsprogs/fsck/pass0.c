@@ -586,7 +586,7 @@ static int verify_directory_item(reiserfs_filsys_t fs, struct buffer_head *bh,
 
 }
 
-static __inline__ int does_it_fit_into_dev(__u64 offset, __u64 fs_size)
+static inline int does_it_fit_into_dev(__u64 offset, __u64 fs_size)
 {
 /*
    Count of unformatted pointers - offset / blocksize

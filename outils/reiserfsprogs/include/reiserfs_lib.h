@@ -406,18 +406,18 @@ void print_journal_params(FILE * fp, struct journal_params *jp);
 char *get_reiserfs_version(__u16 version);
 int can_we_format_it(const char *device_name, int force);
 
-#define reiserfs_panic(fmt, list...) \
+#define reiserfs_panic(fmt, ...) \
 {\
 	fflush (stdout);\
 	fprintf (stderr, "%s %d %s\n", __FILE__, __LINE__, __FUNCTION__);\
-	reiserfs_warning (stderr, (const char *)fmt, ## list);\
+	reiserfs_warning (stderr, (const char *)fmt, ## __VA_ARGS__);\
         reiserfs_warning (stderr, "\n" );\
         abort ();\
 }
-#define reiserfs_exit(val, fmt, list...) \
+#define reiserfs_exit(val, fmt, ...) \
 {\
 	fflush (stdout);\
-	reiserfs_warning (stderr, (const char *)fmt, ## list);\
+	reiserfs_warning (stderr, (const char *)fmt, ## __VA_ARGS__);\
         reiserfs_warning (stderr, "\n" );\
         exit (val);\
 }

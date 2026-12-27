@@ -579,6 +579,10 @@ int main(int argc, char **argv)
 	long error;
 
 	program_name = strrchr(argv[0], '/');
+#ifdef _WIN32
+	if (!program_name)
+		program_name = strrchr(argv[0], '\\');
+#endif
 
 	if (program_name)
 		program_name++;

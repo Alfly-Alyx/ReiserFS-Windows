@@ -40,7 +40,11 @@ static unsigned long indirect_to_direct(struct reiserfs_path *path, __u64 len,
 	struct buffer_head *unfm_bh = NULL;
 	struct item_head ins_ih;
 	char *buf;
+#ifdef _WIN32
+	char *bad_drct = _alloca(fs->fs_blocksize);
+#else
 	char bad_drct[fs->fs_blocksize];
+#endif
 
 	/* direct item to insert */
 	memset(&ins_ih, 0, sizeof(ins_ih));
@@ -765,7 +769,7 @@ static void direct2indirect2(unsigned long unfm, struct reiserfs_path *path)
 		/* look for first part of tail */
 		pathrelse(path);
 		set_offset(file_format, &key,
-			   (get_offset(&key) & ~(fs->fs_blocksize - 1)) + 1);
+			   (get_offset(&key) & ~((__u64)fs->fs_blocksize - 1)) + 1);
 		if (reiserfs_search_by_key_4(fs, &key, path) != ITEM_FOUND)
 			die("direct2indirect: can not find first part of tail");
 	}

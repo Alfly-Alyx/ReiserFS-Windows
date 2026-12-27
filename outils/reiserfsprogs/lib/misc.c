@@ -156,6 +156,8 @@ void freemem(void *vp)
 
 typedef int (*func_t) (const char *);
 
+#ifndef _WIN32		/* win_compat.c */
+
 /* Lookup the @file in the @mntfile. @file is mntent.mnt_fsname if @fsname
    is set; mntent.mnt_dir otherwise. Return the mnt entry from the @mntfile.
 
@@ -345,6 +347,8 @@ int misc_device_mounted(const char *device)
 	return hasmntopt(mnt, MNTOPT_RO) ? MF_RO : MF_RW;
 }
 
+#endif /* _WIN32 */
+
 static char buf1[100];
 static char buf2[100];
 
@@ -440,6 +444,7 @@ void print_how_far(FILE * fp,
 	fflush(fp);
 }
 
+#ifndef _WIN32		/* win_compat.c */
 #if defined(__linux__) && defined(_IOR) && !defined(BLKGETSIZE64)
 /* Note! Despite this call being called with *64, it must be encoded to
  * return only sizeof(size_t), since in earlier kernel versions it was
@@ -532,6 +537,8 @@ unsigned long count_blocks(const char *filename, int blocksize)
 	close(fd);
 	return (low + 1) * MAX_BS / MAX_BS / blocksize;
 }
+
+#endif /* _WIN32 */
 
 /* there are masks for certain bits  */
 __u16 mask16(int from, int count)
@@ -645,14 +652,17 @@ void blocklist__insert_in_position(void *elem, void **base, __u32 * count,
 				  BLOCKLIST__ELEMENT_NUMBER * elem_size);
 
 	if (*position < *count) {
-		memmove(*base + (*position + 1),
-			*base + (*position), (*count - *position) * elem_size);
+		/* the offsets were in bytes instead of elements */
+		memmove((char *)*base + (size_t)(*position + 1) * elem_size,
+			(char *)*base + (size_t)*position * elem_size,
+			(size_t)(*count - *position) * elem_size);
 	}
 
-	memcpy(*base + (char)*position * elem_size, elem, elem_size);
+	memcpy((char *)*base + (size_t)*position * elem_size, elem, elem_size);
 	*count += 1;
 }
 
+#ifndef _WIN32		/* win_compat.c */
 /* 0 - dma is not supported, scsi or regular file */
 /* 1 - xt drive                                   */
 /* 2 - ide drive */
@@ -798,6 +808,8 @@ void clean_after_dma_check(int fd, dma_info_t *dma_info)
 	if (dma_info->fd && fd != dma_info->fd)
 		close(dma_info->fd);
 }
+
+#endif /* _WIN32 */
 
 int user_confirmed(FILE * fp, const char *q, const char *yes)
 {
