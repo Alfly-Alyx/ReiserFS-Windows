@@ -226,8 +226,13 @@ __declspec(dllexport) BOOL WINAPI ChkdskEx(PVOLCHK_STRING volume, PVOID message,
 	}
 	if (fix && options && (options->Flags & CHKDSK_DISMOUNT))
 		dismount(volume->String);
-	swprintf_s(arguments, _countof(arguments), L"%s --yes --quiet %s", fix ? L"--fix-fixable" : L"--check", volume->String);
-	code = run(L"reiserfsck.exe", arguments, fix);
+	/* reiserfsck --fix-fixable rend FSCK_FIXED meme s'il n'a rien trouve : seul --check dit si le volume etait sain. */
+	swprintf_s(arguments, _countof(arguments), L"--check --yes --quiet %s", volume->String);
+	code = run(L"reiserfsck.exe", arguments, FALSE);
+	if (fix && code == FSCK_FIXABLE) {
+		swprintf_s(arguments, _countof(arguments), L"--fix-fixable --yes --quiet %s", volume->String);
+		code = run(L"reiserfsck.exe", arguments, TRUE);
+	}
 	if (code == FSCK_OK || (fix && (code == FSCK_FIXED || code == FSCK_REBOOT))) {
 		if (status)
 			*status = code == FSCK_OK ? VOLCHK_CLEAN : VOLCHK_FIXED;
