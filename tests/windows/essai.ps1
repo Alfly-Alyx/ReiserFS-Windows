@@ -19,6 +19,12 @@ public static class Vol {
   [StructLayout(LayoutKind.Sequential)] public struct I { public uint Length, Options; }
   [DllImport("ntdll")] static extern int NtQuerySystemInformation(int c, ref I i, int n, out int r);
   public static uint Integrite() { var i = new I(); i.Length = 8; int r; return NtQuerySystemInformation(103, ref i, 8, out r) < 0 ? 0 : i.Options; }
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  [StructLayout(LayoutKind.Sequential, Pack=4)] struct BHFI { public uint Attributs; public long C, A, W; public uint Serie, TailleH, TailleB, Liens, IdH, IdB; }
+  [DllImport("kernel32", SetLastError=true)] static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle h, out BHFI i);
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle h, StringBuilder b, uint n, uint f);
+  public static string Identite(string p) { using (var h = CreateFileW(p, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) { BHFI i; return GetFileInformationByHandle(h, out i) ? i.Liens + " liens, fichier " + i.IdH.ToString("x") + ":" + i.IdB.ToString("x") : "erreur " + Marshal.GetLastWin32Error(); } }
+  public static string Final(string p) { using (var h = CreateFileW(p, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) { var b = new StringBuilder(1000); return GetFinalPathNameByHandleW(h, b, 1000, 2) > 0 ? b.ToString() : "erreur " + Marshal.GetLastWin32Error(); } }
   public static string Systeme(string racine) { var f = new StringBuilder(261); uint s, m, fl; return GetVolumeInformationW(racine, null, 0, out s, out m, out fl, f, 261) ? f.ToString() : "erreur " + Marshal.GetLastWin32Error(); }
 }
 '@
@@ -109,7 +115,7 @@ $manque = @($attendus.Values | Where-Object { $vus -cnotcontains $_.Nom })
 Verifie "la racine montre les $($attendus.Count) noms" ($vus.Count -eq $attendus.Count -and -not $manque) "$($vus.Count) vus ; manquent : $(($manque | ForEach-Object Nom) -join ', ')"
 $faux = @()
 foreach ($a in $attendus.Values) {
-    if (($a.Mode -shr 12) -eq 4) { continue }
+    if (($a.Mode -shr 12) -in 4, 10) { continue }     # dossiers, et liens essayes plus bas
     try {
         $lu = [IO.File]::ReadAllBytes($r + $a.Nom)
         if ([Convert]::ToBase64String($lu) -ne [Convert]::ToBase64String([IO.File]::ReadAllBytes("$t\images\noms\$($a.Objet).bin"))) { $faux += "$($a.Nom) : contenu" }
@@ -119,6 +125,33 @@ Verifie 'chaque fichier rend son contenu' (-not $faux) ($faux -join ' ; ')
 Verifie 'un sous-dossier se lit' ([IO.File]::ReadAllText($r + 'dossier\dedans') -eq 'simple')
 $ecrit = try { [IO.File]::WriteAllText($r + 'nouveau', 'x'); $true } catch { $false }
 Verifie 'le volume refuse les ecritures' (-not $ecrit)
+
+Note '[liens] symboliques et physiques'
+function Lu($chemin) { try { [IO.File]::ReadAllText($r + $chemin) } catch { "erreur : $($_.Exception.InnerException.Message)" } }
+foreach ($x in @('relatif', 'un'), @('vers dedans', 'simple'), @('vers dossier\dedans', 'simple'), @('double\dedans', 'simple'), @('rond\dedans', 'simple')) {
+    $v = Lu $x[0]; Verifie "$($x[0]) mene a sa cible" ($v -eq $x[1]) $v
+}
+foreach ($x in 'absolu', 'casse', 'boucle1', 'boucle1\x', 'sort', 'long') {
+    $v = Lu $x; Verifie "$x est refuse proprement" ($v -like 'erreur*') $v; Note "         $v"
+}
+foreach ($x in @('relatif', 'Makefile', $false), @('absolu', '\usr\share\doc', $false), @('sort', '..\..\dehors', $false), @('vers dossier', 'dossier', $true), @('double', 'vers dossier', $true)) {
+    $i = Get-Item -LiteralPath ($r + $x[0]) -Force
+    Verifie "$($x[0]) est un lien vers $($x[1])" ($i.LinkType -eq 'SymbolicLink' -and "$($i.Target)" -like "*$($x[1])" -and $i.PSIsContainer -eq $x[2]) "$($i.LinkType) $($i.Target) dossier=$($i.PSIsContainer) $($i.Attributes)"
+}
+$o = Lance 'cmd.exe' @('/c', "cd /d $r && dir")
+$o -split "`n" | Where-Object { $_ -match 'SYMLINK' }
+Verifie 'dir montre les liens' (($o -split "`n" | Where-Object { $_ -match '<SYMLINK' }).Count -eq 8 -and ($o -split "`n" | Where-Object { $_ -match '<SYMLINKD>' }).Count -eq 3)
+$o = Lance 'cmd.exe' @('/c', "cd /d $r && type relatif && cd `"vers dossier`" && type dedans && type ..\makefile")
+Verifie 'depuis le dossier courant' ($o -match 'un' -and $o -match 'simple' -and $o -match 'deux') $o
+Lance 'fsutil.exe' @('reparsepoint', 'query', "${r}vers dossier")
+$n = 0; foreach ($x in 'nom1', 'nom2', 'NOM1') { $h = [Vol]::Identite($r + $x); Note "         $x : $h"; if ($h -like '3 liens*') { $n++ }; $id = if ($id) { $id } else { $h }; if ($h -ne $id) { $n = -9 } }
+Verifie 'trois noms, un seul fichier' ($n -eq 3)
+$v = [Vol]::Final($r + 'double\dedans'); Verifie 'nom complet du fichier atteint par un lien' ($v -like '*\dossier\dedans') $v
+New-Item -ItemType Directory -Force "$t\copie" | Out-Null
+$o = Lance 'robocopy.exe' @($r, "$t\copie", '/E', '/SL', '/R:0', '/W:0', '/NP', '/NFL', '/NDL', '/COPY:DT')
+Note "         $(($o -split "`n" | Where-Object { $_ -match 'Files|Dirs' }) -join ' ')"
+$i = Get-Item "$t\copie\relatif" -ErrorAction SilentlyContinue
+Verifie 'robocopy /SL recopie le lien' ($i.LinkType -eq 'SymbolicLink') "$($i.LinkType)"
 
 Note '[lettre] comme un disque NTFS'
 $o = Lance 'mountvol.exe' @("${l}:", '/D')
