@@ -1,0 +1,7 @@
+# Fichiers d'origine conservés octet pour octet
+sys/** -text
+COPYING.TXT -text
+DIRS -text
+install.txt -text
+readme.txt -text
+rfsd.reg -text

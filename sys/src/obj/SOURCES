@@ -1,0 +1,46 @@
+#
+# COPYRIGHT:        GNU GENERAL PUBLIC LICENSE VERSION 2
+# PROJECT:          ReiserFs file system driver for Windows NT/2000/XP/Vista.
+# FILE:             Sources
+# PURPOSE:          Build the driver.
+# PROGRAMMER:       Mark Piper, Matt Wu, Bo Brantén.
+# HOMEPAGE:         
+# UPDATE HISTORY: 
+#
+
+# Name and type of the output file:
+TARGETNAME=rfsd
+TARGETPATH=..\..\obj\$(DDKBUILDENV)
+TARGETTYPE=DRIVER
+
+INCLUDES=..\..\inc
+TARGETLIBS=$(TARGETPATH)\*\nlssup.lib
+
+# The source code:
+SOURCES=..\rfsd.rc \
+	..\blockio.c \
+	..\cleanup.c \
+	..\close.c \
+	..\cmcb.c \
+	..\create.c \
+	..\debug.c \
+	..\devctl.c \
+	..\dirctl.c \
+	..\dispatch.c \
+	..\except.c \
+	..\fastio.c \
+	..\fileinfo.c \
+	..\flush.c \
+	..\fsctl.c \
+	..\init.c \
+	..\lockctl.c \
+	..\memory.c \
+	..\misc.c \
+	..\nls.c \
+	..\pnp.c \
+	..\read.c \
+	..\rfsd.c \
+	..\rfsdblock.c \
+	..\shutdown.c \
+	..\volinfo.c \
+	..\write.c
