@@ -9,9 +9,9 @@ on:
         description: Branche a essayer
         default: integration/0.28
       etape:
-        description: "etat : lire les reglages de la machine ; essai : compiler, charger et lire"
+        description: "etat : lire les reglages de la machine ; essai : compiler, charger et lire ; ecriture : la meme chose, ecriture allumee"
         type: choice
-        options: [etat, essai]
+        options: [etat, essai, ecriture]
         default: etat
 
 permissions:
@@ -44,11 +44,11 @@ jobs:
           "signature_test=$([bool]($o -band 2))" >> $env:GITHUB_ENV
           exit 0
       - uses: actions/checkout@v4
-        if: inputs.etape == 'essai'
+        if: inputs.etape != 'etat'
         with:
           ref: ${{ inputs.branche }}
           persist-credentials: false
       - name: Essai
-        if: inputs.etape == 'essai'
+        if: inputs.etape != 'etat'
         shell: powershell
-        run: ./tests/windows/essai.ps1     # tout est ecrit dans le journal : aucun fichier n'est garde
+        run: ./tests/windows/essai.ps1 -Ecriture:$${{ inputs.etape == 'ecriture' }}     # tout est ecrit dans le journal : aucun fichier n'est garde
