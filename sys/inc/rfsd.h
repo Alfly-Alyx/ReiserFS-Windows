@@ -1028,7 +1028,8 @@ RfsdScanDir (IN PRFSD_VCB       Vcb,
          IN PRFSD_MCB           ParentMcb,				// Mcb of the directory to be scanned
          IN PUNICODE_STRING     FileName,				// Short file name (not necisarilly null-terminated!)
          IN OUT PULONG          Index,					// Offset (in bytes) of the dentry relative to the start of the directory listing
-         IN OUT PRFSD_DENTRY_HEAD rfsd_dir);			// Directory entry of the found item
+         IN OUT PRFSD_DENTRY_HEAD rfsd_dir,				// Directory entry of the found item
+         OUT PUNICODE_STRING    FoundName);				// Its name on the disk, to be freed by the caller
 
 NTSTATUS
 RfsdLookupFileName (

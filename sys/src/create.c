@@ -32,6 +32,7 @@ typedef struct _RFSD_SCANDIR_CALLBACK_CONTEXT {
 
 	OUT PRFSD_DENTRY_HEAD		pMatchingDentry;			/// If a matching dentry is found, the callback will fill this structure with it
 	OUT PULONG					pMatchingIndex;				/// Index of the matching entry (relative to all dentry spans for the directory)
+	OUT PUNICODE_STRING			pFoundName;					/// Its name on the disk, in a buffer that the callback allocates
 } RFSD_SCANDIR_CALLBACK_CONTEXT, *PRFSD_SCANDIR_CALLBACK_CONTEXT;
 
 #ifdef ALLOC_PRAGMA
@@ -56,6 +57,7 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
 {
     NTSTATUS        Status;
     UNICODE_STRING  FileName;
+    UNICODE_STRING  FoundName;
     PRFSD_MCB       Mcb = 0;
 
     RFSD_DENTRY_HEAD	DirectoryEntry;
@@ -170,9 +172,24 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
                             ParentMcb,
                             &FileName,
                             &off,			// <
-                            &(DirectoryEntry) );		// <
+                            &(DirectoryEntry),		// <
+                            &FoundName );
 
-                if (!NT_SUCCESS(Status)) {
+                // The node of a file has its name on the disk, however it was asked for
+                Mcb = NT_SUCCESS(Status) ? RfsdSearchMcb(Vcb, ParentMcb, &FoundName) : NULL;
+
+                if (Mcb) {
+                    ExFreePool(FoundName.Buffer);
+                    ParentMcb = Mcb;
+
+                    if (!IsFlagOn(Mcb->FileAttr, FILE_ATTRIBUTE_DIRECTORY)) {
+                        if (i < FullFileName->Length/2) {
+                            Status = STATUS_OBJECT_PATH_NOT_FOUND;
+                        }
+
+                        break;
+                    }
+                } else if (!NT_SUCCESS(Status)) {
 					// No such file (or an error occurred), so drop out.
                     bRun = FALSE;
 /*
@@ -196,6 +213,7 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
 						key.k_objectid = DirectoryEntry.deh_objectid;
 
                         if (!RfsdLoadInode(Vcb, &key, &in)) {
+                            ExFreePool(FoundName.Buffer);
                             Status = STATUS_OBJECT_NAME_NOT_FOUND;
                             break;
                         }
@@ -205,8 +223,9 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
                     }
 
                     SetFlag(ParentMcb->Flags, MCB_IN_USE);
-                    Mcb = RfsdAllocateMcb(Vcb, &FileName, FileAttr);
+                    Mcb = RfsdAllocateMcb(Vcb, &FoundName, FileAttr);
                     ClearFlag(ParentMcb->Flags, MCB_IN_USE);
+                    ExFreePool(FoundName.Buffer);
 
                     if (!Mcb) {
                         Status = STATUS_OBJECT_NAME_NOT_FOUND;
@@ -254,7 +273,8 @@ RfsdScanDir (IN PRFSD_VCB       Vcb,
          IN PRFSD_MCB           ParentMcb,				// Mcb of the directory to be scanned (which holds the ->Key of the directory)
          IN PUNICODE_STRING     FileName,				// Short file name (not necisarilly null-terminated!)
          IN OUT PULONG          Index,					// Offset (in bytes) of the dentry relative to the start of the directory listing
-         IN OUT PRFSD_DENTRY_HEAD rfsd_dir)				// Directory entry of the found item
+         IN OUT PRFSD_DENTRY_HEAD rfsd_dir,				// Directory entry of the found item
+         OUT PUNICODE_STRING    FoundName)				// Its name on the disk, whose case may differ.  The caller frees the buffer.
 {
     NTSTATUS                Status = STATUS_UNSUCCESSFUL;
 	RFSD_KEY_IN_MEMORY		DirectoryKey;
@@ -265,6 +285,8 @@ RfsdScanDir (IN PRFSD_VCB       Vcb,
 		DirectoryKey = ParentMcb->Key;
 		DirectoryKey.k_offset	= 0x1;
 		DirectoryKey.k_type		= RFSD_KEY_TYPE_v2_DIRENTRY;
+
+		RtlZeroMemory(FoundName, sizeof(*FoundName));
 
 		// Request that the filesystem tree be parsed, looking for FileName in directory spans belonging to DirectoryKey
 		{			
@@ -278,6 +300,7 @@ RfsdScanDir (IN PRFSD_VCB       Vcb,
 			
 			CallbackContext.pMatchingDentry		= rfsd_dir;
 			CallbackContext.pMatchingIndex		= Index;
+			CallbackContext.pFoundName			= FoundName;
 
 			Status = RfsdParseFilesystemTree(Vcb, &DirectoryKey, Vcb->SuperBlock->s_root_block, &RfsdScanDirCallback, &CallbackContext);
 
@@ -287,11 +310,18 @@ RfsdScanDir (IN PRFSD_VCB       Vcb,
 			}
 			else if (Status == STATUS_SUCCESS)
 			{
-				Status = STATUS_NO_SUCH_FILE;
+				// Without the exact name, the one that only differs by case is used
+				Status = FoundName->Buffer ? STATUS_SUCCESS : STATUS_NO_SUCH_FILE;
 			}
 			else
 			{
 				Status = STATUS_UNSUCCESSFUL;
+			}
+
+			if (!NT_SUCCESS(Status) && FoundName->Buffer)
+			{
+				ExFreePool(FoundName->Buffer);
+				FoundName->Buffer = NULL;
 			}
 		}
 
@@ -1391,7 +1421,7 @@ RfsdScanDirCallback(
 
     PAGED_CODE();
 
-	InodeFileName.Buffer = NULL;
+	RtlZeroMemory(&InodeFileName, sizeof(InodeFileName));
 
 	RfsdPrint((DBG_FUNC, __FUNCTION__ " invoked on block %i\n", BlockNumber));
 
@@ -1428,6 +1458,7 @@ RfsdScanDirCallback(
 		// Allocate the unicode filename buffer
 	    InodeFileName.Buffer = ExAllocatePoolWithTag(PagedPool, (RFSD_NAME_LEN + 1) * 2, RFSD_POOL_TAG);
 		if (!InodeFileName.Buffer) { Status = STATUS_INSUFFICIENT_RESOURCES; __leave; }
+		InodeFileName.MaximumLength = (RFSD_NAME_LEN + 1) * 2;
 
 
 		while (!bFound && (idxDentryInSpan < pDirectoryItemHeader->u.ih_entry_count) ) {
@@ -1488,10 +1519,25 @@ RfsdScanDirCallback(
                     &InodeFileName,
                     TRUE ))  {
 				// This entry MATCHED!  Copy the matching dentry into the output field on the context
-                bFound = TRUE;
-				
-				*(pCallbackContext->pMatchingIndex) = (pCallbackContext->idxCurrentDentry * sizeof(RFSD_DENTRY_HEAD));
-                RtlCopyMemory(pCallbackContext->pMatchingDentry, pCurrentDentry, sizeof(RFSD_DENTRY_HEAD));				
+				// "Makefile" and "makefile" may both exist: the first one that matches is only kept
+				// until the exact name is found.
+                bFound = !RtlCompareUnicodeString(pCallbackContext->pTargetFilename, &InodeFileName, FALSE);
+
+				if (bFound || !pCallbackContext->pFoundName->Buffer) {
+					PWCHAR Name = ExAllocatePoolWithTag(PagedPool, InodeFileName.Length + sizeof(WCHAR), RFSD_POOL_TAG);
+					if (!Name) { Status = STATUS_INSUFFICIENT_RESOURCES; __leave; }
+
+					RtlCopyMemory(Name, InodeFileName.Buffer, InodeFileName.Length);
+					Name[InodeFileName.Length / sizeof(WCHAR)] = 0;
+					if (pCallbackContext->pFoundName->Buffer) { ExFreePool(pCallbackContext->pFoundName->Buffer); }
+					pCallbackContext->pFoundName->Buffer = Name;
+					pCallbackContext->pFoundName->Length = InodeFileName.Length;
+					pCallbackContext->pFoundName->MaximumLength = InodeFileName.Length + sizeof(WCHAR);
+
+					*(pCallbackContext->pMatchingIndex) = (pCallbackContext->idxCurrentDentry * sizeof(RFSD_DENTRY_HEAD));
+					RtlCopyMemory(pCallbackContext->pMatchingDentry, pCurrentDentry, sizeof(RFSD_DENTRY_HEAD));
+				}
+				if (!bFound) { goto ProcessNextEntry; }
                 
                 RfsdPrint(( DBG_INFO, __FUNCTION__ ": Found: Name=%S Key=%xh,%xh\n",
                             InodeFileName.Buffer, pCurrentDentry->deh_dir_id, pCurrentDentry->deh_objectid ));

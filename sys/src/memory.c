@@ -745,7 +745,11 @@ RfsdAllocateMcb (PRFSD_VCB Vcb, PUNICODE_STRING FileName, ULONG FileAttr)
     
     if (Mcb == NULL) {
         Mcb = (PRFSD_MCB) ExAllocatePoolWithTag(PagedPool, sizeof(RFSD_MCB), RFSD_POOL_TAG);
-        
+
+        if (!Mcb) {
+            return NULL;
+        }
+
         RtlZeroMemory(Mcb, sizeof(RFSD_MCB));
         
         SetFlag(Mcb->Flags, MCB_FROM_POOL);
@@ -753,10 +757,6 @@ RfsdAllocateMcb (PRFSD_VCB Vcb, PUNICODE_STRING FileName, ULONG FileAttr)
         RtlZeroMemory(Mcb, sizeof(RFSD_MCB));
     }
     
-    if (!Mcb) {
-        return NULL;
-    }
-
     Mcb->Identifier.Type = RFSDMCB;
     Mcb->Identifier.Size = sizeof(RFSD_MCB);
 
@@ -991,9 +991,10 @@ RfsdSearchMcb(  PRFSD_VCB Vcb,
     PAGED_CODE();
 
     while (TmpMcb) {
+        // Two names that differ only by case are two files
         if (!RtlCompareUnicodeString(
                     &(TmpMcb->ShortName),
-                    FileName, TRUE ))
+                    FileName, FALSE ))
             break;
 
         TmpMcb = TmpMcb->Next;

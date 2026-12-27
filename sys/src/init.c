@@ -178,12 +178,12 @@ RfsdQueryParameters( IN PUNICODE_STRING  RegistryPath)
 
         if (!NT_SUCCESS(Status)) {
             RfsdPrint((DBG_USER, "RfsdQueryParameters: Wrong CodePage ...\n"));
-            RtlCopyMemory(&(RfsdGlobal->CodePage.AnsiName[0]),"default\0", 8);
+            RtlCopyMemory(&(RfsdGlobal->CodePage.AnsiName[0]),"utf8", sizeof("utf8"));
         }
 
     } else {
-        RfsdPrint((DBG_USER, "RfsdQueryParameters: CodePage not specified.\n"));
-        RtlCopyMemory(&(RfsdGlobal->CodePage.AnsiName[0]),"default\0", 8);
+        RfsdPrint((DBG_USER, "RfsdQueryParameters: CodePage not specified, utf8 used.\n"));
+        RtlCopyMemory(&(RfsdGlobal->CodePage.AnsiName[0]),"utf8", sizeof("utf8"));
     }
 
     {

@@ -157,6 +157,8 @@ static int check_damaged(const char *dir)
     return 0;
 }
 
+#include "noms.c"
+
 int main(int argc, char **argv)
 {
     char path[MAX_PATH], group[32];
@@ -167,6 +169,7 @@ int main(int argc, char **argv)
     SetUnhandledExceptionFilter(on_crash);
     if (argc == 4 && !strcmp(argv[1], "-image")) return check_image(argv[2], argv[3]);
     if (argc != 3) return 2;
+    if (!strcmp(argv[1], "-noms")) return check_names(argv[2]);
     if (!strcmp(argv[1], "-hasard")) return check_damaged(argv[2]);
     snprintf(path, sizeof(path), "%s\\reiserfs.img", argv[1]);
     Image = fopen(path, "rb");
