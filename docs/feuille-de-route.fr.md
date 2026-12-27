@@ -42,7 +42,9 @@ rfsd reste un pilote natif de Windows : ni WinFsp ni Dokan.
 
 Écrit dans la branche `ajout/montage-automatique` et essayé sous Windows Server 2022 : lettre donnée, retirée, changée, gardée au rebranchement, montage dans un dossier, partitions cachées ou sans lettre respectées, `mountvol /N` respecté. Une seule différence avec NTFS : une partition Linux « sans lettre » reste invisible. À essayer : le démarrage, le disque hors ligne, la veille prolongée. Le pilote surveille l'arrivée des volumes. Quand l'un d'eux contient un superbloc ReiserFS, il demande la prochaine lettre libre au gestionnaire de montage de Windows. Une lettre existante est gardée, et `mountvol /N` coupe cette attribution. Aucun service ni programme à part n'est nécessaire.
 
-L'installateur est écrit dans la branche `ajout/installateur`. Sans réseau, il se termine bien dans le bac à sable ; le téléchargement de VolFormat reste à essayer. Il installe le pilote, démarré avec Windows, les outils et `urfsd.dll`. Si VolFormat est absent, il télécharge sa version 1.0 depuis GitHub, contrôle son empreinte SHA-256 et l'installe sans fenêtre. Si cela échoue, le reste est installé quand même.
+L'installateur est écrit dans la branche `ajout/installateur`. Il installe le pilote, démarré avec Windows, les outils et `urfsd.dll`. Si VolFormat est absent, il télécharge sa version 1.0 depuis GitHub, contrôle son empreinte SHA-256 et l'installe sans fenêtre. Si cela échoue, le reste est installé quand même.
+
+Essayé en entier sous Windows Server 2022, en installation silencieuse (43 vérifications) : avec et sans accès à GitHub, noms affichés, icône, clés, tâche lancée à la main, mise à jour, désinstallation. Windows ne décharge pas un pilote de système de fichiers : une mise à jour (code de sortie 3010) et une désinstallation se terminent donc au redémarrage. Réinstaller avant ce redémarrage est refusé, sans rien écrire. Réinstaller la même version ne demande pas de redémarrer. Restent à voir dans les VM : la fenêtre elle-même et le redémarrage.
 
 ### 2. Arrachage sans démontage
 
@@ -84,7 +86,7 @@ La fenêtre « Formater » de Windows reste à part : d'après WinBtrfs, sa list
 
 ### 4. Réparation
 
-Même principe, avec `reiserfsck`. `reiserfsck --check X:` vérifie sans rien écrire, `reiserfsck --fix-fixable X:` répare les erreurs simples. Le `chkdsk` de Windows voit « RAW » et n'appelle pas `urfsd.dll` : le projet VolFormat prépare un module commun (`uraw.dll`), que rfsd n'installe pas lui-même. La reconstruction complète reste une commande à part : `reiserfsck --rebuild-tree` peut perdre des données en cas d'interruption et doit être précédé d'une copie du disque.
+Même principe, avec `reiserfsck`. `reiserfsck --check X:` vérifie sans rien écrire, `reiserfsck --fix-fixable X:` répare les erreurs simples. `chkdsk /F` vérifie d'abord et ne répare que s'il le faut : un volume sain n'est pas modifié et donne le code 0. Le `chkdsk` de Windows voit « RAW » et n'appelle pas `urfsd.dll` : le projet VolFormat prépare un module commun (`uraw.dll`), que rfsd n'installe pas lui-même. La reconstruction complète reste une commande à part : `reiserfsck --rebuild-tree` peut perdre des données en cas d'interruption et doit être précédé d'une copie du disque.
 
 ### 5. Liens
 
@@ -151,7 +153,7 @@ Comparé, et choisi : les deux ensemble. Le pilote fait les changements, sous se
 ## Ordre proposé
 
 1. Essayer `integration/0.28` en lecture seule dans le bac à sable Windows, sur des images ReiserFS : fait sous Windows 10, reste Windows 11.
-2. Installateur et montage automatique : écrits, essais à finir.
+2. Installateur et montage automatique : écrits, essayés sous Windows Server 2022.
 3. Relecture du journal en mémoire : écrite, à essayer dans Windows.
 4. Formatage, vérification et réparation : écrits, à essayer sur de vrais volumes.
 5. Écriture journalisée, désactivée par défaut : reliée au pilote, essayée sous Windows Server 2022.
@@ -177,7 +179,7 @@ Dans chaque VM, signature de test active et instantané pris avant l'installatio
 | Optimisation | TRIM sur un disque annoncé comme SSD, défragmentation sur un disque dur, rien sur un volume abîmé ou en lecture seule, lancement automatique, deux lancements en même temps |
 | Explorateur | Copier, déplacer, renommer, Corbeille, propriétés, ouverture et enregistrement depuis des programmes courants |
 | Relecture sous un vrai Linux | Volume écrit par Windows, monté par un noyau qui a encore ReiserFS, puis `reiserfsck` |
-| Désinstallation | Plus de pilote, de clé ni de tâche ; VolFormat reste ; les volumes gardent leurs données |
+| Désinstallation, puis redémarrage | Plus de pilote, de clé ni de tâche ; VolFormat reste ; les volumes gardent leurs données |
 | Windows 11 seulement | Avec et sans intégrité de la mémoire |
 
 ## Dernière étape : un vrai disque et un vrai PC

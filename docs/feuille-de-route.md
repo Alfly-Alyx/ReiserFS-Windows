@@ -42,7 +42,9 @@ rfsd stays a native Windows driver: neither WinFsp nor Dokan.
 
 Written in `ajout/montage-automatique` and tried on Windows Server 2022: letter given, removed, changed, kept when plugged in again, mounting in a folder, hidden partitions and partitions without a letter respected, `mountvol /N` respected. One difference from NTFS: a Linux partition marked "no drive letter" stays invisible. Still to try: startup, offline disk, hibernation. The driver watches for new volumes. When one holds a ReiserFS super block, it asks the Windows mount manager for the next free letter. An existing letter is kept, and `mountvol /N` turns this off. No service or separate program is needed.
 
-The installer is written in `ajout/installateur`. Without a network it finishes correctly in the sandbox; downloading VolFormat is still to be tried. It installs the driver, started with Windows, the tools and `urfsd.dll`. If VolFormat is missing, it downloads version 1.0 from GitHub, checks its SHA-256 and installs it without a window. If that fails, everything else is installed anyway.
+The installer is written in `ajout/installateur`. It installs the driver, started with Windows, the tools and `urfsd.dll`. If VolFormat is missing, it downloads version 1.0 from GitHub, checks its SHA-256 and installs it without a window. If that fails, everything else is installed anyway.
+
+Fully tried on Windows Server 2022, as a silent installation (43 checks): with and without access to GitHub, displayed names, icon, keys, task started by hand, update, uninstallation. Windows does not unload a file system driver, so an update (exit code 3010) and an uninstallation finish at the next restart. Installing again before that restart is refused, and nothing is written. Installing the same version again needs no restart. Left for the VMs: the window itself and the restart.
 
 ### 2. Unplugging without dismounting
 
@@ -84,7 +86,7 @@ The Windows "Format" window is left alone: according to WinBtrfs, its list is fi
 
 ### 4. Repair
 
-Same principle, with `reiserfsck`. `reiserfsck --check X:` checks without writing, `reiserfsck --fix-fixable X:` repairs simple errors. The Windows `chkdsk` sees "RAW" and does not call `urfsd.dll`: the VolFormat project is preparing a shared module (`uraw.dll`), which rfsd does not install itself. A full rebuild stays a separate command: `reiserfsck --rebuild-tree` can lose data if interrupted, so copy the disk first.
+Same principle, with `reiserfsck`. `reiserfsck --check X:` checks without writing, `reiserfsck --fix-fixable X:` repairs simple errors. `chkdsk /F` checks first and repairs only if needed: a healthy volume is not changed and gives code 0. The Windows `chkdsk` sees "RAW" and does not call `urfsd.dll`: the VolFormat project is preparing a shared module (`uraw.dll`), which rfsd does not install itself. A full rebuild stays a separate command: `reiserfsck --rebuild-tree` can lose data if interrupted, so copy the disk first.
 
 ### 5. Links
 
@@ -151,7 +153,7 @@ Compared, and chosen: both together. The driver makes the changes, under its own
 ## Proposed order
 
 1. Try `integration/0.28` read-only in the Windows sandbox, on ReiserFS images: done on Windows 10, Windows 11 remains.
-2. Installer and automatic mounting: written, tests to finish.
+2. Installer and automatic mounting: written, tried on Windows Server 2022.
 3. Journal replay in memory: written, to be tried in Windows.
 4. Formatting, checking and repair: written, to be tried on real volumes.
 5. Journaled writing, off by default: linked to the driver, tested on Windows Server 2022.
@@ -177,7 +179,7 @@ In each VM, with test signing on and a snapshot taken before installation, to st
 | Optimization | TRIM on a disk reported as an SSD, defragmentation on a hard disk, nothing on a damaged or read-only volume, automatic start, two starts at the same time |
 | Explorer | Copy, move, rename, Recycle Bin, properties, opening and saving from common programs |
 | Reading with a real Linux | Volume written by Windows, mounted by a kernel that still has ReiserFS, then `reiserfsck` |
-| Uninstallation | No driver, key or task left; VolFormat stays; volumes keep their data |
+| Uninstallation, then restart | No driver, key or task left; VolFormat stays; volumes keep their data |
 | Windows 11 only | With and without memory integrity |
 
 ## Last stage: a real disk and a real PC
