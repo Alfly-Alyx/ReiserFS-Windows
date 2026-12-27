@@ -67,6 +67,132 @@ RfsdInodeTime (IN LARGE_INTEGER SysTime)
     return RfsdTime;
 }
 
+/*
+ * UTF-8.  Every name found on the volume must be shown, and must be found again from what was
+ * shown.  The bytes that are not valid UTF-8 and the characters that Windows refuses in a name
+ * become U+F000 plus the byte, as Cygwin and Services for Mac do.
+ */
+
+static BOOLEAN
+RfsdIsUtf8 (VOID)
+{
+    return PAGE_TABLE && !strcmp(PAGE_TABLE->charset, "utf8");
+}
+
+static BOOLEAN
+RfsdIsMappedByte (IN UCHAR Byte)
+{
+    return Byte != 0 && (Byte < 0x20 || Byte >= 0x80 || strchr("\"*:<>?\\| .", Byte) != NULL);
+}
+
+/* The number of bytes of the character, or 0 if these are not valid. */
+static ULONG
+RfsdReadUtf8 (IN const UCHAR *Source, IN ULONG Length, OUT PULONG Character)
+{
+    static const ULONG  Smallest[] = { 0, 0, 0x80, 0x800, 0x10000 };
+    ULONG               Count, Value, i;
+
+    if (Source[0] < 0x80) {
+        *Character = Source[0];
+        return 1;
+    }
+    Count = Source[0] >= 0xF0 ? 4 : Source[0] >= 0xE0 ? 3 : 2;
+    if (Source[0] < 0xC0 || Source[0] > 0xF4 || Count > Length) {
+        return 0;
+    }
+    Value = Source[0] & (0x7F >> Count);
+    for (i = 1; i < Count; i++) {
+        if ((Source[i] & 0xC0) != 0x80) {
+            return 0;
+        }
+        Value = Value << 6 | (Source[i] & 0x3F);
+    }
+    if (Value < Smallest[Count] || Value > 0x10FFFF || (Value >= 0xD800 && Value < 0xE000)) {
+        return 0;
+    }
+    // These stand for bytes: the ones of the disk are shown one by one
+    if (Value > 0xF000 && Value < 0xF100 && RfsdIsMappedByte((UCHAR) Value)) {
+        return 0;
+    }
+    *Character = Value;
+    return Count;
+}
+
+/* Returns the size in bytes, or 0 if Unicode is too small. */
+static ULONG
+RfsdUtf8ToUnicode (IN OUT PUNICODE_STRING Unicode OPTIONAL, IN PANSI_STRING Mbs)
+{
+    const UCHAR *Source = (const UCHAR *) Mbs->Buffer;
+    ULONG       Length = Mbs->Length, Size = 0, Count, Character = 0, i;
+    BOOLEAN     IsDots = (Length == 1 && Source[0] == '.') || (Length == 2 && Source[0] == '.' && Source[1] == '.');
+    WCHAR       Pair[2];
+
+    for (i = 0; i < Length; i += Count) {
+        Count = RfsdReadUtf8(&Source[i], Length - i, &Character);
+        if (Count == 0 ||
+            (Count == 1 && RfsdIsMappedByte(Source[i]) &&
+             ((Source[i] != ' ' && Source[i] != '.') || (i == Length - 1 && !IsDots)))) {
+            // Windows removes the spaces and the dots that end a name
+            Count = 1;
+            Character = 0xF000 + Source[i];
+        }
+        Pair[0] = Character < 0x10000 ? (WCHAR) Character : (WCHAR) (0xD800 + ((Character - 0x10000) >> 10));
+        Pair[1] = (WCHAR) (0xDC00 + ((Character - 0x10000) & 0x3FF));
+        if (Unicode) {
+            if (Size + (Character < 0x10000 ? 2 : 4) > Unicode->MaximumLength) {
+                return 0;
+            }
+            RtlCopyMemory((PUCHAR) Unicode->Buffer + Size, Pair, Character < 0x10000 ? 2 : 4);
+        }
+        Size += Character < 0x10000 ? 2 : 4;
+    }
+    if (Unicode) {
+        Unicode->Length = (USHORT) Size;
+    }
+    return Size;
+}
+
+/* The reverse.  Returns 0 if a character is not valid or if Mbs is too small. */
+static ULONG
+RfsdUnicodeToUtf8 (IN OUT PANSI_STRING Mbs OPTIONAL, IN PUNICODE_STRING Unicode)
+{
+    ULONG   Length = Unicode->Length / 2, Size = 0, Count, Character, i, j;
+    UCHAR   Bytes[4];
+
+    for (i = 0; i < Length; i++) {
+        Character = Unicode->Buffer[i];
+        if (Character > 0xF000 && Character < 0xF100 && RfsdIsMappedByte((UCHAR) Character)) {
+            Count = 1;
+            Bytes[0] = (UCHAR) Character;
+        } else {
+            if (Character >= 0xD800 && Character < 0xE000) {
+                if (Character >= 0xDC00 || i + 1 == Length ||
+                    Unicode->Buffer[i + 1] < 0xDC00 || Unicode->Buffer[i + 1] >= 0xE000) {
+                    return 0;
+                }
+                Character = 0x10000 + ((Character - 0xD800) << 10) + (Unicode->Buffer[++i] - 0xDC00);
+            }
+            Count = Character < 0x80 ? 1 : Character < 0x800 ? 2 : Character < 0x10000 ? 3 : 4;
+            for (j = Count - 1; j > 0; j--) {
+                Bytes[j] = (UCHAR) (0x80 | (Character & 0x3F));
+                Character >>= 6;
+            }
+            Bytes[0] = (UCHAR) (Count == 1 ? Character : (0xF00 >> Count & 0xFF) | Character);
+        }
+        if (Mbs) {
+            if (Size + Count > Mbs->MaximumLength) {
+                return 0;
+            }
+            RtlCopyMemory(Mbs->Buffer + Size, Bytes, Count);
+        }
+        Size += Count;
+    }
+    if (Mbs) {
+        Mbs->Length = (USHORT) Size;
+    }
+    return Size;
+}
+
 ULONG
 RfsdMbsToUnicode(
     IN OUT PUNICODE_STRING Unicode,
@@ -75,6 +201,10 @@ RfsdMbsToUnicode(
     ULONG Length = 0;
     int i, mbc = 0;
     WCHAR  uc;
+
+    if (RfsdIsUtf8()) {
+        return RfsdUtf8ToUnicode(Unicode, Mbs);
+    }
 
     /* Count the length of the resulting Unicode. */
     for (i = 0; i < Mbs->Length; i += mbc) {
@@ -128,6 +258,10 @@ RfsdUnicodeToMbs (
     ULONG Length = 0;
     UCHAR mbs[0x10];
     int i, mbc;
+
+    if (RfsdIsUtf8()) {
+        return RfsdUnicodeToUtf8(Mbs, Unicode);
+    }
 
     /* Count the length of the resulting mbc-8. */
     for (i = 0; i < (Unicode->Length / 2); i++) {

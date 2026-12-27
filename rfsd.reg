@@ -26,7 +26,11 @@ REGEDIT4
 [HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Rfsd\Parameters]
 
 "WritingSupport"=dword:00000000
-"CodePage"="default"
+#
+# How the names are written on the volumes: "utf8" for Linux, "default" for the
+# OEM code page of Windows.
+#
+"CodePage"="utf8"
 
 #
 # Assign drive letters to the ReiserFS partitions if any.

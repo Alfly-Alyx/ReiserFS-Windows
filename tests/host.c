@@ -461,6 +461,7 @@ static int check_cuts(const char *image, const char *dir, const char *fsck)
 }
 
 #include "arbre.c"
+#include "noms.c"
 
 int main(int argc, char **argv)
 {
@@ -476,6 +477,7 @@ int main(int argc, char **argv)
     if (argc >= 4 && !strcmp(argv[1], "-arbre")) return check_changes(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "-nombreux")) return check_many(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
     if (argc != 3) return 2;
+    if (!strcmp(argv[1], "-noms")) return check_names(argv[2]);
     if (!strcmp(argv[1], "-hasard")) return check_damaged(argv[2]);
     snprintf(path, sizeof(path), "%s\\reiserfs.img", argv[1]);
     Image = fopen(path, "rb");

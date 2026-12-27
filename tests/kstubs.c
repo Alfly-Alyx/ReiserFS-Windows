@@ -183,3 +183,81 @@ long k_resize(const unsigned long *Object, unsigned __int64 Size, unsigned long 
     RFSD_KEY_IN_MEMORY Key = KEY_OF(Object);
     return RfsdSetFileSize(&TestVcb, &Key, Size, Time);
 }
+
+/* --- Noms : les vrais create.c, memory.c et misc.c ------------------------------- */
+
+static RFSD_GLOBAL TestGlobal;
+static struct nls_table Utf8 = { "utf8" };
+static RFSD_MCB RootMcb;
+
+BOOLEAN NTAPI ExAcquireResourceExclusiveLite(PERESOURCE Resource, BOOLEAN Wait)
+{
+    UNREFERENCED_PARAMETER(Resource);
+    UNREFERENCED_PARAMETER(Wait);
+    return TRUE;
+}
+
+VOID NTAPI ExReleaseResourceForThreadLite(PERESOURCE Resource, ERESOURCE_THREAD Thread)
+{
+    UNREFERENCED_PARAMETER(Resource);
+    UNREFERENCED_PARAMETER(Thread);
+}
+
+#undef ExpInterlockedPopEntrySList
+PSLIST_ENTRY NTAPI ExpInterlockedPopEntrySList(PSLIST_HEADER Head)
+{
+    UNREFERENCED_PARAMETER(Head);
+    return NULL;
+}
+
+void k_names_start(void)
+{
+    RtlZeroMemory(&TestGlobal, sizeof(TestGlobal));
+    RtlZeroMemory(&RootMcb, sizeof(RootMcb));
+    TestGlobal.CodePage.PageTable = &Utf8;
+    TestGlobal.MaxDepth = 1000;
+    TestGlobal.RfsdMcbLookasideList.L.Allocate = ExAllocatePoolWithTag;
+    TestGlobal.RfsdMcbLookasideList.L.Size = sizeof(RFSD_MCB);
+    RfsdGlobal = &TestGlobal;
+    InitializeListHead(&TestVcb.McbList);
+    RootMcb.Key.k_dir_id = 1;
+    RootMcb.Key.k_objectid = 2;
+    RootMcb.FileAttr = FILE_ATTRIBUTE_DIRECTORY;
+    TestVcb.McbTree = &RootMcb;
+}
+
+/* Cherche un chemin comme le fait une ouverture. Renvoie le noeud, et son nom dans Shown. */
+void *k_open(const unsigned short *Path, unsigned long *Object, unsigned long *Mode, unsigned long *Links,
+             unsigned __int64 *Size, unsigned short *Shown, unsigned long *Attributes)
+{
+    UNICODE_STRING Name;
+    PRFSD_MCB Mcb = NULL;
+    RFSD_INODE Inode;
+
+    RtlInitUnicodeString(&Name, Path);
+    if (!NT_SUCCESS(RfsdLookupFileName(&TestVcb, &Name, NULL, &Mcb, &Inode)) || !Mcb)
+        return NULL;
+    *Object = Mcb->Key.k_objectid;
+    *Mode = Inode.i_mode;
+    *Links = Inode.i_links_count;
+    *Size = Inode.i_size;
+    *Attributes = Mcb->FileAttr;
+    RtlCopyMemory(Shown, Mcb->ShortName.Buffer, Mcb->ShortName.Length + 2);
+    return Mcb;
+}
+
+/* Aller et retour entre le disque et Windows. Renvoie le nombre de caracteres, -1 si refuse. */
+int k_to_windows(const unsigned char *Name, unsigned long Length, unsigned short *Out)
+{
+    OEM_STRING Oem = { (USHORT) Length, (USHORT) Length, (PCHAR) Name };
+    UNICODE_STRING Unicode = { 0, (USHORT) RfsdOEMToUnicodeSize(&Oem), Out };
+    return NT_SUCCESS(RfsdOEMToUnicode(&Unicode, &Oem)) ? Unicode.Length / 2 : -1;
+}
+
+int k_to_disk(const unsigned short *Name, unsigned long Length, unsigned char *Out)
+{
+    UNICODE_STRING Unicode = { (USHORT) (Length * 2), (USHORT) (Length * 2), (PWCH) Name };
+    ULONG Size = RfsdUnicodeToOEMSize(&Unicode);
+    OEM_STRING Oem = { 0, (USHORT) Size, (PCHAR) Out };
+    return Size && NT_SUCCESS(RfsdUnicodeToOEM(&Oem, &Unicode)) ? Oem.Length : -1;
+}

@@ -54,7 +54,7 @@ def write_leaf(block, items):
     for i, (k, body, extra) in enumerate(items):
         end -= len(body)
         buf[end:end + len(body)] = body
-        struct.pack_into("<16sHHHH", buf, 24 + 24 * i, k, extra, len(body), end, 1)
+        struct.pack_into("<16sHHHH", buf, 24 + 24 * i, k, extra, len(body), end, 0 if k[12:] == struct.pack("<I", 500) else 1)
     free = end - 24 - 24 * len(items)
     assert free >= 0
     struct.pack_into("<HHHH", buf, 0, 1, len(items), free, 0)
@@ -184,3 +184,106 @@ for d in (out, torn):
     for obj, data in files.items():
         with open(os.path.join(d, "%d.bin" % obj), "wb") as f:
             f.write(data)
+
+# Troisieme image : des noms difficiles, des liens et des fichiers speciaux
+def r5(name):
+    a = 0
+    for c in name:
+        c = c - 256 if c > 127 else c
+        a = (a + (c << 4) + (c >> 4)) * 11 & 0xFFFFFFFF
+    return a & 0x7FFFFF80 or 128
+
+
+def mapped(b):
+    return b < 32 or b >= 128 or chr(b) in '"*:<>?\\| .'
+
+
+def shown(name):
+    """Le nom que Windows doit voir : U+F000 + octet pour ce qu'il refuse."""
+    text, i = "", 0
+    while i < len(name):
+        for n in (1, 2, 3, 4):
+            try:
+                c = name[i:i + n].decode("utf-8")
+                break
+            except UnicodeDecodeError:
+                c = None
+        last = i == len(name) - 1
+        if c is None or c in '"*:<>?\\|' or c < " " or (last and c in " .") or (0xF000 < ord(c) < 0xF100 and mapped(ord(c) - 0xF000)):
+            text += chr(0xF000 + name[i])
+            i += 1
+        else:
+            text += c
+            i += n
+    return text
+
+
+REG, LNK, DIR, FIFO, CHR, BLK, SOCK = 0o100644, 0o120777, 0o40755, 0o10644, 0o20600, 0o60600, 0o140755
+objects = {     # numero : mode, nombre de noms, contenu, peripherique
+    20: (REG, 1, b"un", 0), 21: (REG, 1, b"deux", 0), 22: (REG, 3, b"trois noms", 0), 23: (REG, 1, b"L\0\0\0\x01\x14\x02\0", 0),
+    24: (LNK, 1, b"Makefile", 0), 25: (LNK, 1, b"/usr/share/doc", 0), 26: (LNK, 1, b"nulle part", 0),
+    27: (LNK, 1, b"boucle2", 0), 28: (LNK, 1, b"boucle1", 0), 29: (LNK, 1, b"../../dehors", 0), 30: (LNK, 1, b"dossier", 0),
+    31: (LNK, 1, b"l" * 600, 0), 32: (FIFO, 1, b"", 0), 33: (CHR, 1, b"", 0x0103), 34: (BLK, 1, b"", 0x0801), 35: (SOCK, 1, b"", 0),
+    36: (REG, 1, b"simple", 0),
+}
+names = {
+    b"Makefile": 20, b"makefile": 21, b"nom1": 22, b"nom2": 22, b"NOM1": 22, b"raccourci.lnk": 23,
+    b"relatif": 24, b"absolu": 25, b"casse": 26, b"boucle1": 27, b"boucle2": 28, b"sort": 29, b"vers dossier": 30, b"long": 31,
+    b"tube": 32, b"peripherique": 33, b"disque": 34, b"prise": 35, b"dossier": 40,
+    "\u00e9t\u00e9 \u20ac".encode(): 36, "rire \U0001F600".encode(): 36, b"latin\xe9": 36, b"a:b*c?": 36, b"antislash\\ici": 36, b"point.": 36,
+    b"espace ": 36, "\uf03a".encode(): 36, "\uf041".encode(): 36, b"\xed\xa0\x80": 36, b"\xc0\xafx": 36, b"fin\xe2\x82": 36, b"ctrl\x01": 36,
+}
+
+
+def directory_item(d, entries):
+    entries = sorted(entries)
+    heads, body, end = b"", b"", 0
+    for off, target, name in entries:
+        end += len(name) + 7 & ~7
+    location = 16 * len(entries) + end
+    total = location
+    for off, (d2, o2), name in entries:
+        padded = name + bytes(-len(name) % 8)
+        location -= len(padded)
+        heads += struct.pack("<IIIHH", off, d2, o2, location, 4)
+        body = padded + body
+    return struct.pack("<IIII", d[0], d[1], entries[0][0], 500), heads + body, len(entries)
+
+
+def names_image():
+    global image
+    entries, used = [(1, (1, 2), b"."), (2, (0, 1), b"..")], set()
+    for name, obj in names.items():
+        h = r5(name)
+        while h in used:
+            h += 1
+        used.add(h)
+        entries.append((h, (2, obj), name))
+    root_dir = [(struct.pack("<IIQ", 1, 2, 0), struct.pack("<HHIQIIIIIII", DIR, 0, 3, 48, 0, 0, 0, 0, 0, 1, 0), 0xFFFF),
+                directory_item((1, 2), entries)]
+    items = []
+    for obj, (mode, links, data, rdev) in sorted(objects.items()):
+        items.append((key(obj, 0, STAT), struct.pack("<HHIQIIIIIII", mode, 0, links, len(data), 0, 0, 0, 0, 0, 1, rdev), 0xFFFF))
+        if data:
+            items.append(direct_item(obj, 0, data + bytes(-len(data) % 8)))
+    items.append((key(40, 0, STAT), struct.pack("<HHIQIIIIIII", DIR, 0, 2, 48, 0, 0, 0, 0, 0, 1, 0), 0xFFFF))
+    items.append(directory_item((2, 40), [(1, (2, 40), b"."), (2, (1, 2), b".."), (r5(b"dedans"), (2, 36), b"dedans")]))
+    saved = bytes(image)
+    write_leaf(LEAF1, root_dir)
+    write_leaf(LEAF2, items)
+    image[ROOT * BS + 24:ROOT * BS + 40] = items[0][0]
+    result, image[:] = bytes(image), saved
+    return result
+
+
+folder = os.path.join(out, "noms")
+os.makedirs(folder, exist_ok=True)
+with open(os.path.join(folder, "reiserfs.img"), "wb") as f:
+    f.write(names_image())
+with open(os.path.join(folder, "noms.txt"), "w") as f:      # numero, mode, liens, taille, nom vu, nom du disque
+    for name, obj in names.items():
+        mode, links, data, _ = objects.get(obj, (DIR, 2, bytes(48), 0))
+        f.write("%d %d %d %d %s %s\n" % (obj, mode, links, len(data), shown(name).encode("utf-16-be").hex(), name.hex()))
+for obj, (_, _, data, _) in objects.items():
+    with open(os.path.join(folder, "%d.bin" % obj), "wb") as f:
+        f.write(data)
