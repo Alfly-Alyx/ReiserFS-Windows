@@ -516,6 +516,13 @@ RfsdReadInode (
 			  //KdPrint(("Rfsd: offsetFromDisk = %I64u, lengthToRead = %I64u\n", offsetFromDisk, lengthToRead));
 			  //KdPrint(("Rfsd: Buffer = %p, bufferPos = %I64u\n", Buffer, bufferPos));
 
+			  // A block that was never allocated (a hole in a sparse file) is stored as block number 0, and reads as zeros
+			  if (Bdl[i].Lba == 0) {
+				  RtlZeroMemory((PUCHAR)Buffer + bufferPos, (SIZE_T) lengthToRead);
+				  Status = STATUS_SUCCESS;
+				  continue;
+			  }
+
 			  IoStatus.Information = 0;				
 
 			  RfsdCopyRead(
