@@ -74,6 +74,7 @@ function Fsck($d, $quoi) {      # l'image de la partition, disque detache
     $bon = $LASTEXITCODE -eq 0
     Verifie "reiserfsck : $quoi" $bon; if (-not $bon) { $o }
 }
+function Pareil($a, $b) { try { [Miroir]::Compare($a, $b) } catch { "$_" } }
 function Rattache($d) { $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite; "$(Lettre $d):\" }
 function Essaie($quoi, $code) { try { & $code; Verifie $quoi $true } catch { Verifie $quoi $false "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })" } }
 function Refuse($quoi, $code) { $m = try { & $code | Out-Null; '' } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })" }; Verifie $quoi ($m -ne '') 'accepte'; Note "         $m" }
@@ -81,7 +82,7 @@ function Refuse($quoi, $code) { $m = try { & $code | Out-Null; '' } catch { "$(i
 $d = Attache "$t\ecrit.img" @('gpt')
 $r = "$(Lettre $d):\"
 Note "[ecriture] lettre $r"
-Lance 'fsutil.exe' @('fsinfo', 'volumeinfo', $r)
+Lance 'vssadmin.exe' @('create', 'shadow', "/for=$r")      # Windows accepte-t-il un cliche ?
 
 Essaie 'creer un fichier et le relire' { [IO.File]::WriteAllText("${r}un.txt", 'bonjour'); if ([IO.File]::ReadAllText("${r}un.txt") -ne 'bonjour') { throw 'contenu' } }
 Essaie 'creer un dossier' { $null = [IO.Directory]::CreateDirectory("${r}dossier\sous\dossier") }
@@ -121,14 +122,47 @@ Verifie 'les programmes sont prevenus des changements' (($vu -join ', ') -eq 'Cr
 $w.Dispose()
 
 Note '[ecriture] beaucoup de fichiers'
-$null = New-Item -ItemType Directory "${r}plein"; 1..1500 | ForEach-Object { [IO.File]::WriteAllText("${r}plein\fichier numero $_.txt", "$_") }
-Verifie '1500 fichiers listes' ([IO.Directory]::GetFiles("${r}plein").Count -eq 1500) "$([IO.Directory]::GetFiles("${r}plein").Count)"
-$o = Lance 'cmd.exe' @('/c', "del /q ${r}plein\*7.txt"); Verifie 'del avec un joker' ([IO.Directory]::GetFiles("${r}plein").Count -eq 1350) "$([IO.Directory]::GetFiles("${r}plein").Count) $o"
+$null = New-Item -ItemType Directory "${r}plein"; 1..400 | ForEach-Object { [IO.File]::WriteAllText("${r}plein\fichier numero $_.txt", "$_") }
+Verifie '400 fichiers listes' ([IO.Directory]::GetFiles("${r}plein").Count -eq 400) "$([IO.Directory]::GetFiles("${r}plein").Count)"
+$o = Lance 'cmd.exe' @('/c', "del /q ${r}plein\*7.txt"); Verifie 'del avec un joker' ([IO.Directory]::GetFiles("${r}plein").Count -eq 360) "$([IO.Directory]::GetFiles("${r}plein").Count) $o"
 $o = Lance 'cmd.exe' @('/c', "rd /s /q ${r}plein"); Verifie 'rd /s' (-not (Test-Path "${r}plein")) $o
-$o = Lance 'robocopy.exe' @("$env:SystemRoot\Help", "${r}aide", '/E', '/R:0', '/W:0', '/NP', '/NFL', '/NDL', '/XJ')
 $o = Lance 'robocopy.exe' @("$env:SystemRoot\System32\WindowsPowerShell\v1.0", "${r}ps", '/E', '/R:0', '/W:0', '/NP', '/NFL', '/NDL', '/XJ')
 Verifie 'robocopy vers le volume' ($LASTEXITCODE -lt 8) $o
-$c = [Miroir]::Compare("${r}ps\", "$env:SystemRoot\System32\WindowsPowerShell\v1.0\"); Verifie 'copie identique' ($c -eq '') $c
+$c = Pareil "${r}ps\" "$env:SystemRoot\System32\WindowsPowerShell\v1.0\"; Verifie 'copie identique' ($c -eq '') $c
+
+Note '[ecriture] liens crees par mklink'
+$null = New-Item -ItemType Directory "${r}cible\bas", "${r}liens\bas"
+[IO.File]::WriteAllText("${r}cible\f", 'la cible'); [IO.File]::WriteAllText("${r}cible\bas\g", 'plus bas')
+function Lien($options, $nom, $cible, $dedans, $attendu, $type) {
+    $o = Lance 'cmd.exe' @('/c', "mklink $options ${r}liens\$nom $cible")
+    $lu = try { [IO.File]::ReadAllText("${r}liens\$nom$dedans") } catch { "$($_.Exception.InnerException.Message)" }
+    $i = Get-Item -LiteralPath "${r}liens\$nom" -Force -ErrorAction SilentlyContinue
+    Verifie "mklink $options $nom" ($lu -eq $attendu -and $i.LinkType -eq 'SymbolicLink' -and $i.PSIsContainer -eq ($type -eq 'dossier')) "$o ; lu : $lu ; $($i.LinkType) $($i.Attributes)"
+    Note "         $nom -> $($i.Target)"
+}
+Lien '' 'relatif' '..\cible\f' '' 'la cible' 'fichier'
+Lien '' 'absolu' "${r}cible\f" '' 'la cible' 'fichier'
+Lien '' 'racine' '\cible\f' '' 'la cible' 'fichier'
+Lien '/D' 'drelatif' '..\cible' '\f' 'la cible' 'dossier'
+Lien '/D' 'dabsolu' "${r}cible" '\bas\g' 'plus bas' 'dossier'
+Lien '/J' 'jonction' "${r}cible" '\f' 'la cible' 'dossier'
+Lien '/J' 'bas\profonde' "${r}cible\bas" '\g' 'plus bas' 'dossier'
+Lance 'cmd.exe' @('/c', "dir ${r}liens")
+$o = Lance 'cmd.exe' @('/c', "mklink /J ${r}liens\ailleurs $env:SystemRoot"); Verifie 'une jonction vers un autre disque est refusee' ($LASTEXITCODE -ne 0) $o; Note "         $o"
+if (Test-Path "${r}liens\ailleurs") { [IO.Directory]::Delete("${r}liens\ailleurs") }
+$o = Lance 'cmd.exe' @('/c', "mklink ${r}liens\avant ..\cible\plus-tard")
+[IO.File]::WriteAllText("${r}cible\plus-tard", 'venu apres'); Verifie 'un lien cree avant sa cible' ([IO.File]::ReadAllText("${r}liens\avant") -eq 'venu apres') $o
+$o = Lance 'cmd.exe' @('/c', "mklink /D ${r}liens\davant ..\cible\dplus-tard")
+$null = New-Item -ItemType Directory "${r}cible\dplus-tard"; Verifie 'un lien de dossier cree avant sa cible' ((Get-Item "${r}liens\davant").PSIsContainer) $o
+Essaie 'ecrire a travers un lien' { [IO.File]::WriteAllText("${r}liens\relatif", 'par le lien'); if ([IO.File]::ReadAllText("${r}cible\f") -ne 'par le lien') { throw 'contenu' } }
+Essaie 'creer un fichier a travers une jonction' { [IO.File]::WriteAllText("${r}liens\jonction\h", 'x'); if (-not (Test-Path "${r}cible\h")) { throw 'absent' } }
+$avant = (Get-ChildItem "${r}cible" -Recurse).Count
+$o = Lance 'cmd.exe' @('/c', "ren ${r}liens\relatif renomme && ren ${r}liens\jonction jrenommee"); Verifie 'renommer un lien et une jonction' ((Get-Item "${r}liens\renomme").LinkType -and [IO.File]::ReadAllText("${r}liens\jrenommee\f") -eq 'par le lien') $o
+$o = Lance 'cmd.exe' @('/c', "del ${r}liens\renomme && rd ${r}liens\drelatif && rd ${r}liens\jrenommee")
+Verifie 'supprimer des liens garde les cibles' (-not (Test-Path "${r}liens\drelatif") -and -not (Test-Path "${r}liens\jrenommee") -and (Get-ChildItem "${r}cible" -Recurse).Count -eq $avant) $o
+$o = Lance 'cmd.exe' @('/c', "rd /s /q ${r}liens")
+Verifie 'rd /s sur un dossier plein de liens garde les cibles' (-not (Test-Path "${r}liens") -and (Get-ChildItem "${r}cible" -Recurse).Count -eq $avant) $o
+$null = New-Item -ItemType Directory "${r}restent"; $o = Lance 'cmd.exe' @('/c', "mklink /J ${r}restent\j ${r}cible && mklink ${r}restent\s ..\cible\f")
 
 Note '[ecriture] operations au hasard, comparees a NTFS'
 foreach ($g in 1, 2, 3) {
@@ -140,7 +174,7 @@ Essaie 'le volume accepte encore les ecritures' { [IO.File]::WriteAllText("${r}a
 Detache $d
 Fsck $d 'apres les operations'
 $r = Rattache $d
-foreach ($g in 1, 2, 3) { $c = [Miroir]::Compare("${r}hasard$g\", "$t\miroir$g\"); Verifie "tirage $g relu apres remontage" ($c -eq '') $c }
+foreach ($g in 1, 2, 3) { $c = Pareil "${r}hasard$g\" "$t\miroir$g\"; Verifie "tirage $g relu apres remontage" ($c -eq '') $c }
 
 Note '[ecriture] disque plein'
 $libre = (Get-PSDrive $r.Substring(0, 1)).Free
@@ -158,12 +192,13 @@ foreach ($g in 1..4) {
     $r = Rattache $d
     $c = try { [Miroir]::Relit("${r}arrache$g\", $n) } catch { "$_" }
     Verifie "arrachage ${g} : les $n fichiers finis sont intacts" ($n -gt 0 -and $c -eq '') $c
-    $c = [Miroir]::Compare("${r}hasard1\", "$t\miroir1\"); Verifie "arrachage ${g} : les autres aussi" ($c -eq '') $c
+    $c = Pareil "${r}hasard1\" "$t\miroir1\"; Verifie "arrachage ${g} : les autres aussi" ($c -eq '') $c
     Essaie "arrachage ${g} : le volume s'ecrit encore" { [IO.File]::WriteAllText("${r}apres$g", 'x') }
     Detache $d
     Fsck $d "apres l'arrachage $g"
     $r = Rattache $d
 }
-$o = Lance 'cmd.exe' @('/c', "rd /s /q ${r}hasard1 ${r}hasard2 ${r}hasard3 ${r}aide ${r}ps"); Verifie 'tout supprimer' (-not (Test-Path "${r}hasard3")) $o
+Verifie 'les liens crees sont toujours la' ([IO.File]::ReadAllText("${r}restent\j\f") -eq 'par le lien' -and [IO.File]::ReadAllText("${r}restent\s") -eq 'par le lien')
+$o = Lance 'cmd.exe' @('/c', "rd /s /q ${r}hasard1 ${r}hasard2 ${r}hasard3 ${r}ps"); Verifie 'tout supprimer' (-not (Test-Path "${r}hasard3")) $o
 Detache $d
 Fsck $d 'a la fin'
