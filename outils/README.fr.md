@@ -53,6 +53,18 @@ Pour `chkdsk`, l'installateur écrit aussi `Library` et `Signatures` dans `HKLM\
 
 `mkreiserfs.exe` et `reiserfsck.exe` sont cherchés dans le dossier noté dans `HKLM\SOFTWARE\rfsd` (valeur `Dossier`), sinon à côté de `urfsd.dll`.
 
+## Écriture
+
+L'installateur allume l'écriture : `WritingSupport` = 1 dans `HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters`. Rien d'autre n'est à faire. Pour l'éteindre, lancer cette commande en administrateur, puis redémarrer :
+
+```
+reg add HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters /v WritingSupport /t REG_DWORD /d 0 /f
+```
+
+Une valeur déjà présente est gardée lors d'une mise à jour. Le pilote seul, sans cet installateur, reste en lecture seule. Certains volumes aussi : volume abîmé, format 3.5, noms qui ne sont pas classés par `r5`, journal non pris en charge, disque protégé en écriture.
+
+Quand le pilote vient de démarrer, l'installateur lance `rfsdopt /MOUNT` : un volume ReiserFS déjà branché, que Windows avait ouvert comme « RAW », est démonté pour que le pilote le prenne. Un volume utilisé à ce moment demande un redémarrage. Cette commande n'a pas encore été essayée sous Windows.
+
 ## Optimisation
 
 `rfsdopt X:` fait ce que Windows fait pour NTFS : TRIM si le disque l'accepte, défragmentation s'il est connu comme disque dur, rien sinon. `/A` analyse seulement, `/D` défragmente, `/L` envoie le TRIM, `/AUTO` traite tous les volumes ReiserFS des disques fixes. Il ne demande rien et n'ouvre aucune fenêtre. Il doit être lancé par un administrateur, et l'écriture doit être allumée dans le pilote.

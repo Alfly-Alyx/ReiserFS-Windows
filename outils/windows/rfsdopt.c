@@ -53,7 +53,7 @@ static void say(const wchar_t *english, const wchar_t *french, ...)
     }
 }
 
-static int usage(void)
+static int usage(void)      /* /MOUNT n'est que pour l'installateur */
 {
     say(L"Optimizes a ReiserFS volume.\n\n"
         L"rfsdopt X: [/O | /A | /D | /L]\n"
@@ -224,6 +224,54 @@ static int optimize_all(void)
     return result;
 }
 
+/*
+ * Apres l'installation : un volume deja branche, que Windows a ouvert comme RAW avant l'arrivee du driver, le
+ * reste jusqu'a son demontage. Ceux qui portent la marque de ReiserFS sont demontes, si personne ne s'en sert,
+ * et Windows demande alors aux drivers a qui ils sont. Rien n'y est ecrit.
+ */
+static int mount_all(void)
+{
+    static const char * const magic[] = { "ReIsErFs", "ReIsEr2Fs", "ReIsEr3Fs" };
+    wchar_t name[MAX_PATH], root[MAX_PATH];
+    HANDLE volume, search = FindFirstVolumeW(name, ARRAYSIZE(name));
+    BYTE *buffer = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_READWRITE);
+    int result = DONE;
+
+    if (search == INVALID_HANDLE_VALUE || !buffer) return FAILED;
+    SetErrorMode(SEM_FAILCRITICALERRORS);
+    do {
+        LARGE_INTEGER place = { .QuadPart = 65536 };
+        DWORD type = GetDriveTypeW(name), size = 0, i;
+        BOOL ours = FALSE;
+
+        if ((type != DRIVE_FIXED && type != DRIVE_REMOVABLE) || GetVolumeInformationW(name, NULL, 0, NULL, NULL, NULL, NULL, 0) ||
+            GetLastError() != ERROR_UNRECOGNIZED_VOLUME) continue;
+        wcscpy_s(root, ARRAYSIZE(root), name);
+        name[wcslen(name) - 1] = 0;
+        volume = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_NO_BUFFERING, NULL);
+        if (volume == INVALID_HANDLE_VALUE) continue;
+        if (SetFilePointerEx(volume, place, NULL, FILE_BEGIN) && ReadFile(volume, buffer, 4096, &size, NULL) && size == 4096) {
+            for (i = 0; i < ARRAYSIZE(magic); i++) ours |= !memcmp(buffer + 52, magic[i], strlen(magic[i]));
+        }
+        if (ours) {
+            BOOL done = FALSE;
+            for (i = 0; i < 10 && !done; i++) {     /* Un antivirus peut l'avoir ouvert un instant */
+                if (i) Sleep(200);
+                done = DeviceIoControl(volume, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &size, NULL);
+            }
+            done = done && DeviceIoControl(volume, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &size, NULL);
+            CloseHandle(volume);
+            if (done) GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, NULL, 0);      /* Le fait monter */
+            else result = BUSY;
+        } else {
+            CloseHandle(volume);
+        }
+    } while (FindNextVolumeW(search, name, ARRAYSIZE(name)));
+    FindVolumeClose(search);
+    VirtualFree(buffer, 0, MEM_RELEASE);
+    return result;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     wchar_t name[] = L"\\\\.\\X:";
@@ -231,6 +279,8 @@ int wmain(int argc, wchar_t **argv)
     int i, chosen = 0, drive = 0, automatic = 0;
 
     French = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH;
+
+    if (argc == 2 && !_wcsicmp(argv[1], L"/MOUNT")) return mount_all();
 
     for (i = 1; i < argc; i++) {
         const wchar_t *a = argv[i];

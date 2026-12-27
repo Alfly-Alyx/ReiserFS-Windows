@@ -4,7 +4,8 @@
 ;   0  tout est en place, le driver tourne
 ;   3  rien d'installe : fichiers non ecrits, Windows non pris en charge, ou desinstallation a finir par un redemarrage
 ;   4  installe, mais Windows a refuse de demarrer le driver
-;   3010  installe, mais l'ancien driver tourne jusqu'au redemarrage de Windows
+;   3010  installe, mais Windows doit redemarrer : driver mis a jour ou ecriture allumee pendant qu'il tournait,
+;         ou volume deja branche et utilise
 ; Un driver de systeme de fichiers ne se decharge pas : une mise a jour finit au redemarrage, sans gener les volumes ouverts.
 ; VolFormat est facultatif : son absence ne change pas le code de sortie.
 Unicode true
@@ -50,10 +51,14 @@ LangString WINDOWS ${LANG_ENGLISH} "${AFFICHE} needs Windows 10 version 2004 or 
 LangString WINDOWS ${LANG_FRENCH} "${AFFICHE} demande Windows 10 version 2004 ou plus récent, en 64 bits (x64)."
 LangString FICHIERS ${LANG_ENGLISH} "The files could not be written."
 LangString FICHIERS ${LANG_FRENCH} "Les fichiers n'ont pas pu être écrits."
-LangString DEMARRAGE ${LANG_ENGLISH} "Everything is installed, but Windows did not start the driver (sc.exe code $1). If the driver is only test-signed, Windows refuses it unless test signing is enabled."
-LangString DEMARRAGE ${LANG_FRENCH} "Tout est installé, mais Windows n'a pas démarré le driver (code $1 de sc.exe). Si le driver n'a qu'une signature de test, Windows le refuse tant que ce mode n'est pas activé."
-LangString REDEMARRER ${LANG_ENGLISH} "Everything is installed. The new version of the driver will be used after Windows restarts."
-LangString REDEMARRER ${LANG_FRENCH} "Tout est installé. La nouvelle version du driver servira après le redémarrage de Windows."
+LangString DEMARRAGE ${LANG_ENGLISH} "Everything is installed, but Windows did not start the driver (sc.exe code $1)."
+LangString DEMARRAGE ${LANG_FRENCH} "Tout est installé, mais Windows n'a pas démarré le driver (code $1 de sc.exe)."
+LangString SIGNATURE ${LANG_ENGLISH} "Everything is installed, but Windows refuses the driver: it only has a test signature.$\r$\n$\r$\n$3Run this command as administrator, then restart Windows:$\r$\nbcdedit /set testsigning on$\r$\n$\r$\nThe driver will then start by itself. This lowers the protection of Windows: do it only on a test machine."
+LangString SIGNATURE ${LANG_FRENCH} "Tout est installé, mais Windows refuse le driver : il n'a qu'une signature de test.$\r$\n$\r$\n$3Lancer cette commande en administrateur, puis redémarrer Windows :$\r$\nbcdedit /set testsigning on$\r$\n$\r$\nLe driver démarrera alors tout seul. Cela réduit la protection de Windows : à faire seulement sur une machine d'essai."
+LangString SECUREBOOT ${LANG_ENGLISH} "First turn off Secure Boot in the firmware settings of the machine: it is on, and Windows refuses test mode while it is.$\r$\n"
+LangString SECUREBOOT ${LANG_FRENCH} "Désactiver d'abord le Secure Boot dans les réglages du micrologiciel de la machine : il est actif, et Windows refuse alors le mode test.$\r$\n"
+LangString REDEMARRER ${LANG_ENGLISH} "Everything is installed. Restart Windows to finish."
+LangString REDEMARRER ${LANG_FRENCH} "Tout est installé. Redémarrer Windows pour finir."
 LangString A_FINIR ${LANG_ENGLISH} "${AFFICHE} was removed, but Windows has not restarted since. Restart Windows, then run this installation again."
 LangString A_FINIR ${LANG_FRENCH} "${AFFICHE} a été désinstallé, mais Windows n'a pas redémarré depuis. Redémarrer Windows, puis relancer cette installation."
 LangString RETIRE ${LANG_ENGLISH} "${AFFICHE} is removed. The driver stays in memory until Windows restarts."
@@ -186,16 +191,44 @@ Section
     ; Demarrage avec Windows : les volumes ReiserFS sont alors reconnus des le branchement.
     nsExec::Exec '"$WINDIR\System32\sc.exe" create ${NOM} type= filesys start= system error= normal group= "File System" binPath= \SystemRoot\System32\drivers\rfsd.sys DisplayName= "${AFFICHE}"'
     Pop $0
+    ; Lecture et ecriture des l'installation. Une valeur deja la est un choix de l'utilisateur : elle reste.
+    StrCpy $R2 0
+    ClearErrors
+    ReadRegDWORD $0 HKLM "${SERVICE}\Parameters" "WritingSupport"
+    ${If} ${Errors}
+        WriteRegDWORD HKLM "${SERVICE}\Parameters" "WritingSupport" 1
+        StrCpy $R2 1
+    ${EndIf}
     nsExec::Exec '"$WINDIR\System32\sc.exe" start ${NOM}'
     Pop $1
+    ${If} $1 == 0       ; les volumes deja branches
+        nsExec::Exec '"$INSTDIR\rfsdopt.exe" /MOUNT'
+        Pop $R3
+    ${EndIf}
     ${EnableX64FSRedirection}
     ${If} $1 == 1056      ; il tournait deja
-        ${If} $R1 != 0
+    ${AndIf} "$R1$R2" != "00"
+        StrCpy $R3 1
+    ${ElseIf} $1 != 0
+        StrCpy $R3 0
+    ${EndIf}
+    ${If} $1 == 0
+    ${OrIf} $1 == 1056
+        ${If} $R3 != 0
             DetailPrint "$(REDEMARRER)"
             MessageBox MB_ICONINFORMATION "$(REDEMARRER)" /SD IDOK
             SetErrorLevel 3010
         ${EndIf}
-    ${ElseIf} $1 != 0
+    ${ElseIf} $1 == 577     ; ERROR_INVALID_IMAGE_HASH
+        StrCpy $3 ""
+        ReadRegDWORD $0 HKLM "SYSTEM\CurrentControlSet\Control\SecureBoot\State" "UEFISecureBootEnabled"
+        ${If} $0 == 1
+            StrCpy $3 "$(SECUREBOOT)"
+        ${EndIf}
+        DetailPrint "$(DEMARRAGE)"
+        MessageBox MB_ICONEXCLAMATION "$(SIGNATURE)" /SD IDOK
+        SetErrorLevel 4
+    ${Else}
         DetailPrint "$(DEMARRAGE)"
         MessageBox MB_ICONEXCLAMATION "$(DEMARRAGE)" /SD IDOK
         SetErrorLevel 4

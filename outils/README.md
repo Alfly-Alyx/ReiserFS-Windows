@@ -29,6 +29,18 @@ Build with `pwsh outils/windows/build.ps1`. `mkreiserfs` erases the target. `--c
 
 For `chkdsk`, the installer also writes `Library` and `Signatures` in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. It does so even without VolFormat, which may be installed later. It never installs or changes `uraw.dll`.
 
+## Writing
+
+The installer turns writing on: `WritingSupport` = 1 in `HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters`. Nothing else is needed. To turn it off, run this as administrator, then restart:
+
+```
+reg add HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters /v WritingSupport /t REG_DWORD /d 0 /f
+```
+
+An update keeps a value that is already there. The driver alone, without this installer, stays read-only. So do some volumes: damaged, format 3.5, names not sorted by `r5`, unsupported journal, write-protected disk.
+
+When the driver has just started, the installer runs `rfsdopt /MOUNT`: a ReiserFS volume that was already connected, and that Windows had opened as "RAW", is dismounted so that the driver takes it. A volume in use at that time needs a restart. This command has not been tried on Windows yet.
+
 ## Optimization
 
 `rfsdopt X:` does what Windows does for NTFS: TRIM if the disk supports it, defragmentation if it is known to be a hard disk, nothing otherwise. `/A` only analyses, `/D` defragments, `/L` sends TRIM, `/AUTO` treats every ReiserFS volume of the fixed disks. It asks nothing and opens no window. An administrator must run it, and writing must be on in the driver.
