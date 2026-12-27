@@ -31,6 +31,7 @@ typedef struct _RFSD_CALLBACK_CONTEXT {
 	PRFSD_KEY_IN_MEMORY			pDirectoryKey;
 	ULONG						idxStartingDentry;				// The dentry at which the callback should beging triggering output to the Buffer
 	ULONG						idxCurrentDentry;				// The current dentry (relative to entire set of dentrys, across all spans)
+	ULONG						AfterEntry;						// deh_offset of the last entry listed by the previous call (0 = none)
 
 	// These parameters are forwarded to ProcessDirectoryEntry 
     FILE_INFORMATION_CLASS		FileInformationClass;			// [s]
@@ -290,6 +291,7 @@ RfsdQueryDirectory (IN PRFSD_IRP_CONTEXT IrpContext)
     PRFSD_KEY_IN_MEMORY		pQueryKey;				// The key of the directory item that is being retrieved
     BOOLEAN                 FcbResourceAcquired = FALSE;
     ULONG                   UsedLength = 0;
+    ULONG                   AfterEntry = 0;
 
     PAGED_CODE();
 
@@ -404,6 +406,15 @@ RfsdQueryDirectory (IN PRFSD_IRP_CONTEXT IrpContext)
         }
 */
 
+        // While the tree is locked, a page fault on this buffer could wait for a writer that
+        // waits for the tree.
+        if (!IsFlagOn(Vcb->Flags, VCB_READ_ONLY) && Length > 0) {
+            Status = RfsdLockUserBuffer(Irp, Length, IoWriteAccess);
+            if (!NT_SUCCESS(Status)) {
+                __leave;
+            }
+        }
+
 		// Check that the user's buffer for the output is valid..
         Buffer = RfsdGetUserBuffer(Irp);
 
@@ -502,9 +513,14 @@ RfsdQueryDirectory (IN PRFSD_IRP_CONTEXT IrpContext)
                 FileIndex = Fcb->RfsdMcb->DeOffset = 0;
             } else {
 				// If we are not starting/restaring a scan, then we must have already started.
-				// Retrieve the byte offset (in the directory . file) where we left off.
-                FileIndex = Ccb->CurrentByteOffset;
+				// Go on after the last entry listed: a program that deletes what it lists
+				// changes the number of the entries that follow, but never their order.
+                FileIndex = 0;
+                AfterEntry = Ccb->LastEntry;
             }
+        }
+        if (AfterEntry == 0) {
+            Ccb->LastEntry = 0;
         }
                         
         
@@ -529,6 +545,7 @@ RfsdQueryDirectory (IN PRFSD_IRP_CONTEXT IrpContext)
 			CallbackContext.Ccb						= Ccb;
 			CallbackContext.idxStartingDentry		= FileIndex / sizeof(RFSD_DENTRY_HEAD);
 			CallbackContext.idxCurrentDentry		= 0;
+			CallbackContext.AfterEntry				= AfterEntry;
 			CallbackContext.pDirectoryKey			= pQueryKey;
 			CallbackContext.FileInformationClass	= FileInformationClass;
 			CallbackContext.Buffer					= Buffer;
@@ -539,7 +556,12 @@ RfsdQueryDirectory (IN PRFSD_IRP_CONTEXT IrpContext)
 
 			RfsdPrint((DBG_TRACE, "Calculated idxCurrentDentry to be %i\n", CallbackContext.idxStartingDentry));
 
-			RfsdParseFilesystemTree(Vcb, pQueryKey, Vcb->SuperBlock->s_root_block, &RfsdDirectoryCallback, &CallbackContext);
+			ExAcquireSharedStarveExclusive(&Vcb->TreeResource, TRUE);
+			__try {
+				RfsdParseFilesystemTree(Vcb, pQueryKey, Vcb->SuperBlock->s_root_block, &RfsdDirectoryCallback, &CallbackContext);
+			} __finally {
+				ExReleaseResourceLite(&Vcb->TreeResource);
+			}
 		}
 				
 //================================================================
@@ -1021,6 +1043,10 @@ RfsdDirectoryCallback(
 			// (NOTE: Any change made here should also be mirrored in RfsdScanDirCallback)
 			if (pCurrentDentry->deh_dir_id == 0 /*&& pCurrentDentry->deh_objectid == 1*/)
 			    { goto ProcessNextEntry; }
+
+			// Listed by a previous call
+			if (pCallbackContext->AfterEntry && pCurrentDentry->deh_offset <= pCallbackContext->AfterEntry)
+			    { goto ProcessNextEntry; }
 			
 			// Pull the name of the file out from the buffer.
 			// NOTE: The filename is not gauranteed to be null-terminated, and so the end may implicitly be the start of the previous entry.
@@ -1028,14 +1054,6 @@ RfsdDirectoryCallback(
 			OemName.MaximumLength	= (pPrevDentry ? pPrevDentry->deh_location :			// The end of this entry is the start of the previous
 													 pDirectoryItemHeader->ih_item_len		// Otherwise this is the first entry, the end of which is the end of the item.
 									  ) -  pCurrentDentry->deh_location;
-			if (!pPrevDentry && pCallbackContext->idxStartingDentry > 1 && pCallbackContext->Ccb->deh_location)
-			{
-				if (OemName.MaximumLength != pCallbackContext->Ccb->deh_location -  pCurrentDentry->deh_location)
-				{
-					//KdPrint(("Changed MaximumLength from %d to %d for {%.*s}\n", OemName.MaximumLength, pCallbackContext->Ccb->deh_location -  pCurrentDentry->deh_location, RfsdStringLength(OemName.Buffer, pCallbackContext->Ccb->deh_location -  pCurrentDentry->deh_location), OemName.Buffer));
-				}
-				OemName.MaximumLength = pCallbackContext->Ccb->deh_location -  pCurrentDentry->deh_location;
-			}
 			OemName.Length			= RfsdStringLength(OemName.Buffer, OemName.MaximumLength);
 
 
@@ -1093,9 +1111,7 @@ RfsdDirectoryCallback(
                 if (dwBytesWritten <= 0) {
 					Status = STATUS_EVENT_DONE;
                     bRun = FALSE;
-					pCallbackContext->Ccb->deh_location = pPrevDentry ? pPrevDentry->deh_location : 0;
                 } else {
-					pCallbackContext->Ccb->deh_location = 0;
                     pCallbackContext->pPreviousEntry = (PUCHAR) (pCallbackContext->Buffer) + *(pCallbackContext->pUsedLength);
                     *(pCallbackContext->pUsedLength) += dwBytesWritten;
                 }
@@ -1121,6 +1137,7 @@ RfsdDirectoryCallback(
 
 				// Store the current position, so that it will be available for the next call
 				pCallbackContext->Ccb->CurrentByteOffset = offsetDentry_toSequentialSpan;
+				pCallbackContext->Ccb->LastEntry = max(pCallbackContext->Ccb->LastEntry, pCurrentDentry->deh_offset);
 			}
 			
 

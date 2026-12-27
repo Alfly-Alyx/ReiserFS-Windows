@@ -92,7 +92,8 @@ RfsdFastIoCheckIfPossible (
 
             } else {
 
-                if (IsFlagOn(Fcb->Vcb->Flags, VCB_READ_ONLY) ||
+                // Written to the disk at once: see change.c
+                if (RFSD_READ_ONLY || IsFlagOn(Fcb->Vcb->Flags, VCB_READ_ONLY) ||
                     IsFlagOn(Fcb->Vcb->Flags, VCB_WRITE_PROTECTED)) {
                     bPossible = FastIoIsNotPossible;
                 } else {

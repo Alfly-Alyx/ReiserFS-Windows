@@ -12,6 +12,8 @@
 
 #include "rfsd.h"
 
+NTKERNELAPI PUCHAR NTAPI PsGetProcessImageFileName(PEPROCESS Process);
+
 /* GLOBALS ***************************************************************/
 
 extern PRFSD_GLOBAL RfsdGlobal;
@@ -209,7 +211,8 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                 
                 FsAttrInfo->FileSystemAttributes =
                     FILE_CASE_SENSITIVE_SEARCH | FILE_CASE_PRESERVED_NAMES |
-                    FILE_SUPPORTS_REPARSE_POINTS;
+                    FILE_SUPPORTS_REPARSE_POINTS |
+                    (IsFlagOn(Vcb->Flags, VCB_READ_ONLY) ? FILE_READ_ONLY_VOLUME : FILE_SUPPORTS_HARD_LINKS);
                 
                 FsAttrInfo->MaximumComponentNameLength = RFSD_NAME_LEN;
                 
@@ -228,6 +231,15 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                 RtlCopyMemory(
                     FsAttrInfo->FileSystemName,
                     L"RFSD\0", 10);
+
+#if RFSD_JOURNAL_WRITE
+                // "mklink /H" is a command of cmd.exe, which refuses to try on anything
+                // but NTFS.  Nobody else is told so.
+                if (!IsFlagOn(Vcb->Flags, VCB_READ_ONLY) && Irp->RequestorMode == UserMode &&
+                    _stricmp((PCSTR) PsGetProcessImageFileName(PsGetCurrentProcess()), "cmd.exe") == 0) {
+                    RtlCopyMemory(FsAttrInfo->FileSystemName, L"NTFS\0", 10);
+                }
+#endif
                 
                 Irp->IoStatus.Information = RequiredLength;
                 Status = STATUS_SUCCESS;

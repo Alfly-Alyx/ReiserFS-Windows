@@ -92,6 +92,14 @@ C_ASSERT(sizeof(RFSD_DISK_NODE_REF) == 8);
 
 #define RFSD_READ_ONLY  TRUE
 
+// To build the code that changes the volume through its journal (see change.c).  Volumes
+// stay read-only unless the registry value WritingSupport is set.  RFSD_READ_ONLY only
+// leaves out the former code, inherited from ext2, which must never be used.
+
+#ifndef RFSD_JOURNAL_WRITE
+#define RFSD_JOURNAL_WRITE  TRUE
+#endif
+
 // To support driver dynamics unload
 
 #define RFSD_UNLOAD     TRUE
@@ -462,7 +470,7 @@ typedef struct {
 typedef struct _RFSD_FCBVCB {
     
     // FCB header required by NT
-    FSRTL_COMMON_FCB_HEADER         CommonFCBHeader;
+    FSRTL_ADVANCED_FCB_HEADER       CommonFCBHeader;
     SECTION_OBJECT_POINTERS         SectionObject;
     ERESOURCE                       MainResource;
     ERESOURCE                       PagingIoResource;
@@ -490,7 +498,7 @@ typedef struct _RFSD_VCB {
     // FCB header required by NT
     // The VCB is also used as an FCB for file objects
     // that represents the volume itself
-    FSRTL_COMMON_FCB_HEADER     Header;
+    FSRTL_ADVANCED_FCB_HEADER   Header;
     SECTION_OBJECT_POINTERS     SectionObject;
     ERESOURCE                   MainResource;
     ERESOURCE                   PagingIoResource;
@@ -522,6 +530,9 @@ typedef struct _RFSD_VCB {
     
     // Pointer to the VPB in the target device object
     PVPB                        Vpb;
+
+    // Named by the header, as in an FCB
+    FAST_MUTEX                  HeaderMutex;
 
     // The FileObject of Volume used to lock the volume
     PFILE_OBJECT                LockFile;
@@ -577,6 +588,9 @@ typedef struct _RFSD_VCB {
     // Resource Lock for Mcb
     ERESOURCE                   McbResource;
 
+    // Shared to read the tree, exclusive to change it (see change.c)
+    ERESOURCE                   TreeResource;
+
     // Dirty Mcbs of modifications for volume stream
     LARGE_MCB                   DirtyMcbs;
 
@@ -587,6 +601,13 @@ typedef struct _RFSD_VCB {
     // Journal replayed in memory, sorted by block
     PRFSD_REPLAY                Replay;
     ULONG                       ReplayCount;
+
+    // Next transaction
+    ULONG                       JournalOffset;
+    ULONG                       JournalTransaction;     // Zero if there is no usable journal
+    ULONG                       JournalMountId;
+    BOOLEAN                     JournalReady;           // The volume can be changed
+    ULONG                       NextFreeBlock;          // Where to start looking for one
     
 } RFSD_VCB, *PRFSD_VCB;
 
@@ -599,6 +620,7 @@ typedef struct _RFSD_VCB {
 #define VCB_DISMOUNT_PENDING    0x00000008
 #define VCB_READ_ONLY           0x00000010
 #define VCB_RAW_WRITTEN         0x00000020  // written through a locked volume handle
+#define VCB_CAN_WRITE           0x00000040  // not read-only, except while it is locked
 
 #define VCB_WRITE_PROTECTED     0x10000000
 #define VCB_FLOPPY_DISK         0x20000000
@@ -617,7 +639,7 @@ typedef struct _RFSD_VCB {
 typedef struct _RFSD_FCB {
     
     // FCB header required by NT
-    FSRTL_COMMON_FCB_HEADER         Header;
+    FSRTL_ADVANCED_FCB_HEADER       Header;
     SECTION_OBJECT_POINTERS         SectionObject;
     ERESOURCE                       MainResource;
     ERESOURCE                       PagingIoResource;
@@ -654,6 +676,9 @@ typedef struct _RFSD_FCB {
     // Hint block for next allocation
     ULONG                           BlkHint;
     
+    // Windows takes it when a program maps the file for writing
+    FAST_MUTEX                      HeaderMutex;
+
     // Vcb
 
     PRFSD_VCB                       Vcb;
@@ -745,7 +770,7 @@ typedef struct _RFSD_CCB {
     
     // State that may need to be maintained
     ULONG             CurrentByteOffset;
-    USHORT            deh_location;
+    ULONG             LastEntry;            // deh_offset of the last entry listed
     UNICODE_STRING    DirectorySearchPattern;
     
 } RFSD_CCB, *PRFSD_CCB;
@@ -755,6 +780,7 @@ typedef struct _RFSD_CCB {
 //
 
 #define CCB_FROM_POOL               0x00000001
+#define CCB_DELETE_ON_CLOSE         0x00000002
 
 #define CCB_ALLOW_EXTENDED_DASD_IO  0x80000000
 
@@ -874,6 +900,11 @@ typedef struct _RFSD_BDL {
 
 // TODO move allocate and load block here
 
+BOOLEAN
+RfsdIsTreeBlockValid(
+	IN	PRFSD_VCB			Vcb,
+	IN	PUCHAR				pBlockBuffer);
+
 NTSTATUS
 RfsdFindItemHeaderInBlock(
 	 IN PRFSD_VCB			Vcb,
@@ -945,6 +976,20 @@ RfsdReadDisk(
          IN ULONG           Size,
          IN PVOID           Buffer,
          IN BOOLEAN         bVerify  );
+
+#if RFSD_JOURNAL_WRITE
+
+NTSTATUS
+RfsdWriteDisk(
+         IN PRFSD_VCB       Vcb,
+         IN ULONGLONG       Offset,
+         IN ULONG           Size,
+         IN PVOID           Buffer);
+
+NTSTATUS
+RfsdFlushDisk(IN PRFSD_VCB Vcb);
+
+#endif // RFSD_JOURNAL_WRITE
 
 NTSTATUS 
 RfsdDiskIoControl (
@@ -1873,6 +1918,32 @@ DriverUnload (IN PDRIVER_OBJECT DriverObject);
 // Journal.c
 //
 
+#define JOURNAL_DESC_MAGIC      "ReIsErLB"
+#define JOURNAL_MAGIC_FROM_END  12          // The magic starts 12 bytes before the end
+
+typedef struct _RFSD_JOURNAL_HEADER {       // In the block that follows the circular area
+    ULONG   LastFlushedTransaction;         // Transactions up to this one are in place
+    ULONG   FirstUnflushedOffset;           // Where the next one starts
+    ULONG   MountId;
+} RFSD_JOURNAL_HEADER, *PRFSD_JOURNAL_HEADER;
+
+typedef struct _RFSD_JOURNAL_DESC {
+    ULONG   TransactionId;
+    ULONG   Length;                         // Number of logged blocks
+    ULONG   MountId;
+    ULONG   RealBlock[1];                   // Continued in the commit block
+} RFSD_JOURNAL_DESC, *PRFSD_JOURNAL_DESC;
+
+typedef struct _RFSD_JOURNAL_COMMIT {
+    ULONG   TransactionId;
+    ULONG   Length;
+    ULONG   RealBlock[1];
+} RFSD_JOURNAL_COMMIT, *PRFSD_JOURNAL_COMMIT;
+
+// Number of real blocks in the description block
+#define JOURNAL_TRANS_HALF(BlockSize) \
+    (((BlockSize) - FIELD_OFFSET(RFSD_JOURNAL_DESC, RealBlock) - JOURNAL_MAGIC_FROM_END) / sizeof(ULONG))
+
 NTSTATUS
 RfsdReplayJournal (
         IN PRFSD_VCB                Vcb,
@@ -1885,6 +1956,319 @@ RfsdMapBlock (
 
 VOID
 RfsdFreeReplay (IN PRFSD_VCB Vcb);
+
+#if RFSD_JOURNAL_WRITE
+
+//
+// Transact.c
+//
+
+#define RFSD_TRANSACTION_MAX    512     // Blocks read or changed together
+
+typedef struct _RFSD_TRANSACTION_BLOCK {
+    ULONG       Block;
+    BOOLEAN     Dirty;                  // To be written
+    BOOLEAN     Checked;                // A block of the tree found valid
+    PUCHAR      Buffer;
+    PUCHAR      Original;               // Bitmaps: before the transaction
+} RFSD_TRANSACTION_BLOCK, *PRFSD_TRANSACTION_BLOCK;
+
+typedef struct _RFSD_TRANSACTION_MEMORY {
+    struct _RFSD_TRANSACTION_MEMORY *Next;
+    PVOID       Alignment;
+} RFSD_TRANSACTION_MEMORY, *PRFSD_TRANSACTION_MEMORY;
+
+typedef struct _RFSD_TRANSACTION {
+    PRFSD_VCB                   Vcb;
+    ULONG                       Count;
+    PRFSD_TRANSACTION_BLOCK     Entry;
+    PRFSD_TRANSACTION_MEMORY    Memory;
+} RFSD_TRANSACTION, *PRFSD_TRANSACTION;
+
+NTSTATUS
+RfsdBeginTransaction (
+        IN PRFSD_VCB            Vcb,
+        OUT PRFSD_TRANSACTION   Transaction);
+
+NTSTATUS
+RfsdGetBlockToChange (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN ULONG                    Block,
+        OUT PUCHAR                  *Buffer);
+
+ULONG
+RfsdTransactionRoom (IN PRFSD_TRANSACTION Transaction);
+
+PVOID
+RfsdTransactionMemory (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN SIZE_T                   Size);
+
+NTSTATUS
+RfsdGetBlockToRead (
+        IN OUT PRFSD_TRANSACTION        Transaction,
+        IN ULONG                        Block,
+        OUT PRFSD_TRANSACTION_BLOCK     *Entry);
+
+NTSTATUS
+RfsdGetNewBlock (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN ULONG                    Block,
+        OUT PUCHAR                  *Buffer);
+
+VOID
+RfsdForgetBlock (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN ULONG                    Block);
+
+VOID
+RfsdEndTransaction (IN OUT PRFSD_TRANSACTION Transaction);
+
+NTSTATUS
+RfsdCommitStep (IN OUT PRFSD_TRANSACTION Transaction);
+
+NTSTATUS
+RfsdWriteBlock (
+        IN PRFSD_VCB    Vcb,
+        IN ULONG        Block,
+        IN PVOID        Buffer);
+
+NTSTATUS
+RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction);
+
+NTSTATUS
+RfsdStartWriting (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdStopWriting (IN PRFSD_VCB Vcb);
+
+//
+// Tree.c
+//
+
+typedef struct _RFSD_TREE_KEY {
+    ULONG       DirId;
+    ULONG       ObjectId;
+    ULONGLONG   Offset;
+    ULONG       Type;                   // RFSD_KEY_TYPE_v2_...
+} RFSD_TREE_KEY, *PRFSD_TREE_KEY;
+
+typedef struct _RFSD_TREE_ITEM {
+    RFSD_ITEM_HEAD  Head;
+    PUCHAR          Body;
+} RFSD_TREE_ITEM, *PRFSD_TREE_ITEM;
+
+typedef struct _RFSD_TREE_PATH {
+    ULONG       Depth;                  // Node[Depth - 1] is the leaf
+    struct {
+        ULONG   Block;
+        ULONG   Position;               // Child that was followed
+    } Node[RFSD_MAX_BLOCK_LEVEL];
+    PUCHAR      Leaf;
+    LONG        Item;                   // Last item not after the key, or -1
+} RFSD_TREE_PATH, *PRFSD_TREE_PATH;
+
+// Entry of a directory, out of its item.  The name keeps its padding.
+typedef struct _RFSD_TREE_ENTRY {
+    RFSD_DENTRY_HEAD    Head;
+    PUCHAR              Name;
+    ULONG               Length;
+} RFSD_TREE_ENTRY, *PRFSD_TREE_ENTRY;
+
+#define RFSD_ITEMS(Leaf)            ((PRFSD_ITEM_HEAD) ((Leaf) + sizeof(RFSD_BLOCK_HEAD)))
+#define RFSD_ITEM_BODY(Leaf, i)     ((Leaf) + RFSD_ITEMS(Leaf)[i].ih_item_location)
+#define RFSD_ITEM_MAX(BlockSize)    ((BlockSize) - sizeof(RFSD_BLOCK_HEAD) - sizeof(RFSD_ITEM_HEAD))
+
+VOID
+RfsdUnpackKey (
+        IN PRFSD_KEY_ON_DISK    Disk,
+        OUT PRFSD_TREE_KEY      Key);
+
+VOID
+RfsdMakeItem (
+        OUT PRFSD_TREE_ITEM     Item,
+        IN PRFSD_TREE_KEY       Key,
+        IN PVOID                Body,
+        IN ULONG                Length);
+
+NTSTATUS
+RfsdSearchTree (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN PRFSD_TREE_KEY           Key,
+        OUT PRFSD_TREE_PATH         Path);
+
+BOOLEAN
+RfsdGetRightKey (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN PRFSD_TREE_PATH          Path,
+        OUT PRFSD_TREE_KEY          Key);
+
+NTSTATUS
+RfsdReplaceItems (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN PRFSD_TREE_PATH          Path,
+        IN ULONG                    First,
+        IN ULONG                    Remove,
+        IN PRFSD_TREE_ITEM          New,
+        IN ULONG                    NewCount);
+
+NTSTATUS
+RfsdUnpackEntries (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN PRFSD_ITEM_HEAD          Head,
+        IN PUCHAR                   Body,
+        IN ULONG                    Spare,
+        OUT PRFSD_TREE_ENTRY        *Entries);
+
+NTSTATUS
+RfsdPackEntries (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN PRFSD_ITEM_HEAD          Like,
+        IN PRFSD_TREE_ENTRY         Entries,
+        IN ULONG                    Count,
+        OUT PRFSD_TREE_ITEM         Item);
+
+NTSTATUS
+RfsdGetSuperToChange (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        OUT PRFSD_SUPER_BLOCK       *Sb);
+
+NTSTATUS
+RfsdAllocateBlock (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        OUT PULONG                  Block);
+
+NTSTATUS
+RfsdReleaseBlock (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN ULONG                    Block);
+
+//
+// Object.c
+//
+
+NTSTATUS
+RfsdLookupName (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Directory,
+        IN PCSTR                Name,
+        IN ULONG                Length,
+        OUT PRFSD_KEY_IN_MEMORY Key);
+
+NTSTATUS
+RfsdWriteToFile (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Key,
+        IN ULONGLONG            Offset,
+        IN PVOID                Data,
+        IN ULONG                Length,
+        IN ULONG                Time);
+
+NTSTATUS
+RfsdSetFileSize (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Key,
+        IN ULONGLONG            Size,
+        IN ULONG                Time);
+
+NTSTATUS
+RfsdCreateObject (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Directory,
+        IN PCSTR                Name,
+        IN ULONG                Length,
+        IN BOOLEAN              IsDirectory,
+        IN PCSTR                LinkTarget OPTIONAL,
+        IN ULONG                TargetLength,
+        IN ULONG                Time,
+        OUT PRFSD_KEY_IN_MEMORY Key);
+
+NTSTATUS
+RfsdSetObjectInfo (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Key,
+        IN BOOLEAN              SetReadOnly,
+        IN BOOLEAN              SetWritable,
+        IN ULONG                Atime,
+        IN ULONG                Mtime,
+        IN ULONG                Time);
+
+NTSTATUS
+RfsdCheckEmptyDirectory (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Key);
+
+NTSTATUS
+RfsdLinkObject (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Object,
+        IN PRFSD_KEY_IN_MEMORY  Directory,
+        IN PCSTR                Name,
+        IN ULONG                Length,
+        IN BOOLEAN              Replace,
+        IN ULONG                Time);
+
+NTSTATUS
+RfsdRemoveObject (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Directory,
+        IN PCSTR                Name,
+        IN ULONG                Length,
+        IN ULONG                Time);
+
+NTSTATUS
+RfsdRenameObject (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  OldDirectory,
+        IN PCSTR                OldName,
+        IN ULONG                OldLength,
+        IN PRFSD_KEY_IN_MEMORY  NewDirectory,
+        IN PCSTR                NewName,
+        IN ULONG                NewLength,
+        IN BOOLEAN              Replace,
+        IN ULONG                Time);
+
+//
+// Change.c
+//
+
+VOID
+RfsdAllowWriting (IN PRFSD_VCB Vcb);
+
+VOID
+RfsdSuspendWriting (IN PRFSD_VCB Vcb, IN BOOLEAN ForGood);
+
+VOID
+RfsdResumeWriting (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext);
+
+NTSTATUS
+RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size);
+
+NTSTATUS
+RfsdNewObject (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_MCB            Directory,
+        IN PUNICODE_STRING      Name,
+        IN BOOLEAN              IsDirectory,
+        IN ULONG                Attributes);
+
+NTSTATUS
+RfsdCheckOtherNames (IN PRFSD_FCB Fcb, IN BOOLEAN Write);
+
+NTSTATUS
+RfsdDeleteOnCleanup (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject);
+
+NTSTATUS
+RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext);
+
+__drv_mustHoldCriticalRegion
+NTSTATUS
+RfsdSetReparsePoint (IN PRFSD_IRP_CONTEXT IrpContext);
+
+#endif // RFSD_JOURNAL_WRITE
 
 //
 // Lock.c

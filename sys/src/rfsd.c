@@ -270,10 +270,12 @@ RfsdLoadInode (IN PRFSD_VCB Vcb,
 	RfsdPrint((DBG_FUNC, __FUNCTION__ "on %i, %i\n", TargetKey.k_dir_id, TargetKey.k_objectid));
 
 	//Load the stat data
+	ExAcquireSharedStarveExclusive(&Vcb->TreeResource, TRUE);
 	Status = RfsdLoadItem(Vcb, &TargetKey,
 		&(pItemHeader), &(pItemBuffer), &(pBlockBuffer), NULL,  //<
 		&CompareKeys
 	);
+	ExReleaseResourceLite(&Vcb->TreeResource);
 	if (!NT_SUCCESS(Status))
 		{ if (pBlockBuffer) {ExFreePool(pBlockBuffer);} return FALSE; }
 	

@@ -27,12 +27,16 @@ RfsdReadFile (IN PRFSD_IRP_CONTEXT IrpContext);
 NTSTATUS
 RfsdReadVolume (IN PRFSD_IRP_CONTEXT IrpContext);
 
+static NTSTATUS
+RfsdReadBlocks (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key, IN PRFSD_INODE Inode, IN ULONGLONG Offset, IN OUT PVOID Buffer, IN ULONG Size, OUT PULONG dwRet);
+
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, RfsdCompleteIrpContext)
 #pragma alloc_text(PAGE, RfsdCopyRead)
 #pragma alloc_text(PAGE, RfsdRead)
 #pragma alloc_text(PAGE, RfsdReadVolume)
 #pragma alloc_text(PAGE, RfsdReadInode)
+#pragma alloc_text(PAGE, RfsdReadBlocks)
 #pragma alloc_text(PAGE, RfsdReadFile)
 #pragma alloc_text(PAGE, RfsdReadComplete)
 #endif
@@ -431,6 +435,30 @@ RfsdReadInode (
             IN OUT PVOID            Buffer,					// buffer to read out to
             IN ULONG                Size,					// size of destination buffer
             OUT PULONG              dwRet )					// some kind of size [probably bytes read?]
+{
+    NTSTATUS    Status = STATUS_UNSUCCESSFUL;
+
+    PAGED_CODE();
+
+    // The blocks must not move meanwhile.  Reading them raises an exception if the disk fails.
+    ExAcquireSharedStarveExclusive(&Vcb->TreeResource, TRUE);
+    __try {
+        Status = RfsdReadBlocks(Vcb, Key, Inode, Offset, Buffer, Size, dwRet);
+    } __finally {
+        ExReleaseResourceLite(&Vcb->TreeResource);
+    }
+    return Status;
+}
+
+static NTSTATUS
+RfsdReadBlocks (
+            IN PRFSD_VCB            Vcb,
+            IN PRFSD_KEY_IN_MEMORY  Key,
+            IN PRFSD_INODE          Inode,
+            IN ULONGLONG            Offset,
+            IN OUT PVOID            Buffer,
+            IN ULONG                Size,
+            OUT PULONG              dwRet )
 {
     PRFSD_BDL   Bdl     = NULL;
     ULONG       blocks, i;
