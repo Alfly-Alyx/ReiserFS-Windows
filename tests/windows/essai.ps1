@@ -69,7 +69,17 @@ Note '[montage] disque MBR, partition de type Linux'
 $d = Attache "$t\images\noms\reiserfs.img" @('mbr')
 $l = Lettre $d
 Verifie 'une lettre est donnee toute seule' $l
-if (-not $l) { throw 'Pas de lettre' }
+if (-not $l) {
+    "NoAutoMount : $((Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\mountmgr).NoAutoMount)"
+    Get-DiskImage $d | Get-Disk | Format-List Number, OperationalStatus, IsOffline, IsReadOnly, PartitionStyle, Size
+    Get-DiskImage $d | Get-Disk | Get-Partition | Format-List PartitionNumber, Type, MbrType, Offset, Size, DriveLetter, AccessPaths, NoDefaultDriveLetter, IsHidden
+    mountvol.exe
+    $n = (Get-DiskImage $d | Get-Disk).Number
+    "volume en direct : $([Vol]::Systeme("\\?\GLOBALROOT\Device\Harddisk$n\Partition1\"))"
+    (Get-ItemProperty HKLM:\SYSTEM\MountedDevices).PSObject.Properties.Name
+    fltmc.exe volumes
+    throw 'Pas de lettre'
+}
 $r = "${l}:\"
 Note "lettre $l, systeme de fichiers $([Vol]::Systeme($r))"
 
