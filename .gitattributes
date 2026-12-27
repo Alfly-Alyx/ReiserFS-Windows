@@ -5,3 +5,4 @@ DIRS -text
 install.txt -text
 readme.txt -text
 rfsd.reg -text
+sys/inc/linux/reiserfs/README -text
