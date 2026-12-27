@@ -688,6 +688,7 @@ RfsdBuildBDL2(
 	PUCHAR				pBlockBuffer		= NULL;
 
 	ULONG				idxCurrentBD		= 0;
+	ULONGLONG			countMaxBD			= pInode->i_size / Vcb->BlockSize + 3;	// The number of block descriptors allocated
 	PRFSD_BDL			pBdl				= NULL;			// The block descriptor list, which will be allocated, filled, and assigned to out_Bdl
 
     PAGED_CODE();
@@ -696,10 +697,11 @@ RfsdBuildBDL2(
 	// FUTURE: sd_blocks DEFINITELY is not the number of blocks consumed by a file.  (at least not the number of 4096-byte blocks)
 	// However, I'm unsure of how to calculate the number of blocks.  Perhaps I should consider using a linked list instead?
 	KdPrint(("## Allocating %i BD's\n", pInode->i_size / Vcb->BlockSize + 3));
-	pBdl = ExAllocatePoolWithTag(NonPagedPool, sizeof(RFSD_BDL) * (SIZE_T) (pInode->i_size / Vcb->BlockSize + 3), RFSD_POOL_TAG);
+	if (countMaxBD > MAXULONG / sizeof(RFSD_BDL)) { Status = STATUS_FILE_CORRUPT_ERROR;	goto errorout; }
+	pBdl = ExAllocatePoolWithTag(NonPagedPool, sizeof(RFSD_BDL) * (SIZE_T) countMaxBD, RFSD_POOL_TAG);
 	if (!pBdl) { Status = STATUS_INSUFFICIENT_RESOURCES;	goto errorout; }
 	//RtlZeroMemory(pBdl, sizeof(RFSD_BDL) * (pInode->sd_blocks + 1));
-	RtlZeroMemory(pBdl, sizeof(RFSD_BDL) * (SIZE_T) (pInode->i_size / Vcb->BlockSize + 3));
+	RtlZeroMemory(pBdl, sizeof(RFSD_BDL) * (SIZE_T) countMaxBD);
 		  
 
 	// Build descriptors for all of the indirect items associated with the file
@@ -730,7 +732,10 @@ RfsdBuildBDL2(
 		  for (idxBlockRef = 0; idxBlockRef < countBlockRefs; idxBlockRef++)
 		  {
 			  PULONG BlockRef = (PULONG) ((PUCHAR) pItemBuffer + sizeof(ULONG) * idxBlockRef);
-              
+
+			  // The items describe more blocks than the size of the file allows: the volume is damaged
+			  if (idxCurrentBD >= countMaxBD) { Status = STATUS_FILE_CORRUPT_ERROR; goto errorout; }
+
 			  // Build a block descriptor for this block reference
 			  pBdl[idxCurrentBD].Lba		= (LONGLONG) *BlockRef * (LONGLONG) Vcb->BlockSize;
 			  pBdl[idxCurrentBD].Length		= Vcb->BlockSize;
@@ -772,6 +777,8 @@ RfsdBuildBDL2(
 	  
 	  if (Status == STATUS_SUCCESS) 
 	  {
+		  if (idxCurrentBD >= countMaxBD) { Status = STATUS_FILE_CORRUPT_ERROR; goto errorout; }
+
 		  // If there was a tail, then build a block descriptor for it
 		  pBdl[idxCurrentBD].Lba		= (LONGLONG) BlockNumber * (LONGLONG) Vcb->BlockSize + pItemHeader->ih_item_location;
 		  pBdl[idxCurrentBD].Length		= pItemHeader->ih_item_len;
@@ -807,6 +814,8 @@ RfsdBuildBDL2(
 	  
 	  if (Status == STATUS_SUCCESS) 
 	  {
+		  if (idxCurrentBD >= countMaxBD) { Status = STATUS_FILE_CORRUPT_ERROR; goto errorout; }
+
 		  // If there was a second part of the tail, then build a block descriptor for it
 		  pBdl[idxCurrentBD].Lba		= (LONGLONG) BlockNumber * (LONGLONG) Vcb->BlockSize + pItemHeader->ih_item_location;
 		  pBdl[idxCurrentBD].Length		= pItemHeader->ih_item_len;

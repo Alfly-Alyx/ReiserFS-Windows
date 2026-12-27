@@ -159,6 +159,10 @@ RfsdLoadItem(
 	if (Status == STATUS_NO_SUCH_MEMBER)		{ return STATUS_NO_SUCH_MEMBER; }
 	if (!*ppMatchingItemHeader)					{ return STATUS_INTERNAL_ERROR; }
 	
+	// The item must lie within its block, otherwise the volume is damaged
+	if ((ULONG) (*ppMatchingItemHeader)->ih_item_location + (*ppMatchingItemHeader)->ih_item_len > Vcb->BlockSize)
+		{ return STATUS_FILE_CORRUPT_ERROR; }
+
 	// Setup the item buffer
 	*ppItemBuffer = (PUCHAR) *ppBlockBuffer + (*ppMatchingItemHeader)->ih_item_location;
 
