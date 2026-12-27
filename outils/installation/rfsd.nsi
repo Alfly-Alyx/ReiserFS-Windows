@@ -134,6 +134,13 @@ Section
     WriteRegStr HKLM "${VERIFS}\ReiserFS" "Library" "$WINDIR\System32\urfsd.dll"
     WriteRegStr HKLM "${VERIFS}\ReiserFS" "Signatures" "${MARQUES}"
 
+    ; Pour "defrag X:", par le defrag.com de VolFormat, que nous n'installons pas non plus ; voir volformat/volopt.h.
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeProgram" "$INSTDIR\rfsdopt.exe"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeArguments" "%1 /O"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeAnalyze" "%1 /A"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeDefrag" "%1 /D"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeTrim" "%1 /L"
+
     ; ReiserFS n'est ajoute a VolFormat que si VolFormat est la.
     Call VolFormat
     ${If} $2 == ""
