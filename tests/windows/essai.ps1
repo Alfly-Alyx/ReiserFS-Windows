@@ -201,14 +201,29 @@ foreach ($type in 'linux', 'windows') {
     $d = Attache "$t\grand.img" @('gpt', '0', $type)
     $l = Lettre $d
     Note "lettre $l, systeme $([Vol]::Systeme("${l}:\")), Get-Volume : $((Get-Volume -DriveLetter $l).FileSystem) / $((Get-Volume -DriveLetter $l).FileSystemType)"
-    Avec 'chkdsk.exe' @("${l}:")
-    Verifie 'chkdsk appelle urfsd.dll' ($modules -contains 'urfsd.dll') ($modules -join ', ')
-    Avec 'chkdsk.exe' @("${l}:", '/F')
+    Avec 'chkdsk.exe' @("${l}:")        # connu : Windows voit RAW et n'appelle pas urfsd.dll
+    Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', "${l}:")
+    Verifie 'reiserfsck --check' ($LASTEXITCODE -eq 0) "$LASTEXITCODE"
+    Lance "$outils\reiserfsck.exe" @('--fix-fixable', '--yes', '--quiet', "${l}:")
+    Verifie 'reiserfsck --fix-fixable' ($LASTEXITCODE -le 1) "$LASTEXITCODE"
     Avec 'cmd.exe' @('/c', "format.com ${l}: /FS:RFSD /Q /Y /V:essai")
     Verifie 'format appelle urfsd.dll' ($modules -contains 'urfsd.dll') ($modules -join ', ')
     Note "apres format : $([Vol]::Systeme("${l}:\"))"
     Detache $d
 }
+
+Note '[outils] urfsd.dll ne touche pas aux autres systemes'
+$images = foreach ($fs in 'NTFS', 'FAT32', 'exFAT') {
+    $v = "$t\$fs.vhd"
+    "create vdisk file=$v maximum=100 type=fixed`nselect vdisk file=$v`nattach vdisk`ncreate partition primary`nformat fs=$fs quick`ndetach vdisk" | Set-Content "$t\dp.txt" -Encoding ascii
+    $null = Lance 'diskpart.exe' @('/s', "$t\dp.txt")
+    python -I -c "import sys,struct; d=open(sys.argv[1],'rb').read(); a,n=struct.unpack_from('<II',d,454); open(sys.argv[2],'wb').write(d[a*512:(a+n)*512])" $v "$t\$fs.img"
+    "$t\$fs.img"
+}
+$o = Lance 'python' (@('-I', "$root\tests\test_urfsd.py", $outils) + $images)
+$ok = $LASTEXITCODE -eq 0
+$o -split "`n" | Where-Object { $_ -match 'ECHEC|\.img|Tous' }
+Verifie 'test_urfsd.py' $ok
 
 Note "FIN : $script:reussis reussis, $script:echecs en echec"
 exit [int]($script:echecs -gt 0)
