@@ -69,14 +69,14 @@ int k_mount(void)
 }
 
 /* Renvoie le code NTSTATUS. *Size recoit la taille lue dans les metadonnees. */
-long k_read(unsigned long ObjectId, unsigned __int64 Offset, void *Buffer, unsigned long Length,
+long k_read(unsigned long DirId, unsigned long ObjectId, unsigned __int64 Offset, void *Buffer, unsigned long Length,
             unsigned __int64 *Size, unsigned long *Returned)
 {
     RFSD_KEY_IN_MEMORY Key;
     RFSD_INODE Inode;
 
     RtlZeroMemory(&Key, sizeof(Key));
-    Key.k_dir_id = 2;
+    Key.k_dir_id = DirId;
     Key.k_objectid = ObjectId;
     if (!RfsdLoadInode(&TestVcb, &Key, &Inode))
         return STATUS_OBJECT_NAME_NOT_FOUND;
