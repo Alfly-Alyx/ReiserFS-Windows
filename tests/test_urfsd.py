@@ -73,7 +73,15 @@ with tempfile.TemporaryDirectory(dir=os.path.abspath(sys.argv[1]), prefix='img')
             check('ChkdskEx %s fix=%d : refuse, image identique' % (name, fix), chkdsk(path, fix) == (False, 3, 1005) and digest(path) == before)
     before = digest(real)
     check('ChkdskEx ReiserFS fix=0 : sain, image identique', chkdsk(real, 0) == (True, 0, 0) and digest(real) == before)
-    check('ChkdskEx ReiserFS fix=1', chkdsk(real, 1)[:2] in ((True, 0), (True, 1)))
+    check('ChkdskEx ReiserFS fix=1 : sain, image identique', chkdsk(real, 1) == (True, 0, 0) and digest(real) == before)
+    # Un nombre de blocs libres faux : signale, puis corrige une fois
+    count = os.path.join(folder, 'compte.img')
+    with open(count, 'wb') as f:
+        f.write(good[:65540] + bytes([good[65540] ^ 1]) + good[65541:])
+    before = digest(count)
+    check('ChkdskEx ReiserFS compte faux fix=0 : signale, image identique', chkdsk(count, 0) == (True, 3, 0) and digest(count) == before)
+    check('ChkdskEx ReiserFS compte faux fix=1 : corrige', chkdsk(count, 1) == (True, 1, 0))
+    check('ChkdskEx ReiserFS compte corrige : sain', chkdsk(count, 1) == (True, 0, 0) and chkdsk(count, 0) == (True, 0, 0))
     # Racine de l'arbre detruite : verifie, mais il reste des erreurs
     root = struct.unpack_from('<I', good, 65536 + 8)[0] * 4096
     broken = os.path.join(folder, 'abime.img')
