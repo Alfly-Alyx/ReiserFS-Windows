@@ -10,6 +10,7 @@
  * Licence : GPL v2.
  */
 #include <windows.h>
+#include <winioctl.h>
 #include <stdio.h>
 #include "../volformat/volume.h"
 
@@ -106,6 +107,62 @@ static int run(const WCHAR *tool, const WCHAR *arguments, BOOL protect)
 	return (int)code;
 }
 
+/* Marques d'un autre systeme de fichiers. Une ancienne marque ReiserFS peut rester apres un formatage en NTFS. */
+static BOOL other_filesystem(const BYTE *b)
+{
+	static const struct { USHORT offset; const char *text; } marks[] = {
+		{ 3, "NTFS    " }, { 3, "EXFAT   " }, { 3, "ReFS" }, { 3, "-FVE-FS-" }, { 54, "FAT1" }, { 82, "FAT32" },
+		{ 0, "XFSB" }, { 1080, "\x53\xEF" }, { 1024, "H+" }, { 1024, "HX" }, { 32769, "CD001" },
+		{ 0, "LUKS\xBA\xBE" }, { 512, "LABELONE" }, { 4086, "SWAPSPACE2" },
+	};
+	size_t i;
+
+	for (i = 0; i < _countof(marks); i++)
+		if (!memcmp(b + marks[i].offset, marks[i].text, strlen(marks[i].text)))
+			return TRUE;
+	return FALSE;
+}
+
+/*
+ * Vrai si le volume est bien du ReiserFS. Ouvert en lecture seule : le module commun de VolFormat, ou un autre
+ * programme, peut nous passer n'importe quel disque, et rien ne doit y etre ecrit.
+ */
+static BOOL is_reiserfs(const WCHAR *name)
+{
+	enum { SUPER = 65536, LENGTH = 2 * SUPER };
+	WCHAR path[128];
+	GET_LENGTH_INFORMATION length;
+	LARGE_INTEGER size;
+	ULONG blocks;
+	USHORT block;
+	HANDLE volume;
+	BYTE *b;
+	DWORD n;
+	BOOL ok = FALSE;
+
+	if (swprintf_s(path, _countof(path), L"%s%s", wcsncmp(name, L"\\??\\", 4) ? L"" : L"\\\\?\\", wcsncmp(name, L"\\??\\", 4) ? name : name + 4) < 0)
+		return FALSE;
+	volume = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	if (volume == INVALID_HANDLE_VALUE)
+		return FALSE;
+	b = VirtualAlloc(NULL, LENGTH, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+	if (DeviceIoControl(volume, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &length, sizeof(length), &n, NULL))
+		size = length.Length;
+	else if (!GetFileSizeEx(volume, &size))
+		size.QuadPart = 0;
+	if (b && size.QuadPart >= LENGTH && ReadFile(volume, b, LENGTH, &n, NULL) && n == LENGTH && !other_filesystem(b)) {
+		memcpy(&blocks, b + SUPER, 4);
+		memcpy(&block, b + SUPER + 44, 2);
+		ok = (!memcmp(b + SUPER + 52, "ReIsErFs", 8) || !memcmp(b + SUPER + 52, "ReIsEr2Fs", 9) ||
+		      !memcmp(b + SUPER + 52, "ReIsEr3Fs", 9)) &&
+		    block >= 512 && !(block & (block - 1)) && blocks && (ULONGLONG)blocks * block <= (ULONGLONG)size.QuadPart;
+	}
+	if (b)
+		VirtualFree(b, 0, MEM_RELEASE);
+	CloseHandle(volume);
+	return ok;
+}
+
 /* message et param (/V, /R, /X...) ne servent pas : reiserfsck n'a pas d'equivalent. */
 __declspec(dllexport) BOOLEAN WINAPI ChkdskEx(ULIB_STRING *volume, void *message, BOOLEAN fix, void *param, ULONG *status)
 {
@@ -118,6 +175,10 @@ __declspec(dllexport) BOOLEAN WINAPI ChkdskEx(ULIB_STRING *volume, void *message
 		*status = CHKDSK_FAILED;
 	if (!volume || !valid_volume(volume->text))
 		return FALSE;
+	if (!is_reiserfs(volume->text)) {
+		say("urfsd : ce volume n'est pas du ReiserFS, rien n'a ete ecrit / not a ReiserFS volume, nothing was written.\r\n");
+		return FALSE;
+	}
 	swprintf_s(arguments, _countof(arguments), L"%s --yes --quiet %s", fix ? L"--fix-fixable" : L"--check", volume->text);
 	code = run(L"reiserfsck.exe", arguments, fix);
 	if (status)
