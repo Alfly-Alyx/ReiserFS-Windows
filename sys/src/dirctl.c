@@ -435,6 +435,22 @@ RfsdQueryDirectory (IN PRFSD_IRP_CONTEXT IrpContext)
                 FirstQuery = FALSE;
             } else {
                 FirstQuery = TRUE;
+
+                // Without wildcards, list the file that an open of this name reaches: two names
+                // may differ only by case, and "del makefile" deletes the name listed here.
+                if (!FsRtlDoesNameContainWildCards(FileName)) {
+                    RFSD_DENTRY_HEAD    Entry;
+                    ULONG               Index = 0;
+
+                    if (!NT_SUCCESS(RfsdScanDir(Vcb, Fcb->RfsdMcb, FileName, &Index, &Entry,
+                                                &(Ccb->DirectorySearchPattern)))) {
+                        Status = STATUS_NO_SUCH_FILE;
+                        __leave;
+                    }
+                }
+            }
+
+            if (Ccb->DirectorySearchPattern.Buffer == NULL) {
                 
 				// Set up the DirectorySearchPattern to simply be an uppercase copy of the FileName.
                 Ccb->DirectorySearchPattern.Length =
@@ -1056,7 +1072,7 @@ RfsdDirectoryCallback(
                 !RtlCompareUnicodeString(
                     &(pCallbackContext->Ccb->DirectorySearchPattern),
                     &InodeFileName,
-                    TRUE)           ) {
+                    FALSE)          ) {
 				// The name either contains wild cards, or matches the directory search pattern...
 				                
 						{
