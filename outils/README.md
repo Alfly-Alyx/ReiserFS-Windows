@@ -32,9 +32,9 @@ L'interface n'est pas documentée par Microsoft. Elle a été relevée sur Windo
 
 ## Fenêtre de formatage
 
-`formater/` ajoute une entrée au clic droit sur un disque, à côté du « Formater » de Windows. Elle n'a pas encore été essayée.
+`formater.exe X:` ouvre une fenêtre qui propose les formats installés. Elle n'a pas encore été essayée. L'entrée au clic droit sur un disque est mise de côté dans la branche `ajout/menu-contextuel`.
 
-`windows/installer.ps1` (en administrateur) installe les outils, le module et ce menu, sans toucher au pilote ; `-Desinstaller` retire tout. Pour ajouter un système de fichiers, créer une clé sous `HKLM\SOFTWARE\rfsd\Formatage` avec `Titre`, `Commande`, `OptionNom` et `NomMax` : voir le début de `formater/formater.c`.
+`windows/installer.ps1` (en administrateur) installe les outils, le module et cette fenêtre, sans toucher au pilote ; `-Desinstaller` retire tout. Pour ajouter un système de fichiers, créer une clé sous `HKLM\SOFTWARE\rfsd\Formatage` avec `Titre`, `Commande`, `OptionNom` et `NomMax` : voir le début de `formater/formater.c`.
 
 ## Tests
 
@@ -70,7 +70,7 @@ Build with `pwsh outils/windows/build.ps1`. `mkreiserfs` erases the target. `--c
 
 `urfsd.dll` is the module `chkdsk` and `format` look for on a volume reported as "RFSD". Put it in `System32` with `mkreiserfs.exe` and `reiserfsck.exe`. `chkdsk X:` runs `--check`, `chkdsk X: /F` runs `--fix-fixable`, `format X: /fs:rfsd /q` runs `mkreiserfs`; `--rebuild-tree` stays a manual command. This interface is not documented by Microsoft; it was read from Windows 10 (19045) and Windows 11 (26100).
 
-`formater/` adds an entry to the right-click menu of a disk, next to Windows' own "Format"; it has not been tried yet. `windows/installer.ps1` (as administrator) installs the tools, the module and this menu, not the driver; `-Desinstaller` removes everything. To add a file system, create a key under `HKLM\SOFTWARE\rfsd\Formatage` with `Titre`, `Commande`, `OptionNom` and `NomMax`: see the top of `formater/formater.c`.
+`formater.exe X:` opens a window listing the installed formats; it has not been tried yet. The right-click entry on a disk is set aside in the `ajout/menu-contextuel` branch. `windows/installer.ps1` (as administrator) installs the tools, the module and this window, not the driver; `-Desinstaller` removes everything. To add a file system, create a key under `HKLM\SOFTWARE\rfsd\Formatage` with `Titre`, `Commande`, `OptionNom` and `NomMax`: see the top of `formater/formater.c`.
 
 Tests: `python -I tests/test_outils.py outils/windows/out WORK_FOLDER [REISERFS_IMAGE]`. They format 40 MiB, 200 MiB and 5 GiB images, check refused targets and, given a real image, simulate unplugging during a write, destroy the tree root and check that `--rebuild-tree` recovers every file unchanged.
 

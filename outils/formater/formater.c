@@ -1,5 +1,5 @@
 /*
- * Fenetre de formatage ouverte par le clic droit sur un disque.
+ * Fenetre de formatage : formater.exe X:
  * La liste des systemes de fichiers vient du registre, une cle par systeme :
  *   HKLM\SOFTWARE\rfsd\Formatage\<cle>
  *     Titre      texte affiche

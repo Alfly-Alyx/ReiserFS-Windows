@@ -31,7 +31,7 @@ foreach ($n in 'mkreiserfs', 'reiserfsck') {
     "$PSScriptRoot\urfsd.c" "/Fo$Out\urfsd.obj" "/Fe$Out\urfsd.dll" /link /guard:cf `
     "/LIBPATH:$msvc\lib\x64" "/LIBPATH:$kit\Lib\$ver\ucrt\x64" "/LIBPATH:$kit\Lib\$ver\um\x64" kernel32.lib advapi32.lib | Where-Object { $_ -match 'error|warning' }
 if ($LASTEXITCODE) { throw 'Compilation impossible : urfsd.dll' }
-# Fenetre du clic droit (mt.exe, pour le manifeste, vient du kit Windows)
+# Fenetre de formatage (mt.exe, pour le manifeste, vient du kit Windows)
 $env:Path = "$kit\bin\$ver\x64;$env:Path"
 $formater = Join-Path (Split-Path $PSScriptRoot) 'formater'
 & "$bin\cl.exe" /nologo /O2 /MT /GS /guard:cf /W4 /utf-8 /std:c17 "/I$msvc\include" "/I$kit\Include\$ver\ucrt" "/I$kit\Include\$ver\um" "/I$kit\Include\$ver\shared" `
