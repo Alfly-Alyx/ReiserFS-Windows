@@ -53,8 +53,11 @@ RfsdWriteBlock (IN PRFSD_VCB Vcb, IN ULONG Block, IN PVOID Buffer)
     return RfsdWriteDisk(Vcb, (ULONGLONG) Block * Vcb->BlockSize, Vcb->BlockSize, Buffer);
 }
 
-/* Every write done so far is safe on the disk when this returns: nothing before Offset
-   will be replayed any more.  Buffer is a work area of one block. */
+/* Every write done so far is safe on the disk when this returns.  Nothing before Offset will
+   be replayed any more once the disk is flushed again; until then, replaying the last
+   transaction only writes again what is already there: a block that it holds can only get
+   another use from the next one, whose own commit flushes the disk.
+   Buffer is a work area of one block. */
 static NTSTATUS
 RfsdWriteJournalHeader (IN PRFSD_VCB Vcb, IN ULONG LastTransaction, IN ULONG Offset, IN PVOID Buffer)
 {
@@ -75,9 +78,6 @@ RfsdWriteJournalHeader (IN PRFSD_VCB Vcb, IN ULONG LastTransaction, IN ULONG Off
     Status = RfsdFlushDisk(Vcb);
     if (NT_SUCCESS(Status)) {
         Status = RfsdWriteBlock(Vcb, Block, Buffer);
-    }
-    if (NT_SUCCESS(Status)) {
-        Status = RfsdFlushDisk(Vcb);
     }
     return Status;
 }
@@ -469,6 +469,9 @@ RfsdStartWriting (IN PRFSD_VCB Vcb)
     if (NT_SUCCESS(Status)) {
         Vcb->JournalMountId++;
         Status = RfsdWriteJournalHeader(Vcb, Vcb->JournalTransaction - 1, Vcb->JournalOffset, Buffer);
+        if (NT_SUCCESS(Status)) {
+            Status = RfsdFlushDisk(Vcb);
+        }
     }
     ExFreePool(Buffer);
 

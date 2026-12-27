@@ -49,6 +49,8 @@ static NTSTATUS RfsdRename(IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN
 static NTSTATUS RfsdLink(IN PRFSD_FCB Fcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN BOOLEAN Replace);
 static NTSTATUS RfsdSetDisposition(IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN BOOLEAN Delete);
 static NTSTATUS RfsdSetBasic(IN PRFSD_FCB Fcb, IN PFILE_BASIC_INFORMATION Info);
+static NTSTATUS RfsdSkipVolumeName(IN PRFSD_VCB Vcb, IN OUT PUNICODE_STRING Path);
+static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, IN BOOLEAN FromRoot, OUT POEM_STRING Target);
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, RfsdNow)
@@ -68,6 +70,9 @@ static NTSTATUS RfsdSetBasic(IN PRFSD_FCB Fcb, IN PFILE_BASIC_INFORMATION Info);
 #pragma alloc_text(PAGE, RfsdLink)
 #pragma alloc_text(PAGE, RfsdSetDisposition)
 #pragma alloc_text(PAGE, RfsdSetBasic)
+#pragma alloc_text(PAGE, RfsdSkipVolumeName)
+#pragma alloc_text(PAGE, RfsdLinkTarget)
+#pragma alloc_text(PAGE, RfsdSetReparsePoint)
 #pragma alloc_text(PAGE, RfsdAllowWriting)
 #pragma alloc_text(PAGE, RfsdSuspendWriting)
 #pragma alloc_text(PAGE, RfsdResumeWriting)
@@ -1206,6 +1211,252 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
         ExReleaseResourceLite(&Vcb->MainResource);
     }
 
+    return Status;
+}
+
+/* LINKS ********************************************************************/
+
+/* Takes "\??\X:" or "\??\Volume{...}" off the path, if it is a name of this volume. */
+static NTSTATUS
+RfsdSkipVolumeName (IN PRFSD_VCB Vcb, IN OUT PUNICODE_STRING Path)
+{
+    static const UNICODE_STRING Prefix = RTL_CONSTANT_STRING(L"\\??\\");
+    OBJECT_ATTRIBUTES           Attributes;
+    UNICODE_STRING              Name = *Path, Device;
+    POBJECT_NAME_INFORMATION    Ours = NULL;
+    ULONG                       Size = 1024;
+    HANDLE                      Link;
+    NTSTATUS                    Status;
+
+    PAGED_CODE();
+
+    if (!RtlPrefixUnicodeString(&Prefix, Path, TRUE)) {
+        return STATUS_IO_REPARSE_DATA_INVALID;
+    }
+    for (Name.Length = Prefix.Length;
+         Name.Length < Path->Length && Name.Buffer[Name.Length / sizeof(WCHAR)] != L'\\';
+         Name.Length += sizeof(WCHAR));
+
+    InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    Status = ZwOpenSymbolicLinkObject(&Link, GENERIC_READ, &Attributes);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+
+    // The first half for the name of our device, the second for the one the path leads to
+    Ours = ExAllocatePoolWithTag(PagedPool, 2 * Size, RFSD_POOL_TAG);
+    if (Ours) {
+        Device.Buffer = (PWCH) ((PUCHAR) Ours + Size);
+        Device.MaximumLength = (USHORT) Size;
+        Device.Length = 0;
+        Status = ZwQuerySymbolicLinkObject(Link, &Device, NULL);
+        if (NT_SUCCESS(Status)) {
+            Status = ObQueryNameString(Vcb->Vpb->RealDevice, Ours, Size, &Size);
+        }
+        if (NT_SUCCESS(Status) && !RtlEqualUnicodeString(&Device, &Ours->Name, TRUE)) {
+            Status = STATUS_NOT_SAME_DEVICE;
+        }
+        ExFreePool(Ours);
+    } else {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+    }
+    ZwClose(Link);
+
+    Path->Buffer += Name.Length / sizeof(WCHAR);
+    Path->Length -= Name.Length;
+    return Status;
+}
+
+/*
+ * The path as Linux writes it.  One that starts from the root of the volume is made relative
+ * to the directory of the link: under Linux, "/" is seldom the root of this volume.
+ */
+static NTSTATUS
+RfsdLinkTarget (IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, IN BOOLEAN FromRoot, OUT POEM_STRING Target)
+{
+    UNICODE_STRING  Name;
+    OEM_STRING      Disk;
+    ULONG           Position = 0;
+    USHORT          i = 0, Count = Path->Length / sizeof(WCHAR);
+    NTSTATUS        Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    Target->Buffer = ExAllocatePoolWithTag(PagedPool, PAGE_SIZE, RFSD_POOL_TAG);
+    if (!Target->Buffer) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    for (; FromRoot && Directory->Parent && NT_SUCCESS(Status); Directory = Directory->Parent) {
+        if (Position + 3 > PAGE_SIZE) {
+            Status = STATUS_NAME_TOO_LONG;
+        } else {
+            RtlCopyMemory(Target->Buffer + Position, "../", 3);
+            Position += 3;
+        }
+    }
+
+    while (NT_SUCCESS(Status)) {
+        while (i < Count && (Path->Buffer[i] == L'\\' || Path->Buffer[i] == L'/')) i++;
+        if (i == Count) {
+            break;
+        }
+        Name.Buffer = Path->Buffer + i;
+        for (Name.Length = 0; i < Count && Path->Buffer[i] != L'\\' && Path->Buffer[i] != L'/'; i++) {
+            Name.Length += sizeof(WCHAR);
+        }
+        Name.MaximumLength = Name.Length;
+
+        Status = RfsdIsNewNameValid(&Name) ? RfsdNameToDisk(&Name, &Disk) : STATUS_OBJECT_NAME_INVALID;
+        if (NT_SUCCESS(Status)) {
+            if (Position + Disk.Length + 1 > PAGE_SIZE) {
+                Status = STATUS_NAME_TOO_LONG;
+            } else {
+                RtlCopyMemory(Target->Buffer + Position, Disk.Buffer, Disk.Length);
+                Position += Disk.Length;
+                Target->Buffer[Position++] = '/';
+            }
+            ExFreePool(Disk.Buffer);
+        }
+    }
+
+    if (NT_SUCCESS(Status) && Position == 0) {
+        Target->Buffer[0] = '.';            // The directory of the link itself
+        Position = 2;
+    }
+    if (!NT_SUCCESS(Status)) {
+        ExFreePool(Target->Buffer);
+        Target->Buffer = NULL;
+        return Status;
+    }
+    Target->Length = Target->MaximumLength = (USHORT) (Position - 1);
+    return STATUS_SUCCESS;
+}
+
+/*
+ * FSCTL_SET_REPARSE_POINT: mklink has created an empty file or directory, and wants it to be
+ * a link.  ReiserFS has no junctions: they become symbolic links too, which Linux follows.
+ */
+__drv_mustHoldCriticalRegion
+NTSTATUS
+RfsdSetReparsePoint (IN PRFSD_IRP_CONTEXT IrpContext)
+{
+    PIRP                    Irp = IrpContext->Irp;
+    PIO_STACK_LOCATION      IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PRFSD_FCB               Fcb = (PRFSD_FCB) IrpSp->FileObject->FsContext;
+    PREPARSE_DATA_BUFFER    Data = Irp->AssociatedIrp.SystemBuffer;
+    ULONG                   Length = IrpSp->Parameters.FileSystemControl.InputBufferLength;
+    PRFSD_VCB               Vcb;
+    PRFSD_MCB               Mcb;
+    RFSD_KEY_IN_MEMORY      Key;
+    UNICODE_STRING          Path;
+    OEM_STRING              Target = { 0 }, Name = { 0 };
+    BOOLEAN                 Relative = FALSE, WasDirectory;
+    NTSTATUS                Status;
+
+    PAGED_CODE();
+
+    Irp->IoStatus.Information = 0;
+
+    if (!Fcb || Fcb->Identifier.Type != RFSDFCB || !Data) {
+        Status = STATUS_INVALID_PARAMETER;
+        goto complete;
+    }
+    Vcb = Fcb->Vcb;
+    Mcb = Fcb->RfsdMcb;
+
+    Status = FsRtlValidateReparsePointBuffer(Length, Data);
+    if (!NT_SUCCESS(Status)) {
+        goto complete;
+    }
+    if (Data->ReparseTag == IO_REPARSE_TAG_SYMLINK) {
+        Path.Buffer = Data->SymbolicLinkReparseBuffer.PathBuffer + Data->SymbolicLinkReparseBuffer.SubstituteNameOffset / sizeof(WCHAR);
+        Path.Length = Data->SymbolicLinkReparseBuffer.SubstituteNameLength;
+        Relative = BooleanFlagOn(Data->SymbolicLinkReparseBuffer.Flags, SYMLINK_FLAG_RELATIVE);
+    } else if (Data->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT) {
+        Path.Buffer = Data->MountPointReparseBuffer.PathBuffer + Data->MountPointReparseBuffer.SubstituteNameOffset / sizeof(WCHAR);
+        Path.Length = Data->MountPointReparseBuffer.SubstituteNameLength;
+    } else {
+        Status = STATUS_NOT_SUPPORTED;      // Nothing on the disk can hold it
+        goto complete;
+    }
+    Path.MaximumLength = Path.Length;
+
+    if (!Relative) {
+        Status = RfsdSkipVolumeName(Vcb, &Path);
+        if (!NT_SUCCESS(Status)) {
+            goto complete;
+        }
+    } else if (Path.Length && Path.Buffer[0] == L'\\') {
+        Relative = FALSE;                   // From the root of the volume
+    }
+
+    ExAcquireResourceExclusiveLite(&Vcb->MainResource, TRUE);
+    ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+
+    WasDirectory = S_ISDIR(Fcb->Inode->i_mode);
+    Key = Mcb->Key;
+
+    if (FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED)) {
+        Status = STATUS_MEDIA_WRITE_PROTECTED;
+    } else if (!Mcb->Parent || !IsFlagOn(Mcb->Flags, MCB_IN_TREE) || IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+        Status = STATUS_ACCESS_DENIED;
+    } else if (Data->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT && !WasDirectory) {
+        Status = STATUS_NOT_A_DIRECTORY;
+    } else if (WasDirectory) {
+        ExAcquireSharedStarveExclusive(&Vcb->TreeResource, TRUE);
+        Status = RfsdCheckEmptyDirectory(Vcb, &Mcb->Key);
+        ExReleaseResourceLite(&Vcb->TreeResource);
+    } else if (!S_ISREG(Fcb->Inode->i_mode) || Fcb->Inode->i_size != 0 || Fcb->Inode->i_links_count != 1 ||
+               Fcb->SectionObject.DataSectionObject) {
+        Status = STATUS_NOT_SUPPORTED;      // Only a new file: a link has no contents of its own
+    }
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdLinkTarget(Mcb->Parent, &Path, !Relative, &Target);
+    }
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdNameToDisk(&Mcb->ShortName, &Name);
+    }
+
+    if (NT_SUCCESS(Status)) {
+        RfsdBeginChange(Vcb);
+        Status = RfsdRemoveObject(Vcb, &Mcb->Parent->Key, Name.Buffer, Name.Length, RfsdNow());
+        if (NT_SUCCESS(Status)) {
+            Status = RfsdCreateObject(Vcb, &Mcb->Parent->Key, Name.Buffer, Name.Length, FALSE,
+                                      Target.Buffer, Target.Length, RfsdNow(), &Key);
+            if (!NT_SUCCESS(Status) &&
+                !NT_SUCCESS(RfsdCreateObject(Vcb, &Mcb->Parent->Key, Name.Buffer, Name.Length, WasDirectory,
+                                             NULL, 0, RfsdNow(), &Key))) {
+                SetFlag(Fcb->Flags, FCB_FILE_DELETED);
+            }
+            Mcb->Key.k_dir_id = Key.k_dir_id;
+            Mcb->Key.k_objectid = Key.k_objectid;
+        }
+        Status = RfsdEndChange(Vcb, Status);
+
+        if (IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+            RfsdDeleteMcbNode(Vcb, Vcb->McbTree, Mcb);
+        } else {
+            RfsdReloadInode(Fcb);
+        }
+        RfsdReloadInodes(Vcb, &Mcb->Parent->Key);
+
+        if (NT_SUCCESS(Status)) {
+            // While it is open, its kind does not change; the next open looks at the target
+            SetFlag(Mcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT);
+            RfsdNotifyReportChange(IrpContext, Vcb, Fcb, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_ACTION_MODIFIED);
+        }
+    }
+
+    ExReleaseResourceLite(&Fcb->MainResource);
+    ExReleaseResourceLite(&Vcb->MainResource);
+
+    if (Target.Buffer) ExFreePool(Target.Buffer);
+    if (Name.Buffer) ExFreePool(Name.Buffer);
+
+complete:
+
+    RfsdCompleteIrpContext(IrpContext, Status);
     return Status;
 }
 

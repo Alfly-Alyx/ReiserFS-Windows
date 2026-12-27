@@ -272,7 +272,14 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
 		// The result will be returned to the caller via Inode
         *RfsdMcb = Mcb;
 		if (Inode) {
-            if (!RfsdLoadInode(Vcb, &(Mcb->Key), Inode)) {
+            if (RfsdLoadInode(Vcb, &(Mcb->Key), Inode)) {
+                // What a link leads to can have changed since the last time
+                if (IsFlagOn(Mcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT) && Mcb->Parent &&
+                    (!Mcb->RfsdFcb || Mcb->RfsdFcb->OpenHandleCount == 0)) {
+                    ClearFlag(Mcb->FileAttr, FILE_ATTRIBUTE_DIRECTORY);
+                    SetFlag(Mcb->FileAttr, RfsdLinkAttributes(Vcb, &(Mcb->Parent->Key), &(Mcb->Key), Inode));
+                }
+            } else {
                 RfsdPrint((DBG_ERROR, "RfsdLookupFileName: error loading Inode %x,%xh\n",
                           Mcb->Key.k_dir_id, Mcb->Key.k_objectid));
                 Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -546,7 +553,9 @@ RfsdCreateFile(PRFSD_IRP_CONTEXT IrpContext, PRFSD_VCB Vcb)
                     PathName.Length -=2;
                     PathName.Buffer[PathName.Length/2] = 0;
                 } else {
-                    Status = STATUS_NOT_A_DIRECTORY;
+                    // As NTFS, robocopy relies on it: the name does not exist
+                    Status = CreateDisposition == FILE_OPEN || CreateDisposition == FILE_OVERWRITE ?
+                             STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_NAME_INVALID;
                     __leave;
                 }
             }

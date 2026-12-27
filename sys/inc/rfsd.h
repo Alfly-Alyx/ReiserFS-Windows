@@ -2258,6 +2258,10 @@ RfsdDeleteOnCleanup (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN PFILE
 NTSTATUS
 RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext);
 
+__drv_mustHoldCriticalRegion
+NTSTATUS
+RfsdSetReparsePoint (IN PRFSD_IRP_CONTEXT IrpContext);
+
 #endif // RFSD_JOURNAL_WRITE
 
 //
