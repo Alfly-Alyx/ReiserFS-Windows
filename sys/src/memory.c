@@ -466,7 +466,10 @@ RfsdAllocateFcb (IN PRFSD_VCB   Vcb,
     Fcb->RfsdMcb = RfsdMcb;
     RfsdMcb->RfsdFcb = Fcb;
     
-    RtlZeroMemory(&Fcb->Header, sizeof(FSRTL_COMMON_FCB_HEADER));
+    RtlZeroMemory(&Fcb->Header, sizeof(Fcb->Header));
+    ExInitializeFastMutex(&Fcb->HeaderMutex);
+    FsRtlSetupAdvancedHeader(&Fcb->Header, &Fcb->HeaderMutex);
+    Fcb->Header.Version = FSRTL_FCB_HEADER_V1;      // We do not use the later fields
     
     Fcb->Header.NodeTypeCode = (USHORT) RFSDFCB;
     Fcb->Header.NodeByteSize = sizeof(RFSD_FCB);
@@ -555,6 +558,8 @@ RfsdFreeFcb (IN PRFSD_FCB Fcb)
         (Fcb->Identifier.Size == sizeof(RFSD_FCB)));
 
     Vcb = Fcb->Vcb;
+
+    FsRtlTeardownPerStreamContexts(&Fcb->Header);
 
     FsRtlUninitializeFileLock(&Fcb->FileLockAnchor);
 
@@ -1401,6 +1406,10 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
 
         InitializeListHead(&Vcb->NotifyList);
 
+        ExInitializeFastMutex(&Vcb->HeaderMutex);
+        FsRtlSetupAdvancedHeader(&Vcb->Header, &Vcb->HeaderMutex);
+        Vcb->Header.Version = FSRTL_FCB_HEADER_V1;
+
         FsRtlNotifyInitializeSync(&Vcb->NotifySync);
 
         NotifySyncInitialized = TRUE;
@@ -1592,6 +1601,7 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
             }
 
             if (NotifySyncInitialized) {
+                FsRtlTeardownPerStreamContexts(&Vcb->Header);
                 FsRtlNotifyUninitializeSync(&Vcb->NotifySync);
             }
 
@@ -1663,6 +1673,8 @@ RfsdFreeVcb (IN PRFSD_VCB Vcb )
         DbgBreak();
    }
 #endif
+
+    FsRtlTeardownPerStreamContexts(&Vcb->Header);
 
     FsRtlUninitializeLargeMcb(&(Vcb->DirtyMcbs));
 
