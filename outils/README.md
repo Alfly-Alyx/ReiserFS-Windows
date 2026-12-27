@@ -30,6 +30,12 @@ outils\windows\out\reiserfsck.exe --check image.img
 
 L'interface n'est pas documentée par Microsoft. Elle a été relevée sur Windows 10 (19045) et Windows 11 (26100).
 
+## Fenêtre de formatage
+
+`formater/` ajoute une entrée au clic droit sur un disque, à côté du « Formater » de Windows. Elle n'a pas encore été essayée.
+
+`windows/installer.ps1` (en administrateur) installe les outils, le module et ce menu, sans toucher au pilote ; `-Desinstaller` retire tout. Pour ajouter un système de fichiers, créer une clé sous `HKLM\SOFTWARE\rfsd\Formatage` avec `Titre`, `Commande`, `OptionNom` et `NomMax` : voir le début de `formater/formater.c`.
+
 ## Tests
 
 ```powershell
@@ -63,6 +69,8 @@ Port of `mkreiserfs` (formatting) and `reiserfsck` (check and repair) from reise
 Build with `pwsh outils/windows/build.ps1`. `mkreiserfs` erases the target. `--check` replays the journal in memory and never writes, unlike the original version. Run `--rebuild-tree` on a copy, or with `-R file` so that it can be undone.
 
 `urfsd.dll` is the module `chkdsk` and `format` look for on a volume reported as "RFSD". Put it in `System32` with `mkreiserfs.exe` and `reiserfsck.exe`. `chkdsk X:` runs `--check`, `chkdsk X: /F` runs `--fix-fixable`, `format X: /fs:rfsd /q` runs `mkreiserfs`; `--rebuild-tree` stays a manual command. This interface is not documented by Microsoft; it was read from Windows 10 (19045) and Windows 11 (26100).
+
+`formater/` adds an entry to the right-click menu of a disk, next to Windows' own "Format"; it has not been tried yet. `windows/installer.ps1` (as administrator) installs the tools, the module and this menu, not the driver; `-Desinstaller` removes everything. To add a file system, create a key under `HKLM\SOFTWARE\rfsd\Formatage` with `Titre`, `Commande`, `OptionNom` and `NomMax`: see the top of `formater/formater.c`.
 
 Tests: `python -I tests/test_outils.py outils/windows/out WORK_FOLDER [REISERFS_IMAGE]`. They format 40 MiB, 200 MiB and 5 GiB images, check refused targets and, given a real image, simulate unplugging during a write, destroy the tree root and check that `--rebuild-tree` recovers every file unchanged.
 
