@@ -724,6 +724,9 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             } else  {
                 Status = STATUS_UNRECOGNIZED_VOLUME;
             }
+        } else {
+            // Not readable: the disk may have just been unplugged
+            Status = STATUS_UNRECOGNIZED_VOLUME;
         }
 
         if (!NT_SUCCESS(Status)) {
