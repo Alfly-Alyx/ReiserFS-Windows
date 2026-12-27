@@ -914,8 +914,8 @@ static int check_many(const char *image, const char *fsck)
         after = malloc(MemorySize);
         MUST(after);
         memcpy(after, Memory, MemorySize);
+        MUST(k_create(root, "apres", 0, 17, key) < 0);           /* d'abord : sans contenu, il ne toucherait pas au disque */
         MUST(k_write(key[0], key[1], 0, data, 100, 17) < 0);
-        MUST(k_create(root, "apres", 0, 17, key) < 0);
         MUST(k_optimize(3) < 0);
         MUST(k_trim() < 0);
         MUST(k_sync() < 0 && k_stop() < 0 && k_start() < 0);
