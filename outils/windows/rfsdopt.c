@@ -1,0 +1,253 @@
+/*
+ * COPYRIGHT:        See COPYING.TXT
+ * PROJECT:          ReiserFS file system driver for Windows
+ * FILE:             rfsdopt.c
+ * PURPOSE:          Optimizes ReiserFS volumes, as defrag.exe does for NTFS.
+ *
+ * Every change is made by the driver, in short steps that are each entirely done or not at
+ * all (see sys/inc/rfsdopt.h): this program can be stopped at any time.  It only chooses
+ * what to do: TRIM for a disk that supports it, defragmentation for a hard disk, nothing for
+ * the others.
+ */
+
+#include <windows.h>
+#include <winioctl.h>
+#include <sddl.h>
+#include <stdio.h>
+#include <wchar.h>
+#include "../../sys/inc/rfsdopt.h"
+#include "../volformat/volopt.h"
+
+enum {  /* Codes de sortie */
+    DONE = 0,
+    BAD_ARGUMENTS = 1,
+    NOT_REISERFS = 2,
+    BUSY = 3,               /* Une autre optimisation du meme disque est en cours */
+    NOT_FOR_THIS_DISK = 4,  /* /L sans TRIM, ou /D sur un disque qui n'est pas connu comme disque dur */
+    NOT_WRITABLE = 5,       /* Lecture seule, verrouille, ou ecriture eteinte dans le driver */
+    FAILED = 6
+};
+
+#define ANALYZE     RFSD_OPTIMIZE_ANALYZE
+#define DEFRAG      RFSD_OPTIMIZE_DEFRAG
+#define TRIM        RFSD_OPTIMIZE_TRIM
+#define MAX_DISKS   32
+
+static BOOL French, Quiet;
+
+static void say(const wchar_t *english, const wchar_t *french, ...)
+{
+    wchar_t text[1024];
+    DWORD done;
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    va_list list;
+
+    if (Quiet) return;
+    va_start(list, french);
+    _vsnwprintf_s(text, ARRAYSIZE(text), _TRUNCATE, French ? french : english, list);
+    va_end(list);
+    if (!WriteConsoleW(out, text, (DWORD) wcslen(text), &done, NULL)) {
+        char bytes[4096];
+        int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, bytes, sizeof(bytes), NULL, NULL);
+        if (n > 1) WriteFile(out, bytes, n - 1, &done, NULL);
+    }
+}
+
+static int usage(void)
+{
+    say(L"Optimizes a ReiserFS volume.\n\n"
+        L"rfsdopt X: [/O | /A | /D | /L]\n"
+        L"rfsdopt /AUTO\n\n"
+        L"  /O     what suits the disk: TRIM or defragmentation (default)\n"
+        L"  /A     analysis only, changes nothing\n"
+        L"  /D     defragmentation, for a hard disk only\n"
+        L"  /L     TRIM of the free space\n"
+        L"  /AUTO  every ReiserFS volume of the fixed disks, as /O; those that are busy or read-only are left\n\n"
+        L"Exit code: 0 done, 1 arguments, 2 not ReiserFS, 3 disk being optimized, 4 not for this disk,\n"
+        L"5 volume not writable, 6 failure.\n",
+        L"Optimise un volume ReiserFS.\n\n"
+        L"rfsdopt X: [/O | /A | /D | /L]\n"
+        L"rfsdopt /AUTO\n\n"
+        L"  /O     ce qui convient au disque : TRIM ou défragmentation (par défaut)\n"
+        L"  /A     analyse seulement, ne modifie rien\n"
+        L"  /D     défragmentation, pour un disque dur seulement\n"
+        L"  /L     TRIM de l'espace libre\n"
+        L"  /AUTO  tous les volumes ReiserFS des disques fixes, comme /O ; ceux qui sont occupés ou en lecture seule sont laissés\n\n"
+        L"Code de sortie : 0 fait, 1 arguments, 2 pas ReiserFS, 3 disque déjà en cours d'optimisation, 4 pas pour ce disque,\n"
+        L"5 volume non modifiable, 6 échec.\n");
+    return BAD_ARGUMENTS;
+}
+
+/* Un seul programme a la fois par disque, avec le meme nom que VolFormat et son defrag. */
+static int lock_disks(HANDLE volume, HANDLE *locks, DWORD *count)
+{
+    BYTE buffer[sizeof(VOLUME_DISK_EXTENTS) + MAX_DISKS * sizeof(DISK_EXTENT)];
+    VOLUME_DISK_EXTENTS *extents = (VOLUME_DISK_EXTENTS *) buffer;
+    SECURITY_ATTRIBUTES access = { sizeof(access) };
+    DWORD size, i, j, wait;
+    int result = DONE;
+
+    *count = 0;
+    if (!DeviceIoControl(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, extents, sizeof(buffer), &size, NULL)) return FAILED;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &access.lpSecurityDescriptor, NULL)) return FAILED;
+
+    for (i = 0; result == DONE && i < extents->NumberOfDiskExtents; i++) {
+        wchar_t name[64];
+        for (j = 0; j < i && extents->Extents[j].DiskNumber != extents->Extents[i].DiskNumber; j++);
+        if (j < i) continue;
+        swprintf_s(name, ARRAYSIZE(name), VOLOPT_MUTEX L"%lu", extents->Extents[i].DiskNumber);
+        locks[*count] = CreateMutexW(&access, FALSE, name);
+        if (!locks[*count] && GetLastError() == ERROR_ACCESS_DENIED) locks[*count] = OpenMutexW(SYNCHRONIZE, FALSE, name);
+        if (!locks[*count]) {
+            result = FAILED;
+            break;
+        }
+        wait = WaitForSingleObject(locks[*count], 0);
+        if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) {
+            ++*count;
+        } else {
+            CloseHandle(locks[*count]);
+            result = wait == WAIT_TIMEOUT ? BUSY : FAILED;
+        }
+    }
+    LocalFree(access.lpSecurityDescriptor);
+    return result;
+}
+
+static BOOL disk_says(HANDLE volume, STORAGE_PROPERTY_ID property)
+{
+    STORAGE_PROPERTY_QUERY query = { property, PropertyStandardQuery };
+    DEVICE_TRIM_DESCRIPTOR answer = { 0 };      /* Comme DEVICE_SEEK_PENALTY_DESCRIPTOR */
+    DWORD size;
+
+    return DeviceIoControl(volume, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), &answer, sizeof(answer), &size, NULL) &&
+           size >= sizeof(answer) && answer.TrimEnabled;
+}
+
+static int run(HANDLE volume, ULONG action, ULONG flags, RFSD_OPTIMIZE *o)
+{
+    DWORD size;
+
+    ZeroMemory(o, sizeof(*o));
+    o->Action = action;
+    o->Flags = flags;
+    while (!o->Done) {
+        if (!DeviceIoControl(volume, FSCTL_RFSD_OPTIMIZE, o, sizeof(*o), o, sizeof(*o), &size, NULL)) {
+            DWORD error = GetLastError();
+            if (error == ERROR_WRITE_PROTECT) {
+                say(L"The volume is read-only or locked, or writing is off in the driver.\n",
+                    L"Le volume est en lecture seule ou verrouillé, ou l'écriture est éteinte dans le driver.\n");
+                return NOT_WRITABLE;
+            }
+            if (error == ERROR_NOT_SUPPORTED) {
+                say(L"This operation does not suit this disk.\n", L"Cette opération ne convient pas à ce disque.\n");
+                return NOT_FOR_THIS_DISK;
+            }
+            say(L"Failure, Windows error %lu.\n", L"Échec, erreur Windows %lu.\n", error);
+            return FAILED;
+        }
+        if (size != sizeof(*o)) return FAILED;
+    }
+    return DONE;
+}
+
+/* `name` : \\.\X: ou \\?\Volume{...}, sans barre a la fin */
+static int optimize(const wchar_t *name, ULONG action, ULONG flags)
+{
+    wchar_t root[MAX_PATH], system[MAX_PATH + 1] = L"";
+    HANDLE volume, locks[MAX_DISKS + 1];
+    DWORD count = 0;
+    RFSD_OPTIMIZE o = { 0 };
+    int result;
+
+    swprintf_s(root, ARRAYSIZE(root), L"%s\\", name);
+    if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, system, ARRAYSIZE(system)) || wcscmp(system, L"RFSD")) {
+        say(L"%s is not a volume of this ReiserFS driver.\n", L"%s n'est pas un volume de ce driver ReiserFS.\n", name + 4);
+        return NOT_REISERFS;
+    }
+    volume = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (volume == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        say(L"The volume cannot be opened, Windows error %lu. An administrator must run this command.\n",
+            L"Le volume ne peut pas être ouvert, erreur Windows %lu. Cette commande demande un administrateur.\n", error);
+        return error == ERROR_WRITE_PROTECT ? NOT_WRITABLE : FAILED;
+    }
+
+    result = action == ANALYZE ? DONE : lock_disks(volume, locks, &count);
+    if (result == BUSY) {
+        say(L"This disk is already being optimized.\n", L"Ce disque est déjà en cours d'optimisation.\n");
+    } else if (result == DONE) {
+        if (action == 0) {
+            action = disk_says(volume, StorageDeviceTrimProperty) ? TRIM : disk_says(volume, StorageDeviceSeekPenaltyProperty) ? DEFRAG : 0;
+        }
+        if (action == 0) {
+            say(L"Nothing to do: this disk has no TRIM, and is not known to be a hard disk.\n",
+                L"Rien à faire : ce disque n'a pas de TRIM, et n'est pas connu comme disque dur.\n");
+            /* Rien n'etait demande de precis : c'est fait. defrag.com attend 0 ici. */
+        } else {
+            result = run(volume, action, flags, &o);
+        }
+        if (result == DONE && action == TRIM) {
+            say(L"TRIM: %llu MB of free space.\n", L"TRIM : %llu Mo d'espace libre.\n", o.Trimmed * o.BlockSize >> 20);
+        } else if (result == DONE) {
+            say(L"%lu files, %llu pieces, %lu fragmented.\n", L"%lu fichiers, %llu morceaux, %lu fragmentés.\n", o.Files, o.Pieces, o.Fragmented);
+            if (action == DEFRAG) {
+                say(L"%llu MB moved, %lu files left for lack of room.\n", L"%llu Mo déplacés, %lu fichiers laissés faute de place.\n", o.Moved * o.BlockSize >> 20, o.Skipped);
+            }
+        }
+    }
+    while (count > 0) {
+        ReleaseMutex(locks[--count]);
+        CloseHandle(locks[count]);
+    }
+    CloseHandle(volume);
+    return result;
+}
+
+/* Lancement automatique : ce qui ne peut pas etre fait maintenant le sera la fois suivante. */
+static int optimize_all(void)
+{
+    wchar_t name[MAX_PATH], system[MAX_PATH + 1];
+    HANDLE search = FindFirstVolumeW(name, ARRAYSIZE(name));
+    int result = DONE;
+
+    if (search == INVALID_HANDLE_VALUE) return FAILED;
+    SetErrorMode(SEM_FAILCRITICALERRORS);
+    do {
+        if (GetDriveTypeW(name) != DRIVE_FIXED ||
+            !GetVolumeInformationW(name, NULL, 0, NULL, NULL, NULL, system, ARRAYSIZE(system)) || wcscmp(system, L"RFSD")) continue;
+        name[wcslen(name) - 1] = 0;
+        say(L"%s\n", L"%s\n", name);
+        if (optimize(name, 0, 0) == FAILED) result = FAILED;
+    } while (FindNextVolumeW(search, name, ARRAYSIZE(name)));
+    FindVolumeClose(search);
+    return result;
+}
+
+int wmain(int argc, wchar_t **argv)
+{
+    wchar_t name[] = L"\\\\.\\X:";
+    ULONG action = 0, flags = 0;
+    int i, chosen = 0, drive = 0, automatic = 0;
+
+    French = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH;
+
+    for (i = 1; i < argc; i++) {
+        const wchar_t *a = argv[i];
+        if (((a[0] | 32) >= L'a' && (a[0] | 32) <= L'z') && a[1] == L':' && (!a[2] || (a[2] == L'\\' && !a[3])) && !drive) {
+            name[4] = a[0];
+            drive = 1;
+        } else if (!_wcsicmp(a, L"/AUTO")) {
+            automatic = 1;
+        } else if (!_wcsicmp(a, L"/ANYDISK")) {     /* Pour les essais : /D sur un disque virtuel */
+            flags = RFSD_OPTIMIZE_ANY_DISK;
+        } else if (!_wcsicmp(a, L"/O") || !_wcsicmp(a, L"/A") || !_wcsicmp(a, L"/D") || !_wcsicmp(a, L"/L")) {
+            action = (a[1] | 32) == L'a' ? ANALYZE : (a[1] | 32) == L'd' ? DEFRAG : (a[1] | 32) == L'l' ? TRIM : 0;
+            chosen++;
+        } else {
+            return usage();
+        }
+    }
+    if (chosen > 1 || automatic == drive || (automatic && (chosen || flags)) || (flags && action != DEFRAG)) return usage();
+    return automatic ? optimize_all() : optimize(name, action, flags);
+}

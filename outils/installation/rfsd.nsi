@@ -1,0 +1,247 @@
+; Installateur de rfsd : driver, outils de verification et de formatage, VolFormat s'il est absent.
+; Se compile avec build.ps1, qui donne SYS, OUTILS et SORTIE.
+; rfsd-setup.exe /S installe sans fenetre. Codes de sortie :
+;   0  tout est en place, le driver tourne
+;   3  fichiers non ecrits, ou Windows non pris en charge
+;   4  installe, mais Windows a refuse de demarrer le driver
+; VolFormat est facultatif : son absence ne change pas le code de sortie.
+Unicode true
+!include "MUI2.nsh"
+!include "x64.nsh"
+!include "WinVer.nsh"
+!include "LogicLib.nsh"
+
+!define NOM "rfsd"
+!define AFFICHE "ReiserFS for Windows"
+!define VERSION "0.28"
+!define DESINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${NOM}"
+!define FORMATS "Software\VolFormat\FileSystems"
+!define VERIFS "Software\VolFormat\Checkers"
+; Superbloc ReiserFS a 64 Kio (trois formats), sans marque d'ext, de XFS ou de HFS+ : une ancienne marque ReiserFS peut rester sous eux.
+!define AUTRES "+1080!53EF+0!58465342+1024!482B+1024!4858"
+!define MARQUES "65588:5265497345724673${AUTRES} 65588:526549734572324673${AUTRES} 65588:526549734572334673${AUTRES}"
+
+; Une version precise et son empreinte, ecrites ici : une empreinte telechargee avec le fichier
+; ne protegerait de rien, et l'adresse "latest" peut changer de contenu.
+!define VF_ADRESSE "https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.0/VolFormat-setup.exe"
+!define VF_SHA256 "69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea"
+
+!define TACHE "ReiserFS for Windows\Optimize"
+
+Name "${AFFICHE}"
+OutFile "${SORTIE}"
+RequestExecutionLevel admin
+ShowInstDetails show
+ShowUninstDetails show
+
+!define MUI_ICON "..\..\setup\reiserfs.ico"
+!define MUI_UNICON "..\..\setup\reiserfs.ico"
+!insertmacro MUI_PAGE_LICENSE "..\..\COPYING.TXT"
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "French"
+
+LangString WINDOWS ${LANG_ENGLISH} "${AFFICHE} needs Windows 10 version 2004 or later, 64-bit (x64)."
+LangString WINDOWS ${LANG_FRENCH} "${AFFICHE} demande Windows 10 version 2004 ou plus récent, en 64 bits (x64)."
+LangString FICHIERS ${LANG_ENGLISH} "The files could not be written."
+LangString FICHIERS ${LANG_FRENCH} "Les fichiers n'ont pas pu être écrits."
+LangString DEMARRAGE ${LANG_ENGLISH} "Everything is installed, but Windows did not start the driver (sc.exe code $1). If the driver is only test-signed, Windows refuses it unless test signing is enabled. If an older version was running, restart Windows."
+LangString DEMARRAGE ${LANG_FRENCH} "Tout est installé, mais Windows n'a pas démarré le driver (code $1 de sc.exe). Si le driver n'a qu'une signature de test, Windows le refuse tant que ce mode n'est pas activé. Si une ancienne version tournait, redémarrer Windows."
+LangString TACHE_ECHEC ${LANG_ENGLISH} "The automatic optimization task could not be created (code $0). The rest is installed."
+LangString TACHE_ECHEC ${LANG_FRENCH} "La tâche d'optimisation automatique n'a pas pu être créée (code $0). Le reste est installé."
+LangString VF_PRESENT ${LANG_ENGLISH} "VolFormat is already installed."
+LangString VF_PRESENT ${LANG_FRENCH} "VolFormat est déjà installé."
+LangString VF_COURS ${LANG_ENGLISH} "Downloading VolFormat..."
+LangString VF_COURS ${LANG_FRENCH} "Téléchargement de VolFormat..."
+LangString VF_FAIT ${LANG_ENGLISH} "VolFormat is installed."
+LangString VF_FAIT ${LANG_FRENCH} "VolFormat est installé."
+LangString VF_ECHEC ${LANG_ENGLISH} "VolFormat was not installed ($2). The driver works without it. To add ReiserFS to VolFormat, run this installation again later."
+LangString VF_ECHEC ${LANG_FRENCH} "VolFormat n'a pas été installé ($2). Le driver fonctionne sans lui. Pour ajouter ReiserFS à VolFormat, relancer cette installation plus tard."
+
+!macro Preparer un
+Function ${un}.onInit
+    SetShellVarContext all
+    SetRegView 64
+    StrCpy $INSTDIR "$PROGRAMFILES64\${NOM}"
+!if "${un}" == ""
+    ${IfNot} ${IsNativeAMD64}
+    ${OrIfNot} ${AtLeastWin10}
+    ${OrIfNot} ${AtLeastBuild} 19041
+        MessageBox MB_ICONSTOP "$(WINDOWS)" /SD IDOK
+        SetErrorLevel 3
+        Quit
+    ${EndIf}
+!endif
+FunctionEnd
+!macroend
+!insertmacro Preparer ""
+!insertmacro Preparer "un"
+
+; Un fichier utilise ne peut pas etre remplace, mais il peut etre renomme : il part au redemarrage.
+!macro Ecarter FICHIER
+    Delete "${FICHIER}"
+    ${If} ${FileExists} "${FICHIER}"
+        GetTempFileName $0 "$INSTDIR"
+        Delete $0
+        Rename "${FICHIER}" $0
+        Delete /REBOOTOK $0
+    ${EndIf}
+!macroend
+
+!macro RetirerFormat
+    DeleteRegKey HKLM "${FORMATS}\ReiserFS"
+    DeleteRegKey /ifempty HKLM "${FORMATS}"
+    DeleteRegKey /ifempty HKLM "Software\VolFormat"
+!macroend
+
+Section
+    SetOutPath $INSTDIR
+    ${DisableX64FSRedirection}
+    nsExec::Exec '"$WINDIR\System32\sc.exe" stop ${NOM}'
+    Pop $0
+    !insertmacro Ecarter "$WINDIR\System32\drivers\rfsd.sys"
+    !insertmacro Ecarter "$WINDIR\System32\urfsd.dll"
+    ClearErrors
+    File "${OUTILS}\mkreiserfs.exe"
+    File "${OUTILS}\reiserfsck.exe"
+    File "${OUTILS}\rfsdopt.exe"
+    File /oname=COPYING.txt "..\..\COPYING.TXT"
+    File /oname=LICENSE-VolFormat.txt "..\volformat\LICENSE.txt"
+    File /oname=README-reiserfsprogs.txt "..\reiserfsprogs\README"     ; licence des outils
+    File /oname=CREDITS-reiserfsprogs.txt "..\reiserfsprogs\CREDITS"
+    File /oname=$WINDIR\System32\urfsd.dll "${OUTILS}\urfsd.dll"
+    File /oname=$WINDIR\System32\drivers\rfsd.sys "${SYS}"
+    WriteUninstaller "$INSTDIR\Uninstall.exe"
+    ${If} ${Errors}
+        SetErrorLevel 3
+        Abort "$(FICHIERS)"
+    ${EndIf}
+
+    WriteRegStr HKLM "Software\${NOM}" "Dossier" "$INSTDIR"
+    WriteRegStr HKLM "${DESINST}" "DisplayName" "${AFFICHE}"
+    WriteRegStr HKLM "${DESINST}" "DisplayVersion" "${VERSION}"
+    WriteRegStr HKLM "${DESINST}" "DisplayIcon" "$INSTDIR\Uninstall.exe"      ; son icone est MUI_UNICON
+    WriteRegStr HKLM "${DESINST}" "InstallLocation" "$INSTDIR"
+    WriteRegStr HKLM "${DESINST}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+    WriteRegStr HKLM "${DESINST}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+    WriteRegDWORD HKLM "${DESINST}" "NoModify" 1
+    WriteRegDWORD HKLM "${DESINST}" "NoRepair" 1
+
+    ; Pour chkdsk, par l'uraw.dll de VolFormat, que nous n'installons et ne modifions jamais. Meme sans VolFormat,
+    ; qui peut etre installe plus tard : la cle est sans effet en attendant.
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "Library" "$WINDIR\System32\urfsd.dll"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "Signatures" "${MARQUES}"
+
+    ; Pour "defrag X:", par le defrag.com de VolFormat, que nous n'installons pas non plus ; voir volformat/volopt.h.
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeProgram" "$INSTDIR\rfsdopt.exe"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeArguments" "%1 /O"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeAnalyze" "%1 /A"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeDefrag" "%1 /D"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeTrim" "%1 /L"
+
+    ; ReiserFS n'est ajoute a VolFormat que si VolFormat est la.
+    Call VolFormat
+    ${If} $2 == ""
+        WriteRegStr HKLM "${FORMATS}\ReiserFS" "Library" "$WINDIR\System32\urfsd.dll"
+        WriteRegStr HKLM "${FORMATS}\ReiserFS" "BlockSizes" "4096"
+        WriteRegDWORD HKLM "${FORMATS}\ReiserFS" "LabelMax" 16
+    ${Else}
+        !insertmacro RetirerFormat
+        DetailPrint "$(VF_ECHEC)"
+    ${EndIf}
+
+    ; Comme la tache ScheduledDefrag de Windows, qui laisse les volumes ReiserFS de cote.
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\optimisation.xml" "optimisation.xml"
+    nsExec::Exec '"$WINDIR\System32\schtasks.exe" /Create /F /TN "${TACHE}" /XML "$PLUGINSDIR\optimisation.xml"'
+    Pop $0
+    ${If} $0 != 0
+        DetailPrint "$(TACHE_ECHEC)"
+    ${EndIf}
+
+    ; Demarrage avec Windows : les volumes ReiserFS sont alors reconnus des le branchement.
+    nsExec::Exec '"$WINDIR\System32\sc.exe" create ${NOM} type= filesys start= system error= normal group= "File System" binPath= \SystemRoot\System32\drivers\rfsd.sys DisplayName= "${AFFICHE}"'
+    Pop $0
+    nsExec::Exec '"$WINDIR\System32\sc.exe" start ${NOM}'
+    Pop $1
+    ${EnableX64FSRedirection}
+    ${If} $1 != 0
+        DetailPrint "$(DEMARRAGE)"
+        MessageBox MB_ICONEXCLAMATION "$(DEMARRAGE)" /SD IDOK
+        SetErrorLevel 4
+    ${EndIf}
+SectionEnd
+
+; Le fichier reste dans Program Files, ou seul un administrateur peut ecrire : personne ne peut
+; le remplacer entre la verification et le lancement.
+; Rend $2 vide si VolFormat est installe, sinon la raison.
+Function VolFormat
+    StrCpy $2 ""
+    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat" "DisplayVersion"
+    ${If} $0 != ""
+        DetailPrint "$(VF_PRESENT)"
+        Return
+    ${EndIf}
+    DetailPrint "$(VF_COURS)"
+    StrCpy $R0 "$INSTDIR\VolFormat-setup.exe"
+    Delete $R0
+    nsExec::Exec '"$WINDIR\System32\curl.exe" --fail --silent --location --proto =https --proto-redir =https --connect-timeout 15 --max-time 120 --max-filesize 20000000 --output "$R0" "${VF_ADRESSE}"'
+    Pop $0
+    ${If} $0 != 0
+        StrCpy $2 "curl $0"
+        Goto echec
+    ${EndIf}
+    nsExec::Exec '"$WINDIR\System32\cmd.exe" /d /c ""$WINDIR\System32\certutil.exe" -hashfile "$R0" SHA256 | "$WINDIR\System32\findstr.exe" /i /x ${VF_SHA256}"'
+    Pop $0
+    ${If} $0 != 0
+        StrCpy $2 "SHA-256"
+        Goto echec
+    ${EndIf}
+    ClearErrors
+    ExecWait '"$R0" /S' $0
+    ${If} ${Errors}
+        StrCpy $0 "-"
+    ${EndIf}
+    ${If} $0 != 0
+        StrCpy $2 "setup $0"
+        Goto echec
+    ${EndIf}
+    Delete $R0
+    DetailPrint "$(VF_FAIT)"
+    Return
+echec:
+    Delete $R0
+FunctionEnd
+
+; VolFormat reste : d'autres drivers peuvent s'en servir.
+Section "Uninstall"
+    ${DisableX64FSRedirection}
+    nsExec::Exec '"$WINDIR\System32\schtasks.exe" /End /TN "${TACHE}"'
+    Pop $0
+    nsExec::Exec '"$WINDIR\System32\schtasks.exe" /Delete /F /TN "${TACHE}"'
+    Pop $0
+    nsExec::Exec '"$WINDIR\System32\sc.exe" stop ${NOM}'
+    Pop $0
+    nsExec::Exec '"$WINDIR\System32\sc.exe" delete ${NOM}'
+    Pop $0
+    !insertmacro Ecarter "$WINDIR\System32\drivers\rfsd.sys"
+    !insertmacro Ecarter "$WINDIR\System32\urfsd.dll"
+    ${EnableX64FSRedirection}
+    Delete "$INSTDIR\mkreiserfs.exe"
+    Delete "$INSTDIR\reiserfsck.exe"
+    Delete "$INSTDIR\rfsdopt.exe"
+    Delete "$INSTDIR\COPYING.txt"
+    Delete "$INSTDIR\LICENSE-VolFormat.txt"
+    Delete "$INSTDIR\README-reiserfsprogs.txt"
+    Delete "$INSTDIR\CREDITS-reiserfsprogs.txt"
+    Delete "$INSTDIR\Uninstall.exe"
+    RMDir "$INSTDIR"
+    ; Seulement nos cles : celles des autres drivers restent.
+    DeleteRegKey HKLM "${VERIFS}\ReiserFS"
+    DeleteRegKey /ifempty HKLM "${VERIFS}"
+    !insertmacro RetirerFormat
+    DeleteRegKey HKLM "Software\${NOM}"
+    DeleteRegKey HKLM "${DESINST}"
+SectionEnd

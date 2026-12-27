@@ -1,0 +1,458 @@
+/*
+ * Acces aux images et aux volumes pour les outils ReiserFS.
+ * - Un volume n'est ouvert en ecriture qu'une fois verrouille ; il est demonte a la fin.
+ * - Si win_never_write est mis, rien n'est ecrit : les changements restent en memoire.
+ * - Les disques entiers (PhysicalDrive) et le volume de Windows sont refuses.
+ * Licence : GPL v2, comme reiserfsprogs.
+ */
+#include "misc.h"
+#undef vfprintf
+#undef fprintf
+#undef printf
+#define timeval win_timeval	/* deja defini dans win_compat.h */
+#include <windows.h>
+#undef timeval
+#include <winioctl.h>
+
+#define FIRST_FD 100
+#define MAX_FD 64
+#define MAX_TARGET 8
+#define PAGE 4096
+
+struct page { struct page *next; __s64 number; unsigned char data[PAGE]; };
+struct target {
+	char name[MAX_PATH];
+	int volume;
+	HANDLE locked;		/* volume verrouille, garde jusqu'a la fin du programme */
+	struct page *pages[4096];	/* ecritures retenues en memoire */
+};
+static struct target *targets[MAX_TARGET];
+static struct { struct target *target; HANDLE handle; __s64 pos; int writable; } files[MAX_FD];
+int win_never_write;
+
+static int is_volume_guid(const char *s)
+{
+	return !_strnicmp(s, "Volume{", 7) && strlen(s) == 44 && s[43] == '}';
+}
+
+/* Rend 1 pour un volume, 0 pour une image, -1 pour un nom refuse. */
+static int device_name(const char *name, char *out)
+{
+	const char *s = name;
+	size_t n;
+	char windows[MAX_PATH], copy[MAX_PATH], *c;
+	DWORD attributes;
+
+	if (strlen(name) >= MAX_PATH - 30)
+		return -1;
+	strcpy(copy, name);
+	for (c = copy; *c; c++)
+		if (*c == '/')
+			*c = '\\';
+	s = copy;
+	if (!_strnicmp(s, "\\Device\\HarddiskVolume", 22)) {	/* ou HarddiskVolumeShadowCopy, un cliche instantane */
+		const char *number = s + (_strnicmp(s + 22, "ShadowCopy", 10) ? 22 : 32);
+
+		if (!*number || strspn(number, "0123456789") != strlen(number))
+			return -1;
+		sprintf(out, "\\\\?\\GLOBALROOT%s", s);
+		return 1;
+	}
+	if (!strncmp(s, "\\\\.\\", 4) || !strncmp(s, "\\\\?\\", 4) || !strncmp(s, "\\??\\", 4))
+		s += 4;
+	n = strlen(s);
+	if (n && s[n - 1] == '\\' && (n == 3 || s != copy))
+		copy[s - copy + --n] = 0;
+	if (n == 2 && isalpha((unsigned char)s[0]) && s[1] == ':') {
+		if (GetWindowsDirectoryA(windows, sizeof(windows)) && toupper(windows[0]) == toupper(s[0])) {
+			fprintf(stderr, "%s contient Windows : refuse / holds Windows: refused.\n", s);
+			return -1;
+		}
+		sprintf(out, "\\\\.\\%c:", toupper(s[0]));
+		return 1;
+	}
+	if (is_volume_guid(s)) {
+		sprintf(out, "\\\\?\\%s", s);
+		return 1;
+	}
+	if (s != copy)
+		return -1;
+	attributes = GetFileAttributesA(name);
+	if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & (FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_DIRECTORY)))
+		return -1;
+	strcpy(out, name);
+	return 0;
+}
+
+static struct target *find_target(const char *name)
+{
+	char path[MAX_PATH];
+	int i, volume = device_name(name, path);
+
+	if (volume < 0) {
+		fprintf(stderr, "'%s' n'est ni une image ni un volume accepte / is neither an image nor an accepted volume.\n", name);
+		errno = EACCES;
+		return NULL;
+	}
+	for (i = 0; i < MAX_TARGET && targets[i]; i++)
+		if (!_stricmp(targets[i]->name, path))
+			return targets[i];
+	if (i == MAX_TARGET || !(targets[i] = calloc(1, sizeof(struct target)))) {
+		errno = ENOMEM;
+		return NULL;
+	}
+	strcpy(targets[i]->name, path);
+	targets[i]->volume = volume;
+	return targets[i];
+}
+
+static void set_errno(void)
+{
+	switch (GetLastError()) {
+	case ERROR_FILE_NOT_FOUND: case ERROR_PATH_NOT_FOUND: errno = ENOENT; break;
+	case ERROR_ACCESS_DENIED: case ERROR_WRITE_PROTECT: errno = EACCES; break;
+	default: errno = EIO;
+	}
+}
+
+static HANDLE open_handle(struct target *t, int writable)
+{
+	HANDLE h = CreateFileA(t->name, GENERIC_READ | (writable ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE,
+			       NULL, OPEN_EXISTING, 0, NULL);
+	DWORD n;
+
+	if (h == INVALID_HANDLE_VALUE) {
+		set_errno();
+		if (t->volume)
+			fprintf(stderr, "%s : ouverture impossible, erreur %lu ; lancer en administrateur / cannot open, run as administrator.\n",
+				t->name, GetLastError());
+		return h;
+	}
+	if (t->volume)	/* permet d'atteindre les derniers secteurs du volume */
+		DeviceIoControl(h, FSCTL_ALLOW_EXTENDED_DASD_IO, NULL, 0, NULL, 0, &n, NULL);
+	return h;
+}
+
+/* Les programmes sortent par exit() : c'est ici que les volumes sont rendus a Windows. */
+static void release_volumes(void)
+{
+	int i;
+	DWORD n;
+
+	for (i = 0; i < MAX_TARGET && targets[i]; i++) {
+		HANDLE h = targets[i]->locked;
+
+		if (!h)
+			continue;
+		if (!FlushFileBuffers(h))
+			fprintf(stderr, "%s : vidage du cache impossible, erreur %lu / flush failed.\n", targets[i]->name, GetLastError());
+		/* Demonter oblige Windows a relire le volume modifie. */
+		if (!DeviceIoControl(h, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &n, NULL))
+			fprintf(stderr, "%s : demontage impossible, erreur %lu / dismount failed.\n", targets[i]->name, GetLastError());
+		DeviceIoControl(h, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0, &n, NULL);
+		CloseHandle(h);
+		targets[i]->locked = NULL;
+	}
+}
+
+static HANDLE lock_volume(struct target *t)
+{
+	static int registered;
+	HANDLE h;
+	DWORD n;
+	int attempt;
+
+	if (t->locked)
+		return t->locked;
+	h = open_handle(t, 1);
+	if (h == INVALID_HANDLE_VALUE)
+		return h;
+	for (attempt = 0; !DeviceIoControl(h, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &n, NULL); attempt++) {
+		if (attempt == 10) {
+			fprintf(stderr, "%s est utilise par un autre programme ; rien n'a ete ecrit / is in use, nothing was written.\n", t->name);
+			CloseHandle(h);
+			errno = EBUSY;
+			return INVALID_HANDLE_VALUE;
+		}
+		Sleep(300);
+	}
+	if (!registered++)
+		atexit(release_volumes);
+	return t->locked = h;
+}
+
+int win_open(const char *name, int flags, ...)
+{
+	struct target *t = find_target(name);
+	int i, writable = (flags & (O_RDWR | O_WRONLY)) != 0;
+	HANDLE h;
+
+	if (!t)
+		return -1;
+	for (i = 0; i < MAX_FD && files[i].target; i++)
+		;
+	if (i == MAX_FD) {
+		errno = EMFILE;
+		return -1;
+	}
+	h = t->volume && writable && !win_never_write ? lock_volume(t) :
+	    t->locked ? t->locked : open_handle(t, writable && !win_never_write);
+	if (h == INVALID_HANDLE_VALUE)
+		return -1;
+	files[i].target = t;
+	files[i].handle = h;
+	files[i].pos = 0;
+	files[i].writable = writable;
+	return FIRST_FD + i;
+}
+
+static int slot(int fd)
+{
+	fd -= FIRST_FD;
+	if (fd >= 0 && fd < MAX_FD && files[fd].target)
+		return fd;
+	errno = EBADF;
+	return -1;
+}
+
+int win_close(int fd)
+{
+	int i = slot(fd);
+
+	if (i < 0)
+		return -1;
+	if (files[i].handle != files[i].target->locked)
+		CloseHandle(files[i].handle);
+	memset(&files[i], 0, sizeof(files[i]));
+	return 0;
+}
+
+__s64 win_lseek(int fd, __s64 offset, int from)
+{
+	int i = slot(fd);
+
+	if (i < 0)
+		return -1;
+	if (from == SEEK_CUR)
+		offset += files[i].pos;
+	if (from == SEEK_END || offset < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	return files[i].pos = offset;
+}
+
+/* Un volume se lit et s'ecrit par secteurs entiers : tout passe par des pages de 4 Kio. */
+static int transfer(int i, __s64 pos, void *data, DWORD size, int write)
+{
+	OVERLAPPED o = { 0 };
+	DWORD done = 0;
+
+	o.Offset = (DWORD)pos;
+	o.OffsetHigh = (DWORD)(pos >> 32);
+	if (!(write ? WriteFile(files[i].handle, data, size, &done, &o) : ReadFile(files[i].handle, data, size, &done, &o)) &&
+	    GetLastError() != ERROR_HANDLE_EOF) {
+		set_errno();
+		return -1;
+	}
+	return (int)done;
+}
+
+static struct page *find_page(struct target *t, __s64 number)
+{
+	struct page *p = t->pages[number & 4095];
+
+	while (p && p->number != number)
+		p = p->next;
+	return p;
+}
+
+/* Lit la page qui contient pos ; rend le nombre d'octets valables. */
+static int read_page(int i, __s64 number, unsigned char *data)
+{
+	int n = transfer(i, number * PAGE, data, PAGE, 0);
+
+	if (n < 0 && files[i].target->volume) {	/* derniers secteurs d'un volume non multiple de 4 Kio */
+		for (n = 0; n < PAGE && transfer(i, number * PAGE + n, data + n, 512, 0) == 512; n += 512)
+			;
+		if (!n)
+			return -1;
+	}
+	return n;
+}
+
+int win_read(int fd, void *buffer, unsigned size)
+{
+	int i = slot(fd);
+	unsigned char data[PAGE], *out = buffer;
+	unsigned done = 0;
+
+	if (i < 0)
+		return -1;
+	while (done < size) {
+		__s64 number = files[i].pos / PAGE;
+		unsigned at = (unsigned)(files[i].pos % PAGE), n = size - done;
+		struct page *p = find_page(files[i].target, number);
+		int have;
+
+		if (!at && n >= PAGE && !files[i].target->pages[number & 4095]) {
+			/* Sans page retenue ni decalage : lecture directe d'une page. */
+			have = read_page(i, number, out + done);
+			n = PAGE;
+		} else {
+			have = p ? PAGE : read_page(i, number, data);
+			if (n > PAGE - at)
+				n = PAGE - at;
+			if (have > (int)at)
+				memcpy(out + done, (p ? p->data : data) + at, min(n, have - at));
+		}
+		if (have < 0)
+			return done ? (int)done : -1;
+		if (have <= (int)at)
+			break;
+		if (n > have - at)
+			n = have - at;
+		files[i].pos += n;
+		done += n;
+	}
+	return (int)done;
+}
+
+int win_write(int fd, const void *buffer, unsigned size)
+{
+	int i = slot(fd);
+	const unsigned char *in = buffer;
+	unsigned done = 0;
+
+	if (i < 0)
+		return -1;
+	if (!files[i].writable) {
+		errno = EBADF;
+		return -1;
+	}
+	if (!win_never_write && !(files[i].pos % 512) && !(size % 512)) {
+		int n = transfer(i, files[i].pos, (void *)buffer, size, 1);
+
+		if (n > 0)
+			files[i].pos += n;
+		return n;
+	}
+	while (done < size) {
+		__s64 number = files[i].pos / PAGE;
+		unsigned at = (unsigned)(files[i].pos % PAGE), n = min(size - done, PAGE - at);
+		struct page *p = find_page(files[i].target, number), local;
+		int have = PAGE;
+
+		if (!p) {
+			p = win_never_write ? calloc(1, sizeof(*p)) : &local;
+			if (!p) {
+				errno = ENOMEM;
+				return -1;
+			}
+			have = read_page(i, number, p->data);
+			if (have < (int)(at + n)) {
+				if (win_never_write)
+					free(p);
+				errno = EIO;
+				return -1;
+			}
+			if (win_never_write) {
+				p->number = number;
+				p->next = files[i].target->pages[number & 4095];
+				files[i].target->pages[number & 4095] = p;
+			}
+		}
+		memcpy(p->data + at, in + done, n);
+		if (!win_never_write && transfer(i, number * PAGE, p->data, have, 1) != have)
+			return -1;
+		files[i].pos += n;
+		done += n;
+	}
+	return (int)done;
+}
+
+int win_fsync(int fd)
+{
+	int i = slot(fd);
+
+	if (i < 0)
+		return -1;
+	if (!files[i].writable || win_never_write || FlushFileBuffers(files[i].handle))
+		return 0;
+	set_errno();
+	return -1;
+}
+
+static int fill_stat(HANDLE h, struct target *t, struct win_stat *st)
+{
+	LARGE_INTEGER size;
+	GET_LENGTH_INFORMATION length;
+	const char *c;
+	DWORD n;
+
+	memset(st, 0, sizeof(*st));
+	if (t->volume) {
+		if (!DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &length, sizeof(length), &n, NULL)) {
+			set_errno();
+			return -1;
+		}
+		size = length.Length;
+	} else if (!GetFileSizeEx(h, &size)) {
+		set_errno();
+		return -1;
+	}
+	st->st_mode = t->volume ? S_IFBLK : S_IFREG;
+	st->st_size = size.QuadPart;
+	if (t->volume) {	/* numero stable d'une execution a l'autre, pour l'annulation */
+		for (c = t->name; *c; c++)
+			st->st_rdev = st->st_rdev * 31 + toupper((unsigned char)*c);
+		st->st_rdev = 0x10000 | (st->st_rdev & 0xffff);
+	}
+	return 0;
+}
+
+int win_fstat(int fd, struct win_stat *st)
+{
+	int i = slot(fd);
+
+	return i < 0 ? -1 : fill_stat(files[i].handle, files[i].target, st);
+}
+
+/* Pour un nom quelconque, y compris un fichier d'annulation ou un journal. */
+int win_stat(const char *name, struct win_stat *st)
+{
+	struct _stat64 file;
+	char path[MAX_PATH];
+	int volume = device_name(name, path), ret;
+	struct target *t;
+	HANDLE h;
+
+	if (volume == 1) {
+		if (!(t = find_target(name)) || (h = t->locked ? t->locked : open_handle(t, 0)) == INVALID_HANDLE_VALUE)
+			return -1;
+		ret = fill_stat(h, t, st);
+		if (h != t->locked)
+			CloseHandle(h);
+		return ret;
+	}
+	if (_stat64(name, &file))
+		return -1;
+	memset(st, 0, sizeof(*st));
+	st->st_mode = file.st_mode;
+	st->st_size = file.st_size;
+	return 0;
+}
+
+unsigned long count_blocks(const char *filename, int blocksize)
+{
+	struct win_stat st;
+	__u64 blocks;
+
+	if (!find_target(filename) || win_stat(filename, &st))
+		return 0;
+	/* Comme sous Linux : multiple de 64 Kio. */
+	blocks = (__u64)st.st_size / 65536 * 65536 / blocksize;
+	if (blocks > 0xffffffffULL)
+		die("count_blocks: volume too large");
+	return (unsigned long)blocks;
+}
