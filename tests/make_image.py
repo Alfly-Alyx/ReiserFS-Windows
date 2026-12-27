@@ -90,8 +90,17 @@ files[14] = pattern(14, 100)
 b = add_block(files[14])
 i14 = [stat_item(14, 100), indirect_item(14, 0, [b] * 60)]
 
+# 15 : creux jusqu'a la fin, la taille depasse ce que les elements decrivent
+c = pattern(15, BS) + bytes(20000 - BS)
+files[15] = c
+i15 = [stat_item(15, len(c)), indirect_item(15, 0, [add_block(c[:BS])])]
+
+# 16 : une taille, et aucun contenu
+files[16] = bytes(3000)
+i16 = [stat_item(16, 3000)]
+
 write_leaf(LEAF1, i10 + i11a)
-write_leaf(LEAF2, i11b + i12 + i13 + i14)
+write_leaf(LEAF2, i11b + i12 + i13 + i14 + i15 + i16)
 
 root = bytearray(BS)
 struct.pack_into("<HHHH", root, 0, 2, 1, BS - 24 - 16 - 16, 0)
@@ -157,7 +166,8 @@ for obj in (10, 11, 13):
 cases += [("base", 10, BS, 2 * BS), ("base", 11, BS, BS), ("base", 11, 0, 2 * BS)]
 cases += [("decalage", 10, 512, 1024), ("decalage", 10, 3584, 1024), ("decalage", 10, 4608, 7680),
           ("decalage", 11, 4608, 512), ("decalage", 11, 5120, 512), ("decalage", 13, 8, 50)]
-cases += [("creux", 12, 0, 12000), ("creux", 12, BS, BS), ("creux", 12, 5000, 5000)]
+cases += [("creux", 12, 0, 12000), ("creux", 12, BS, BS), ("creux", 12, 5000, 5000),
+          ("creux", 15, 0, 20000), ("creux", 15, 3000, 5000), ("creux", 15, 9000, 100), ("creux", 16, 0, 3000)]
 cases += [("abime", 14, 0, 100)]
 with open(os.path.join(out, "cases.txt"), "w") as f:
     for group, obj, off, length in cases:
