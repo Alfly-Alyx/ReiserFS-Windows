@@ -18,7 +18,7 @@ disk[START * SECTOR:START * SECTOR + len(image)] = image
 count, last = len(image) // SECTOR, SIZE // SECTOR - 1
 
 if style == "mbr":
-    struct.pack_into("<I", disk, 440, 0x52465344)
+    disk[440:444] = uuid.uuid4().bytes[:4]
     struct.pack_into("<B3sB3sII", disk, 446, 0, b"\xfe\xff\xff", 0x83 if linux else 7, b"\xfe\xff\xff", START, count)
 else:
     struct.pack_into("<B3sB3sII", disk, 446, 0, b"\0\2\0", 0xEE, b"\xff\xff\xff", 1, last)

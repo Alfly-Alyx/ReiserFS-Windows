@@ -43,10 +43,6 @@ if (-not $SansVerifier) {
     $null = Lance 'verifier.exe' @('/volatile', '/adddriver', 'rfsd.sys')
     $null = Lance 'verifier.exe' @('/volatile', '/flags', '0x9ab')
 }
-$o = Lance 'sc.exe' @('start', 'rfsd')
-if ($LASTEXITCODE) { $o; throw 'Le pilote ne se charge pas' }
-Note 'pilote charge'
-
 # --- Disques ---------------------------------------------------------------------------
 function Attache($image, $options) {
     $f = "$t\$([IO.Path]::GetRandomFileName()).vhd"
@@ -64,6 +60,24 @@ function Lettre($f) {           # le pilote donne la lettre un peu apres l'arriv
     }
 }
 function Detache($f) { Dismount-DiskImage $f | Out-Null; Start-Sleep 1 }
+
+# Ce que Windows fait tout seul, sans le pilote : la reference pour les lettres
+function Cas($type, $attributs) {
+    $d = Attache "$t\images\noms\reiserfs.img" @('gpt', $attributs, $type)
+    Start-Sleep 5
+    $p = Partition1 $d
+    Note "  type $type, attributs $attributs : lettre '$(if ([int]$p.DriveLetter) { $p.DriveLetter })', cachee $($p.IsHidden), sans lettre $($p.NoDefaultDriveLetter), volume $($p.AccessPaths -join ' ')"
+    Detache $d
+}
+Note '[temoin] sans le pilote'
+foreach ($type in 'windows', 'linux') { foreach ($a in '0', '8000000000000000', '4000000000000000') { Cas $type $a } }
+
+$o = Lance 'sc.exe' @('start', 'rfsd')
+if ($LASTEXITCODE) { $o; throw 'Le pilote ne se charge pas' }
+Note 'pilote charge'
+
+Note '[temoin] avec le pilote'
+foreach ($type in 'windows', 'linux') { foreach ($a in '0', '8000000000000000', '4000000000000000') { Cas $type $a } }
 
 Note '[montage] disque MBR, partition de type Linux'
 $d = Attache "$t\images\noms\reiserfs.img" @('mbr')
@@ -84,7 +98,7 @@ $r = "${l}:\"
 Note "lettre $l, systeme de fichiers $([Vol]::Systeme($r))"
 
 Note '[noms, liens et fichiers speciaux]'
-$attendus = @{}
+$attendus = New-Object Collections.Hashtable ([StringComparer]::Ordinal)
 foreach ($x in Get-Content "$t\images\noms\noms.txt") {
     $p = $x -split ' '
     $n = -join (0..($p[4].Length / 4 - 1) | ForEach-Object { [char][Convert]::ToInt32($p[4].Substring($_ * 4, 4), 16) })
@@ -139,7 +153,7 @@ Verifie 'le systeme tient' $true
 Note '[journal] volume arrache, a relire depuis son journal'
 $d = Attache "$t\images\journal\reiserfs.img" @('gpt')
 $l = Lettre $d
-Verifie 'disque GPT monte' ($l -and [Vol]::Systeme("${l}:\") -notlike 'erreur*') "$(if ($l) { [Vol]::Systeme("${l}:\") })"
+Verifie 'disque GPT monte' ($l -and [Vol]::Systeme("${l}:\") -notlike 'erreur*') "$l $(if ($l) { [Vol]::Systeme("${l}:\"); Start-Sleep 3; [Vol]::Systeme("${l}:\"); (Partition1 $d).DriveLetter })"
 Detache $d
 
 foreach ($cas in @('8000000000000000', 'sans lettre'), @('4000000000000000', 'cachee')) {
