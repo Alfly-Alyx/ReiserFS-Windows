@@ -375,20 +375,20 @@ RfsdFreeGroup (IN PRFSD_VCB Vcb)
 
 /*
  * Tells the disk about the blocks whose bit is set in Bits, from From on.  Returns the bit
- * after the last one told, or Count at the end.  A failure is not reported: a TRIM is only
- * advice, and the next complete one will do it.
+ * after the last one told, or Count at the end.
  */
-static ULONG
-RfsdTrimBits (IN PRFSD_VCB Vcb, IN ULONG Base, IN PUCHAR Bits, IN ULONG From, IN ULONG Count, IN OUT PULONGLONG Told)
+static NTSTATUS
+RfsdTrimBits (IN PRFSD_VCB Vcb, IN ULONG Base, IN PUCHAR Bits, IN ULONG From, IN ULONG Count, OUT PULONG Next, IN OUT PULONGLONG Told)
 {
     PRFSD_RUN   Runs;
     ULONG       Used = 0, Bit;
+    NTSTATUS    Status = STATUS_SUCCESS;
 
     PAGED_CODE();
 
     Runs = ExAllocatePoolWithTag(PagedPool, RFSD_TRIM_RUNS * sizeof(RFSD_RUN), RFSD_POOL_TAG);
     if (!Runs) {
-        return Count;
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
     for (Bit = From; Bit < Count; Bit++) {
         if (!(Bits[Bit / 8] & (1 << (Bit % 8)))) {
@@ -403,16 +403,21 @@ RfsdTrimBits (IN PRFSD_VCB Vcb, IN ULONG Base, IN PUCHAR Bits, IN ULONG From, IN
             Runs[Used++].Count = 1;
         }
     }
-    if (Used > 0 && NT_SUCCESS(RfsdTrimDisk(Vcb, Runs, Used))) {
-        while (Used-- > 0) {
-            *Told += Runs[Used].Count;
-        }
+    if (Used > 0) {
+        Status = RfsdTrimDisk(Vcb, Runs, Used);
+    }
+    while (NT_SUCCESS(Status) && Used-- > 0) {
+        *Told += Runs[Used].Count;
     }
     ExFreePool(Runs);
-    return Bit;
+    *Next = Bit;
+    return Status;
 }
 
-/* The group is on the disk: what it has freed is no longer of any use, even for a replay. */
+/*
+ * The group is on the disk: what it has freed is no longer of any use, even for a replay.
+ * A failure does not matter: a TRIM is only advice, and the next complete one will do it.
+ */
 static VOID
 RfsdTrimGroup (IN PRFSD_VCB Vcb)
 {
@@ -430,7 +435,9 @@ RfsdTrimGroup (IN PRFSD_VCB Vcb)
                 Entry->Released[Bit] &= ~Entry->Buffer[Bit];
             }
             for (Bit = 0; Bit < Bits; ) {
-                Bit = RfsdTrimBits(Vcb, Entry->Block == First ? 0 : Entry->Block, Entry->Released, Bit, Bits, &Told);
+                if (!NT_SUCCESS(RfsdTrimBits(Vcb, Entry->Block == First ? 0 : Entry->Block, Entry->Released, Bit, Bits, &Bit, &Told))) {
+                    return;
+                }
             }
         }
     }
@@ -470,8 +477,11 @@ RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
         Buffer[i] = ~Buffer[i];
     }
     Count = min(Bits, Blocks - Base);
-    i = RfsdTrimBits(Vcb, Base, Buffer, Optimize->Block - Base, Count, &Optimize->Trimmed);
+    Status = RfsdTrimBits(Vcb, Base, Buffer, Optimize->Block - Base, Count, &i, &Optimize->Trimmed);
     ExFreePool(Buffer);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
 
     if (i >= Blocks - Base) {
         Optimize->Block = Blocks;

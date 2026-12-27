@@ -46,7 +46,7 @@ static PVOID    CommitThread;   // Without it, every change is committed at once
 static KSTART_ROUTINE RfsdCommitThread;
 static BOOLEAN RfsdCanBeUnplugged(IN PRFSD_VCB Vcb);
 static BOOLEAN RfsdDiskSays(IN PRFSD_VCB Vcb, IN STORAGE_PROPERTY_ID Property);
-static BOOLEAN RfsdIsTrimAllowed(VOID);
+static ULONG RfsdGetSetting(IN ULONG Root, IN PCWSTR Path, IN PCWSTR Name, IN ULONG Default);
 static ULONG RfsdNow(VOID);
 static NTSTATUS RfsdEndChange(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
 static NTSTATUS RfsdNameToDisk(IN PUNICODE_STRING Name, OUT POEM_STRING Disk);
@@ -74,7 +74,7 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdSyncChanges)
 #pragma alloc_text(PAGE, RfsdCanBeUnplugged)
 #pragma alloc_text(PAGE, RfsdDiskSays)
-#pragma alloc_text(PAGE, RfsdIsTrimAllowed)
+#pragma alloc_text(PAGE, RfsdGetSetting)
 #pragma alloc_text(PAGE, RfsdOptimize)
 #pragma alloc_text(PAGE, RfsdNow)
 #pragma alloc_text(PAGE, RfsdEndChange)
@@ -356,23 +356,19 @@ RfsdDiskSays (IN PRFSD_VCB Vcb, IN STORAGE_PROPERTY_ID Property)
            Size >= sizeof(Answer) && Answer.TrimEnabled;
 }
 
-/* The setting of "fsutil behavior set DisableDeleteNotify" is for every file system. */
-static BOOLEAN
-RfsdIsTrimAllowed (VOID)
+static ULONG
+RfsdGetSetting (IN ULONG Root, IN PCWSTR Path, IN PCWSTR Name, IN ULONG Default)
 {
     RTL_QUERY_REGISTRY_TABLE    Table[2] = { 0 };
-    ULONG                       Disabled = 0;
+    ULONG                       Value = Default;
 
     PAGED_CODE();
 
     Table[0].Flags = RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_REQUIRED | RTL_QUERY_REGISTRY_TYPECHECK;
-    Table[0].Name = L"DisableDeleteNotification";
-    Table[0].EntryContext = &Disabled;
+    Table[0].Name = (PWSTR) Name;
+    Table[0].EntryContext = &Value;
     Table[0].DefaultType = REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT;
-    if (!NT_SUCCESS(RtlQueryRegistryValues(RTL_REGISTRY_CONTROL, L"FileSystem", Table, NULL, NULL))) {
-        return TRUE;
-    }
-    return Disabled == 0;
+    return NT_SUCCESS(RtlQueryRegistryValues(Root, Path, Table, NULL, NULL)) ? Value : Default;
 }
 
 /* Only the disks that are normally inside the computer, or say that they stay, cannot. */
@@ -442,10 +438,13 @@ RfsdAllowWriting (IN PRFSD_VCB Vcb)
     // Blocks read ahead could be older than the ones just written
     SetFlag(Vcb->StreamObj->Flags, FO_RANDOM_ACCESS);
 
-    Vcb->SyncOnClose = RfsdCanBeUnplugged(Vcb);
+    // 0: never, 1: always, otherwise as the disk is.  Read at each mount.
+    Vcb->SyncOnClose = RfsdGetSetting(RTL_REGISTRY_SERVICES, L"rfsd\\Parameters", L"SyncOnClose", RfsdCanBeUnplugged(Vcb)) != 0;
     Vcb->IsHardDisk = RfsdDiskSays(Vcb, StorageDeviceSeekPenaltyProperty);
     Vcb->CanTrim = RfsdDiskSays(Vcb, StorageDeviceTrimProperty);
-    Vcb->TrimFreed = Vcb->CanTrim && RfsdIsTrimAllowed();
+
+    // The setting of "fsutil behavior set DisableDeleteNotify" is for every file system
+    Vcb->TrimFreed = Vcb->CanTrim && !RfsdGetSetting(RTL_REGISTRY_CONTROL, L"FileSystem", L"DisableDeleteNotification", 0);
     SetFlag(Vcb->Flags, VCB_CAN_WRITE);
     RfsdResumeWriting(Vcb);
 }
