@@ -1,6 +1,6 @@
 # Compile et lance les tests de lecture en mode utilisateur, sans charger de pilote.
-# Usage : pwsh tests/run-tests.ps1 [-Out dossier]
-param([string]$Out = (Join-Path $PSScriptRoot 'out'))
+# Usage : pwsh tests/run-tests.ps1 [-Out dossier] [-Image image_reiserfs]
+param([string]$Out = (Join-Path $PSScriptRoot 'out'), [string]$Image)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -33,6 +33,12 @@ foreach ($group in 'base', 'decalage', 'creux', 'abime') {
     "[$group]"
     & "$Out\lecture.exe" $Out $group
     if ($LASTEXITCODE) { $failed += $group }
+}
+if ($Image) {
+    '[image]'
+    python -I "$PSScriptRoot\lire_image.py" $Image "$Out\attendu" | Select-Object -Last 1
+    & "$Out\lecture.exe" -image $Image "$Out\attendu"
+    if ($LASTEXITCODE) { $failed += 'image' }
 }
 if ($failed) { "ECHEC : $($failed -join ', ')"; exit 1 }
 'Tous les tests passent.'
