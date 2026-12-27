@@ -1,0 +1,29 @@
+# Tests
+
+[English](#english) | [Français](#français)
+
+## English
+
+`pwsh tests/run-tests.ps1` builds the driver's real `rfsd.c`, `rfsdblock.c` and `read.c` into a normal program and reads a small generated ReiserFS image. No driver is loaded and no administrator rights are needed. Requirements: Visual Studio Build Tools, WDK, Python 3.
+
+| Group | What it checks |
+|---|---|
+| `base` | Full files, tails split over two leaves |
+| `decalage` | Reads that do not start on a block boundary |
+| `creux` | Sparse files, unallocated blocks must read as zeros |
+| `abime` | Inconsistent metadata must not overflow memory |
+
+The image comes from `make_image.py`, written from the format described in `sys/inc/reiserfs.h`. It does not replace a test on an image made by `mkreiserfs`, nor a test of the driver inside Windows.
+
+## Français
+
+`pwsh tests/run-tests.ps1` compile les vrais `rfsd.c`, `rfsdblock.c` et `read.c` du pilote dans un programme ordinaire, qui lit une petite image ReiserFS générée. Aucun pilote n'est chargé et aucun droit administrateur n'est nécessaire. Il faut Visual Studio Build Tools, le WDK et Python 3.
+
+| Groupe | Vérification |
+|---|---|
+| `base` | Fichiers complets, fins de fichier réparties sur deux feuilles |
+| `decalage` | Lectures qui ne commencent pas au début d'un bloc |
+| `creux` | Fichiers creux, les blocs non alloués doivent donner des zéros |
+| `abime` | Des métadonnées incohérentes ne doivent pas faire déborder la mémoire |
+
+L'image vient de `make_image.py`, écrit d'après le format décrit dans `sys/inc/reiserfs.h`. Elle ne remplace pas un essai sur une image créée par `mkreiserfs`, ni un essai du pilote dans Windows.
