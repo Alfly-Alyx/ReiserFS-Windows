@@ -341,6 +341,18 @@ RfsdLoadBlock (
 
     PAGED_CODE();
 
+#if RFSD_JOURNAL_WRITE
+    // Changed, but not on the disk yet
+    if (Vcb->GroupCount > 0) {
+        PUCHAR Changed = RfsdGroupBlock(Vcb, dwBlk);
+
+        if (Changed) {
+            RtlCopyMemory(Buffer, Changed, Vcb->BlockSize);
+            return TRUE;
+        }
+    }
+#endif
+
     Offset = (LONGLONG) RfsdMapBlock(Vcb, dwBlk);
     Offset = Offset * Vcb->BlockSize;
 

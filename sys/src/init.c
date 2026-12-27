@@ -451,6 +451,10 @@ DriverEntry (
         //DbgBreak();
     }
 
+#if RFSD_JOURNAL_WRITE
+    RfsdStartCommits();
+#endif
+
     IoRegisterFileSystem(DeviceObject);
 
     RfsdStartAutoMount();

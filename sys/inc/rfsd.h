@@ -62,6 +62,7 @@ typedef __u16 RFSD_KEY_VERSION;
 #define	RFSD_MAX_BLOCK_LEVEL	5		// MAX_HEIGHT in Linux
 
 #include <ntdddisk.h>
+#include "rfsdopt.h"
 
 // The structures read from disk are packed in reiserfs.h.  The structures below only exist
 // in memory and contain kernel objects, so they must keep their natural alignment.
@@ -608,6 +609,17 @@ typedef struct _RFSD_VCB {
     ULONG                       JournalMountId;
     BOOLEAN                     JournalReady;           // The volume can be changed
     ULONG                       NextFreeBlock;          // Where to start looking for one
+
+    // Changes that are made, but that the journal does not hold yet (see transact.c)
+    struct _RFSD_TRANSACTION_BLOCK *Group;
+    ULONG                       GroupCount;
+    ULONG                       GroupReleased;          // Blocks freed, but not to be given again yet
+    BOOLEAN                     GroupFailed;            // The disk refused them: nothing more is written
+    BOOLEAN                     DataWritten;            // Contents of files since the last flush of the disk
+    BOOLEAN                     SyncOnClose;            // The disk may be unplugged at any time
+    BOOLEAN                     CanTrim;                // The disk wants to know which blocks are free
+    BOOLEAN                     TrimFreed;              // At once, as Windows does by default
+    BOOLEAN                     IsHardDisk;             // Known to be slow to go from one place to another
     
 } RFSD_VCB, *PRFSD_VCB;
 
@@ -985,6 +997,14 @@ RfsdWriteDisk(
          IN ULONGLONG       Offset,
          IN ULONG           Size,
          IN PVOID           Buffer);
+
+typedef struct _RFSD_RUN {
+    ULONG   Block;
+    ULONG   Count;
+} RFSD_RUN, *PRFSD_RUN;
+
+NTSTATUS
+RfsdTrimDisk (IN PRFSD_VCB Vcb, IN PRFSD_RUN Runs, IN ULONG Count);
 
 NTSTATUS
 RfsdFlushDisk(IN PRFSD_VCB Vcb);
@@ -1969,8 +1989,9 @@ typedef struct _RFSD_TRANSACTION_BLOCK {
     ULONG       Block;
     BOOLEAN     Dirty;                  // To be written
     BOOLEAN     Checked;                // A block of the tree found valid
+    BOOLEAN     Forgotten;              // A block that the tree no longer uses
     PUCHAR      Buffer;
-    PUCHAR      Original;               // Bitmaps: before the transaction
+    PUCHAR      Released;               // Bitmaps: blocks freed since the last commit
 } RFSD_TRANSACTION_BLOCK, *PRFSD_TRANSACTION_BLOCK;
 
 typedef struct _RFSD_TRANSACTION_MEMORY {
@@ -1981,6 +2002,7 @@ typedef struct _RFSD_TRANSACTION_MEMORY {
 typedef struct _RFSD_TRANSACTION {
     PRFSD_VCB                   Vcb;
     ULONG                       Count;
+    ULONG                       Released;
     PRFSD_TRANSACTION_BLOCK     Entry;
     PRFSD_TRANSACTION_MEMORY    Memory;
 } RFSD_TRANSACTION, *PRFSD_TRANSACTION;
@@ -2035,6 +2057,18 @@ RfsdWriteBlock (
 
 NTSTATUS
 RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction);
+
+PUCHAR
+RfsdGroupBlock (IN PRFSD_VCB Vcb, IN ULONG Block);
+
+NTSTATUS
+RfsdSyncVolume (IN PRFSD_VCB Vcb);
+
+VOID
+RfsdFreeGroup (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize);
 
 NTSTATUS
 RfsdStartWriting (IN PRFSD_VCB Vcb);
@@ -2143,6 +2177,19 @@ RfsdReleaseBlock (
         IN OUT PRFSD_TRANSACTION    Transaction,
         IN ULONG                    Block);
 
+NTSTATUS
+RfsdFindFreeBlocks (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN ULONG                    Count,
+        OUT PULONG                  Block);
+
+//
+// Optimize.c
+//
+
+NTSTATUS
+RfsdOptimizeFiles (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize);
+
 //
 // Object.c
 //
@@ -2231,6 +2278,18 @@ RfsdRenameObject (
 //
 // Change.c
 //
+
+VOID
+RfsdStartCommits (VOID);
+
+VOID
+RfsdStopCommits (VOID);
+
+NTSTATUS
+RfsdSyncChanges (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext);
 
 VOID
 RfsdAllowWriting (IN PRFSD_VCB Vcb);

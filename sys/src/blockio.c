@@ -58,6 +58,7 @@ RfsdMediaEjectControlCompletion (
 #pragma alloc_text(PAGE, RfsdDiskIoControl)
 #if RFSD_JOURNAL_WRITE
 #pragma alloc_text(PAGE, RfsdWriteDisk)
+#pragma alloc_text(PAGE, RfsdTrimDisk)
 #pragma alloc_text(PAGE, RfsdFlushDisk)
 #endif
 #pragma alloc_text(PAGE, RfsdReadWriteBlocks)
@@ -566,6 +567,38 @@ RfsdFlushDisk (IN PRFSD_VCB Vcb)
     PAGED_CODE();
 
     return RfsdSendSync(Vcb, IRP_MJ_FLUSH_BUFFERS, NULL, 0, 0);
+}
+
+/* Tells the disk that nothing is in these blocks any more.  What they contain is then lost. */
+NTSTATUS
+RfsdTrimDisk (IN PRFSD_VCB Vcb, IN PRFSD_RUN Runs, IN ULONG Count)
+{
+    PDEVICE_MANAGE_DATA_SET_ATTRIBUTES  Request;
+    PDEVICE_DATA_SET_RANGE              Range;
+    ULONG                               Size, i;
+    NTSTATUS                            Status;
+
+    PAGED_CODE();
+
+    Size = sizeof(*Request) + Count * sizeof(*Range);
+    Request = ExAllocatePoolWithTag(NonPagedPool, Size, RFSD_POOL_TAG);
+    if (!Request) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(Request, Size);
+    Request->Size = sizeof(*Request);
+    Request->Action = DeviceDsmAction_Trim;
+    Request->DataSetRangesOffset = sizeof(*Request);
+    Request->DataSetRangesLength = Count * sizeof(*Range);
+
+    Range = (PDEVICE_DATA_SET_RANGE) (Request + 1);
+    for (i = 0; i < Count; i++) {
+        Range[i].StartingOffset = (LONGLONG) Runs[i].Block * Vcb->BlockSize;
+        Range[i].LengthInBytes = (ULONGLONG) Runs[i].Count * Vcb->BlockSize;
+    }
+    Status = RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES, Request, Size, NULL, NULL);
+    ExFreePool(Request);
+    return Status;
 }
 
 #endif // RFSD_JOURNAL_WRITE

@@ -74,9 +74,67 @@ NTSTATUS RfsdFlushDisk(PRFSD_VCB Vcb)
     return STATUS_SUCCESS;
 }
 
+/* Un disque peut rendre n'importe quoi pour un bloc qu'on lui a dit libre : ici, 0xDD */
+NTSTATUS RfsdTrimDisk(PRFSD_VCB Vcb, PRFSD_RUN Runs, ULONG Count)
+{
+    static UCHAR Junk[65536];
+    ULONG i, b, n;
+    if (!Junk[0]) memset(Junk, 0xDD, sizeof(Junk));
+    for (i = 0; i < Count; i++)
+        for (b = 0; b < Runs[i].Count; b += n) {
+            n = min(Runs[i].Count - b, sizeof(Junk) / Vcb->BlockSize);
+            if (!host_write((ULONGLONG) (Runs[i].Block + b) * Vcb->BlockSize, Junk, n * Vcb->BlockSize)) return STATUS_IO_DEVICE_ERROR;
+        }
+    return STATUS_SUCCESS;
+}
+
+/* 0 : chaque operation est aussitot validee. 1 : elles restent groupees jusqu'a k_sync. */
+int Grouped = 0;
+
+/* La valeur du pilote, sauf sur l'image de -arbre : trop petite, elle n'aurait jamais de groupe */
+unsigned long FewBlocks = 4096;
+
+long k_sync(void) { return RfsdSyncVolume(&TestVcb); }
+static long done(long Status)
+{
+    long Sync = Grouped ? 0 : k_sync();
+    return Status < 0 ? Status : Sync < 0 ? Sync : Status;
+}
+
+/* Le bloc tel que les operations groupees l'ont laisse, ou NULL s'il est sur le disque */
+const unsigned char *k_changed(unsigned long Block) { return RfsdGroupBlock(&TestVcb, Block); }
+
+static RFSD_OPTIMIZE Optimize;
+
+/* Une etape. Action : 1 analyse, 2 defragmentation, 3 TRIM ; 0 : continue. Renvoie 1 a la fin. */
+long k_optimize(unsigned long Action)
+{
+    long Status;
+    if (Action) { memset(&Optimize, 0, sizeof(Optimize)); Optimize.Action = Action; }
+    if (Optimize.Done || !Optimize.Action) return 1;
+    Status = done(Optimize.Action == RFSD_OPTIMIZE_TRIM ? RfsdTrimFreeBlocks(&TestVcb, &Optimize) : RfsdOptimizeFiles(&TestVcb, &Optimize));
+    return Status < 0 ? Status : Optimize.Done != 0;
+}
+/* 0 fichiers, 1 en morceaux, 2 sans place, 3 morceaux, 4 blocs, 5 deplaces, 6 TRIM */
+unsigned __int64 k_total(int Which)
+{
+    unsigned __int64 Totals[] = { Optimize.Files, Optimize.Fragmented, Optimize.Skipped, Optimize.Pieces, Optimize.Blocks, Optimize.Moved, Optimize.Trimmed };
+    return Totals[Which];
+}
+/* TRIM de tout l'espace libre, sans deranger la defragmentation en cours */
+long k_trim(void)
+{
+    RFSD_OPTIMIZE Trim = { RFSD_OPTIMIZE_TRIM };
+    long Status = 0;
+    while (Status >= 0 && !Trim.Done) Status = RfsdTrimFreeBlocks(&TestVcb, &Trim);
+    return done(Status);
+}
+void k_trim_freed(int On) { TestVcb.TrimFreed = (BOOLEAN) On; }
+
 int k_mount(void)
 {
     TestVcb.JournalReady = FALSE;
+    RfsdFreeGroup(&TestVcb);
     RfsdFreeReplay(&TestVcb);
     if (TestVcb.SuperBlock)
         ExFreePool(TestVcb.SuperBlock);
@@ -125,7 +183,7 @@ unsigned long k_mtime(unsigned long DirId, unsigned long ObjectId)
 long k_write(unsigned long DirId, unsigned long ObjectId, unsigned __int64 Offset, void *Data, unsigned long Length, unsigned long Time)
 {
     RFSD_KEY_IN_MEMORY Key = { DirId, ObjectId };
-    return RfsdWriteToFile(&TestVcb, &Key, Offset, Data, Length, Time);
+    return done(RfsdWriteToFile(&TestVcb, &Key, Offset, Data, Length, Time));
 }
 
 /* Un objet est designe par les deux premiers nombres de sa cle. */
@@ -161,6 +219,7 @@ long k_create(const unsigned long *Dir, const char *Name, int IsDir, unsigned lo
 {
     RFSD_KEY_IN_MEMORY Directory = KEY_OF(Dir), Key = { 0, 0 };
     long Status = RfsdCreateObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), (BOOLEAN) IsDir, NULL, 0, Time, &Key);
+    Status = done(Status);
     Created[0] = Key.k_dir_id;
     Created[1] = Key.k_objectid;
     return Status;
@@ -170,6 +229,7 @@ long k_symlink(const unsigned long *Dir, const char *Name, const char *Target, u
 {
     RFSD_KEY_IN_MEMORY Directory = KEY_OF(Dir), Key = { 0, 0 };
     long Status = RfsdCreateObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), FALSE, Target, (ULONG) strlen(Target), Time, &Key);
+    Status = done(Status);
     Created[0] = Key.k_dir_id;
     Created[1] = Key.k_objectid;
     return Status;
@@ -178,7 +238,7 @@ long k_symlink(const unsigned long *Dir, const char *Name, const char *Target, u
 long k_hardlink(const unsigned long *Object, const unsigned long *Dir, const char *Name, int Replace, unsigned long Time)
 {
     RFSD_KEY_IN_MEMORY File = KEY_OF(Object), Directory = KEY_OF(Dir);
-    return RfsdLinkObject(&TestVcb, &File, &Directory, Name, (ULONG) strlen(Name), (BOOLEAN) Replace, Time);
+    return done(RfsdLinkObject(&TestVcb, &File, &Directory, Name, (ULONG) strlen(Name), (BOOLEAN) Replace, Time));
 }
 
 /* Le type du fichier, 0xA000 pour un lien symbolique */
@@ -192,19 +252,19 @@ unsigned long k_type(const unsigned long *Object)
 long k_remove(const unsigned long *Dir, const char *Name, unsigned long Time)
 {
     RFSD_KEY_IN_MEMORY Directory = KEY_OF(Dir);
-    return RfsdRemoveObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), Time);
+    return done(RfsdRemoveObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), Time));
 }
 
 long k_rename(const unsigned long *From, const char *Old, const unsigned long *To, const char *New, int Replace, unsigned long Time)
 {
     RFSD_KEY_IN_MEMORY A = KEY_OF(From), B = KEY_OF(To);
-    return RfsdRenameObject(&TestVcb, &A, Old, (ULONG) strlen(Old), &B, New, (ULONG) strlen(New), (BOOLEAN) Replace, Time);
+    return done(RfsdRenameObject(&TestVcb, &A, Old, (ULONG) strlen(Old), &B, New, (ULONG) strlen(New), (BOOLEAN) Replace, Time));
 }
 
 long k_resize(const unsigned long *Object, unsigned __int64 Size, unsigned long Time)
 {
     RFSD_KEY_IN_MEMORY Key = KEY_OF(Object);
-    return RfsdSetFileSize(&TestVcb, &Key, Size, Time);
+    return done(RfsdSetFileSize(&TestVcb, &Key, Size, Time));
 }
 
 /* --- Noms : les vrais create.c, memory.c et misc.c ------------------------------- */
