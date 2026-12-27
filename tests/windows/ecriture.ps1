@@ -82,7 +82,6 @@ function Refuse($quoi, $code) { $m = try { & $code | Out-Null; '' } catch { "$(i
 $d = Attache "$t\ecrit.img" @('gpt')
 $r = "$(Lettre $d):\"
 Note "[ecriture] lettre $r"
-Lance 'vssadmin.exe' @('create', 'shadow', "/for=$r")      # Windows accepte-t-il un cliche ?
 
 Essaie 'creer un fichier et le relire' { [IO.File]::WriteAllText("${r}un.txt", 'bonjour'); if ([IO.File]::ReadAllText("${r}un.txt") -ne 'bonjour') { throw 'contenu' } }
 Essaie 'creer un dossier' { $null = [IO.Directory]::CreateDirectory("${r}dossier\sous\dossier") }
@@ -200,5 +199,7 @@ foreach ($g in 1..4) {
 }
 Verifie 'les liens crees sont toujours la' ([IO.File]::ReadAllText("${r}restent\j\f") -eq 'par le lien' -and [IO.File]::ReadAllText("${r}restent\s") -eq 'par le lien')
 $o = Lance 'cmd.exe' @('/c', "rd /s /q ${r}hasard1 ${r}hasard2 ${r}hasard3 ${r}ps"); Verifie 'tout supprimer' (-not (Test-Path "${r}hasard3")) $o
+Note '[ecriture] cliche instantane'
+Lance 'vssadmin.exe' @('create', 'shadow', "/for=$r")      # Windows accepte-t-il un cliche ?
 Detache $d
 Fsck $d 'a la fin'
