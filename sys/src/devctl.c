@@ -197,6 +197,9 @@ RfsdPrepareToUnload (IN PRFSD_IRP_CONTEXT IrpContext)
         
         IoUnregisterFileSystem(RfsdGlobal->DeviceObject);
 
+        // Its registration would keep the driver loaded
+        RfsdStopAutoMount();
+
 #pragma prefast( suppress: 28175, "allowed to unload" )
         RfsdGlobal->DriverObject->DriverUnload = DriverUnload;
         
