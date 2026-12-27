@@ -478,6 +478,13 @@ typedef struct _RFSD_FCBVCB {
 // Data that represents a mounted logical volume
 // It is allocated as the device extension of the volume device object
 //
+// Where to read a block whose latest version is still in the journal
+typedef struct _RFSD_REPLAY {
+    ULONG                       Block;
+    ULONG                       JournalBlock;
+    ULONG                       Order;          // Later transactions win
+} RFSD_REPLAY, *PRFSD_REPLAY;
+
 typedef struct _RFSD_VCB {
     
     // FCB header required by NT
@@ -576,6 +583,10 @@ typedef struct _RFSD_VCB {
     // Entry of Mcb Tree (Root Node)
     PRFSD_MCB                   McbTree;
     LIST_ENTRY                  McbList;
+
+    // Journal replayed in memory, sorted by block
+    PRFSD_REPLAY                Replay;
+    ULONG                       ReplayCount;
     
 } RFSD_VCB, *PRFSD_VCB;
 
@@ -1832,6 +1843,23 @@ DRIVER_UNLOAD DriverUnload;
 VOID
 DriverUnload (IN PDRIVER_OBJECT DriverObject);
 
+
+//
+// Journal.c
+//
+
+NTSTATUS
+RfsdReplayJournal (
+        IN PRFSD_VCB                Vcb,
+        IN OUT PRFSD_SUPER_BLOCK    Sb);
+
+ULONG
+RfsdMapBlock (
+        IN PRFSD_VCB    Vcb,
+        IN ULONG        Block);
+
+VOID
+RfsdFreeReplay (IN PRFSD_VCB Vcb);
 
 //
 // Lock.c

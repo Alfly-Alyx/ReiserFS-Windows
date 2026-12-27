@@ -1657,6 +1657,8 @@ RfsdFreeVcb (IN PRFSD_VCB Vcb )
         Vcb->SuperBlock = NULL;
     }
 
+    RfsdFreeReplay(Vcb);
+
     ExDeleteResourceLite(&Vcb->McbResource);
 
     ExDeleteResourceLite(&Vcb->PagingIoResource);

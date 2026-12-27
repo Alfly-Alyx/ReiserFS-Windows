@@ -4,7 +4,7 @@
 
 ## English
 
-`pwsh tests/run-tests.ps1` builds the driver's real `rfsd.c`, `rfsdblock.c` and `read.c` into a normal program and reads a small generated ReiserFS image. No driver is loaded and no administrator rights are needed. Requirements: Visual Studio Build Tools, WDK, Python 3.
+`pwsh tests/run-tests.ps1` builds the driver's real `rfsd.c`, `rfsdblock.c`, `read.c` and `journal.c` into a normal program and reads a small generated ReiserFS image. No driver is loaded and no administrator rights are needed. Requirements: Visual Studio Build Tools, WDK, Python 3.
 
 | Group | What it checks |
 |---|---|
@@ -12,13 +12,14 @@
 | `decalage` | Reads that do not start on a block boundary |
 | `creux` | Sparse files, unallocated blocks must read as zeros |
 | `abime` | Inconsistent metadata must not overflow memory |
+| `journal` | Same files on an unplugged volume, whose tree is only good in the journal |
 | `hasard` | 3000 randomly damaged trees must not crash the reader |
 
 The image comes from `make_image.py`, written from the format described in `sys/inc/reiserfs.h`. It does not replace a test on an image made by `mkreiserfs`, nor a test of the driver inside Windows.
 
 ## Français
 
-`pwsh tests/run-tests.ps1` compile les vrais `rfsd.c`, `rfsdblock.c` et `read.c` du pilote dans un programme ordinaire, qui lit une petite image ReiserFS générée. Aucun pilote n'est chargé et aucun droit administrateur n'est nécessaire. Il faut Visual Studio Build Tools, le WDK et Python 3.
+`pwsh tests/run-tests.ps1` compile les vrais `rfsd.c`, `rfsdblock.c`, `read.c` et `journal.c` du pilote dans un programme ordinaire, qui lit une petite image ReiserFS générée. Aucun pilote n'est chargé et aucun droit administrateur n'est nécessaire. Il faut Visual Studio Build Tools, le WDK et Python 3.
 
 | Groupe | Vérification |
 |---|---|
@@ -26,6 +27,7 @@ The image comes from `make_image.py`, written from the format described in `sys/
 | `decalage` | Lectures qui ne commencent pas au début d'un bloc |
 | `creux` | Fichiers creux, les blocs non alloués doivent donner des zéros |
 | `abime` | Des métadonnées incohérentes ne doivent pas faire déborder la mémoire |
+| `journal` | Mêmes fichiers sur un volume arraché, dont l'arbre n'est bon que dans le journal |
 | `hasard` | 3000 arbres abîmés au hasard ne doivent pas faire planter la lecture |
 
 L'image vient de `make_image.py`, écrit d'après le format décrit dans `sys/inc/reiserfs.h`. Elle ne remplace pas un essai sur une image créée par `mkreiserfs`, ni un essai du pilote dans Windows.

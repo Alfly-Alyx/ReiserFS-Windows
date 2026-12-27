@@ -528,6 +528,10 @@ RfsdReadInode (
 				  continue;
 			  }
 
+			  // (a descriptor never spans two blocks)
+			  offsetFromDisk = (ULONGLONG) RfsdMapBlock(Vcb, (ULONG) (offsetFromDisk / Vcb->BlockSize)) * Vcb->BlockSize
+				  + offsetFromDisk % Vcb->BlockSize;
+
 			  IoStatus.Information = 0;				
 
 			  RfsdCopyRead(
