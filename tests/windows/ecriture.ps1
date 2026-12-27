@@ -1,0 +1,169 @@
+# Essais de l'ecriture, lances par essai.ps1 -Ecriture (WritingSupport = 1). ASCII seulement.
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.IO.MemoryMappedFiles; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class Miroir {
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool CreateHardLinkW(string nouveau, string existant, IntPtr s);
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] public static extern bool MoveFileExW(string a, string b, uint f);
+  static byte[] Octets(Random r, int n) { var b = new byte[n]; r.NextBytes(b); return b; }
+  static void Tous(string[] racines, string quoi, Action<string> f) {
+    foreach (var x in racines) try { f(x); } catch (Exception e) { throw new Exception(quoi + " sur " + x + " : " + e.Message + " (0x" + e.HResult.ToString("x") + ")"); }
+  }
+  // Les memes operations au hasard sur le volume et sur un dossier NTFS
+  public static string Hasard(string volume, string temoin, int graine, int fois) {
+    var R = new[] { volume, temoin }; var r = new Random(graine);
+    var F = new List<string>(); var D = new List<string> { "" }; int numero = 0; var compte = new int[13];
+    for (int i = 0; i < fois; i++) {
+      int op = r.Next(13); string f = F.Count > 0 ? F[r.Next(F.Count)] : null, d = D[r.Next(D.Count)];
+      string neuf = Path.Combine(d, (r.Next(4) == 0 ? "\u00e9t\u00e9 " : "f") + numero++ + new string('x', r.Next(40)));
+      if (f == null && op != 1) op = 0;
+      if (F.Count > 60 && op == 0) op = 7;
+      compte[op]++;
+      switch (op) {
+      case 0: { var b = Octets(r, r.Next(3) == 0 ? r.Next(600000) : r.Next(9000)); Tous(R, "creer " + neuf, x => File.WriteAllBytes(x + neuf, b)); F.Add(neuf); break; }
+      case 1: if (D.Count < 25) { Tous(R, "dossier " + neuf, x => Directory.CreateDirectory(x + neuf)); D.Add(neuf); } break;
+      case 2: { var b = Octets(r, r.Next(70000)); long max = new FileInfo(temoin + f).Length + 20000; long o = (long)(r.NextDouble() * max);
+        Tous(R, "ecrire " + f, x => { using (var s = new FileStream(x + f, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 1)) { s.Position = o; s.Write(b, 0, b.Length); s.Position = 0; s.ReadByte(); } }); break; }
+      case 3: { var b = Octets(r, r.Next(5000)); Tous(R, "ajouter " + f, x => { using (var s = new FileStream(x + f, FileMode.Append)) s.Write(b, 0, b.Length); }); break; }
+      case 4: { long n = (long)(r.NextDouble() * (new FileInfo(temoin + f).Length + 30000)); Tous(R, "taille " + f, x => { using (var s = new FileStream(x + f, FileMode.Open)) { s.ReadByte(); s.SetLength(n); } }); break; }
+      case 5: { Tous(R, "renommer " + f, x => File.Move(x + f, x + neuf)); F.Remove(f); F.Add(neuf); break; }
+      case 6: { string g = F[r.Next(F.Count)]; if (g == f) break; Tous(R, "remplacer " + g, x => { if (!MoveFileExW(x + f, x + g, 1)) throw new System.ComponentModel.Win32Exception(); }); F.Remove(f); break; }
+      case 7: { Tous(R, "supprimer " + f, x => File.Delete(x + f)); F.Remove(f); break; }
+      case 8: { Tous(R, "lien physique " + neuf, x => { if (!CreateHardLinkW(x + neuf, x + f, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception(); }); F.Add(neuf); break; }
+      case 9: { long n = new FileInfo(temoin + f).Length; if (n < 10) break; int o = r.Next((int)Math.Min(n - 1, 500000)); var b = Octets(r, (int)Math.Min(n - o, 9000));
+        Tous(R, "projeter " + f, x => { using (var s = new FileStream(x + f, FileMode.Open)) using (var m = MemoryMappedFile.CreateFromFile(s, null, 0, MemoryMappedFileAccess.ReadWrite, null, HandleInheritability.None, true)) using (var v = m.CreateViewAccessor(0, n)) { v.WriteArray(o, b, 0, b.Length); } }); break; }
+      case 10: { var b = Octets(r, r.Next(20000)); Tous(R, "recreer " + f, x => { using (var s = new FileStream(x + f, FileMode.Create)) s.Write(b, 0, b.Length); }); break; }
+      case 11: { int n = 4096 * (1 + r.Next(8)); var b = Octets(r, n);      // sans cache
+        Tous(R, "ecrire sans cache " + f, x => { using (var s = new FileStream(x + f, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, 8, FileOptions.WriteThrough)) { s.Position = 4096 * (n % 3); s.Write(b, 0, n); } }); break; }
+      case 12: { if (D.Count < 3) break; string e = D[1 + r.Next(D.Count - 1)]; bool plein = Directory.GetFileSystemEntries(temoin + e).Length > 0;
+        if (plein) { bool refuse = false; try { Directory.Delete(volume + e); } catch (IOException) { refuse = true; } if (!refuse) throw new Exception("dossier plein supprime : " + e); }
+        else { Tous(R, "supprimer le dossier " + e, x => Directory.Delete(x + e)); D.Remove(e); } break; }
+      }
+      if (i % 25 == 24) { var c = Compare(volume, temoin); if (c != "") throw new Exception("operation " + i + " (" + op + " " + f + ") : " + c); }
+    }
+    return string.Join(" ", compte);
+  }
+  static void Liste(string racine, string d, SortedDictionary<string, long> l) {
+    foreach (var e in new DirectoryInfo(racine + d).GetFileSystemInfos()) { string n = Path.Combine(d, e.Name); var f = e as FileInfo; l[n] = f != null ? f.Length : -1; if (f == null) Liste(racine, n, l); }
+  }
+  public static string Compare(string a, string b) {
+    var A = new SortedDictionary<string, long>(StringComparer.Ordinal); var B = new SortedDictionary<string, long>(StringComparer.Ordinal);
+    Liste(a, "", A); Liste(b, "", B);
+    foreach (var k in A.Keys) if (!B.ContainsKey(k)) return "en trop : " + k;
+    foreach (var k in B.Keys) { if (!A.ContainsKey(k)) return "manque : " + k; if (B[k] < 0) { if (A[k] >= 0) return "pas un dossier : " + k; continue; }
+      var x = File.ReadAllBytes(a + k); var y = File.ReadAllBytes(b + k); if (x.Length != y.Length) return k + " : " + x.Length + " octets au lieu de " + y.Length;
+      for (int i = 0; i < x.Length; i++) if (x[i] != y[i]) return k + " : octet " + i + " sur " + x.Length + " (" + x[i] + " au lieu de " + y[i] + ")"; }
+    return "";
+  }
+  // Ecrit des fichiers jusqu'a ce que le disque parte ; rend le nombre de fichiers finis
+  public static int Finis; static System.Threading.Thread fil;
+  public static void Demarre(string d) { Finis = 0; fil = new System.Threading.Thread(() => { try { for (int i = 0; i < 100000; i++) { File.WriteAllBytes(d + "a" + i, Contenu(i)); Finis = i + 1; if (i > 40) File.Delete(d + "a" + (i - 40)); } } catch { } }); fil.Start(); }
+  public static bool Arrete() { return fil.Join(30000); }
+  public static byte[] Contenu(int i) { return Octets(new Random(i), 100 + i * 977 % 60000); }
+  public static string Relit(string d, int finis) { for (int i = Math.Max(0, finis - 39); i < finis; i++) { var x = File.ReadAllBytes(d + "a" + i); var y = Contenu(i); if (Convert.ToBase64String(x) != Convert.ToBase64String(y)) return "a" + i + " : " + x.Length + " octets, attendu " + y.Length; } return ""; }
+}
+'@
+
+$outils = "$t\outils"
+& "$root\outils\windows\build.ps1" -Out $outils | Out-Null
+[IO.File]::WriteAllBytes("$t\ecrit.img", (New-Object byte[] (160MB)))
+$null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', "$t\ecrit.img")
+
+function Fsck($d, $quoi) {      # l'image de la partition, disque detache
+    python -I -c "import sys; f=open(sys.argv[1],'rb'); f.seek(1<<20); open(sys.argv[2],'wb').write(f.read(160<<20))" $d "$t\fsck.img"
+    $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', "$t\fsck.img")
+    $bon = $LASTEXITCODE -eq 0
+    Verifie "reiserfsck : $quoi" $bon; if (-not $bon) { $o }
+}
+function Rattache($d) { $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite; "$(Lettre $d):\" }
+function Essaie($quoi, $code) { try { & $code; Verifie $quoi $true } catch { Verifie $quoi $false "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })" } }
+function Refuse($quoi, $code) { $m = try { & $code | Out-Null; '' } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })" }; Verifie $quoi ($m -ne '') 'accepte'; Note "         $m" }
+
+$d = Attache "$t\ecrit.img" @('gpt')
+$r = "$(Lettre $d):\"
+Note "[ecriture] lettre $r"
+Lance 'fsutil.exe' @('fsinfo', 'volumeinfo', $r)
+
+Essaie 'creer un fichier et le relire' { [IO.File]::WriteAllText("${r}un.txt", 'bonjour'); if ([IO.File]::ReadAllText("${r}un.txt") -ne 'bonjour') { throw 'contenu' } }
+Essaie 'creer un dossier' { $null = [IO.Directory]::CreateDirectory("${r}dossier\sous\dossier") }
+Essaie 'changer la casse d''un nom' { [IO.File]::Move("${r}un.txt", "${r}UN.txt"); if ((Get-ChildItem $r -File).Name -cne 'UN.txt') { throw "$((Get-ChildItem $r).Name)" } }
+Essaie 'date de modification' { $q = [datetime]'2011-02-03T04:05:06Z'; [IO.File]::SetLastWriteTime("${r}UN.txt", $q); if ([IO.File]::GetLastWriteTime("${r}UN.txt") -ne $q) { throw "$([IO.File]::GetLastWriteTime("${r}UN.txt"))" } }
+Essaie 'lecture seule' { [IO.File]::SetAttributes("${r}UN.txt", 'ReadOnly'); if (-not ([IO.File]::GetAttributes("${r}UN.txt") -band 1)) { throw 'non posee' } }
+Refuse 'un fichier en lecture seule refuse l''ecriture' { [IO.File]::WriteAllText("${r}UN.txt", 'x') }
+Refuse 'un fichier en lecture seule refuse la suppression' { [IO.File]::Delete("${r}UN.txt") }
+Essaie 'lecture seule retiree' { [IO.File]::SetAttributes("${r}UN.txt", 'Normal'); [IO.File]::AppendAllText("${r}UN.txt", ' x'); if ([IO.File]::ReadAllText("${r}UN.txt") -ne 'bonjour x') { throw 'contenu' } }
+Refuse 'un nom interdit' { $o = [IO.File]::Create("${r}a:b") }
+Refuse 'un dossier plein ne se supprime pas' { [IO.Directory]::Delete("${r}dossier") }
+$f = [IO.File]::Open("${r}dossier\sous\ouvert", 'Create', 'ReadWrite', 'None')
+Refuse 'renommer un dossier dont un fichier est ouvert' { [IO.Directory]::Move("${r}dossier", "${r}autre") }
+Refuse 'supprimer un fichier ouvert' { [IO.File]::Delete("${r}dossier\sous\ouvert") }
+$f.Close()
+Essaie 'renommer un dossier' { [IO.Directory]::Move("${r}dossier", "${r}autre"); if (-not (Test-Path "${r}autre\sous\ouvert")) { throw 'contenu' } }
+Refuse 'deplacer un dossier dans lui-meme' { [IO.Directory]::Move("${r}autre", "${r}autre\sous\dedans") }
+
+Note '[ecriture] deux noms du meme fichier'
+$o = Lance 'cmd.exe' @('/c', "mklink /H ${r}second ${r}UN.txt")
+Verifie 'mklink /H' ([Vol]::Identite("${r}second") -like '2 liens*') "$o $([Vol]::Identite("${r}second"))"
+Essaie 'ce qui est ecrit par un nom se lit par l''autre' { [IO.File]::WriteAllText("${r}second", 'par le second'); if ([IO.File]::ReadAllText("${r}UN.txt") -ne 'par le second') { throw [IO.File]::ReadAllText("${r}UN.txt") } }
+Essaie 'supprimer un nom garde l''autre' { [IO.File]::Delete("${r}UN.txt"); if ([IO.File]::ReadAllText("${r}second") -ne 'par le second') { throw 'contenu' } }
+
+Note '[ecriture] raccourci, programme, surveillance'
+Essaie 'raccourci .lnk cree et relu' { $s = New-Object -ComObject WScript.Shell; $k = $s.CreateShortcut("${r}vers.lnk"); $k.TargetPath = "${r}second"; $k.Save(); if ($s.CreateShortcut("${r}vers.lnk").TargetPath -ne "${r}second") { throw 'cible' } }
+Essaie 'supprimer le raccourci garde la cible' { [IO.File]::Delete("${r}vers.lnk"); if (-not (Test-Path "${r}second")) { throw 'cible perdue' } }
+Copy-Item "$env:SystemRoot\System32\whoami.exe" $r
+$o = Lance "${r}whoami.exe" @(); Verifie 'un programme copie s''execute' ($LASTEXITCODE -eq 0) $o
+Essaie 'puis se supprime' { Start-Sleep 1; [IO.File]::Delete("${r}whoami.exe") }
+$w = New-Object IO.FileSystemWatcher $r; $w.IncludeSubdirectories = $true
+$vu = foreach ($n in 'Created', 'Renamed', 'Deleted') { $null = Register-ObjectEvent $w $n -SourceIdentifier "w$n" }
+$w.EnableRaisingEvents = $true
+[IO.File]::WriteAllText("${r}autre\s1", 'x'); [IO.File]::Move("${r}autre\s1", "${r}autre\s2"); [IO.File]::Delete("${r}autre\s2"); Start-Sleep 2
+$vu = @(foreach ($n in 'Created', 'Renamed', 'Deleted') { Get-Event -SourceIdentifier "w$n" -ErrorAction SilentlyContinue | ForEach-Object { "$n $($_.SourceEventArgs.Name)" } })
+Verifie 'les programmes sont prevenus des changements' (($vu -join ', ') -eq 'Created autre\s1, Renamed autre\s2, Deleted autre\s2') ($vu -join ', ')
+$w.Dispose()
+
+Note '[ecriture] beaucoup de fichiers'
+$null = New-Item -ItemType Directory "${r}plein"; 1..1500 | ForEach-Object { [IO.File]::WriteAllText("${r}plein\fichier numero $_.txt", "$_") }
+Verifie '1500 fichiers listes' ([IO.Directory]::GetFiles("${r}plein").Count -eq 1500) "$([IO.Directory]::GetFiles("${r}plein").Count)"
+$o = Lance 'cmd.exe' @('/c', "del /q ${r}plein\*7.txt"); Verifie 'del avec un joker' ([IO.Directory]::GetFiles("${r}plein").Count -eq 1350) "$([IO.Directory]::GetFiles("${r}plein").Count) $o"
+$o = Lance 'cmd.exe' @('/c', "rd /s /q ${r}plein"); Verifie 'rd /s' (-not (Test-Path "${r}plein")) $o
+$o = Lance 'robocopy.exe' @("$env:SystemRoot\Help", "${r}aide", '/E', '/R:0', '/W:0', '/NP', '/NFL', '/NDL', '/XJ')
+$o = Lance 'robocopy.exe' @("$env:SystemRoot\System32\WindowsPowerShell\v1.0", "${r}ps", '/E', '/R:0', '/W:0', '/NP', '/NFL', '/NDL', '/XJ')
+Verifie 'robocopy vers le volume' ($LASTEXITCODE -lt 8) $o
+$c = [Miroir]::Compare("${r}ps\", "$env:SystemRoot\System32\WindowsPowerShell\v1.0\"); Verifie 'copie identique' ($c -eq '') $c
+
+Note '[ecriture] operations au hasard, comparees a NTFS'
+foreach ($g in 1, 2, 3) {
+    $m = "$t\miroir$g\"; $null = New-Item -ItemType Directory -Force $m, "${r}hasard$g"
+    Essaie "600 operations, tirage $g" { Note "         par sorte : $([Miroir]::Hasard("${r}hasard$g\", $m, $g, 600))" }
+}
+$o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $r.Substring(0, 2)); Verifie 'verification du volume monte, puis ecriture' ($LASTEXITCODE -eq 0) $o
+Essaie 'le volume accepte encore les ecritures' { [IO.File]::WriteAllText("${r}apres", 'x') }
+Detache $d
+Fsck $d 'apres les operations'
+$r = Rattache $d
+foreach ($g in 1, 2, 3) { $c = [Miroir]::Compare("${r}hasard$g\", "$t\miroir$g\"); Verifie "tirage $g relu apres remontage" ($c -eq '') $c }
+
+Note '[ecriture] disque plein'
+$libre = (Get-PSDrive $r.Substring(0, 1)).Free
+Refuse 'un fichier trop grand' { [IO.File]::WriteAllBytes("${r}trop", (New-Object byte[] 170MB)) }
+Remove-Item "${r}trop" -ErrorAction SilentlyContinue
+Verifie 'la place est rendue' ([math]::Abs((Get-PSDrive $r.Substring(0, 1)).Free - $libre) -lt 1MB) "$libre puis $((Get-PSDrive $r.Substring(0, 1)).Free)"
+
+Note '[ecriture] arrachage pendant l''ecriture'
+foreach ($g in 1..4) {
+    $null = New-Item -ItemType Directory "${r}arrache$g"
+    [Miroir]::Demarre("${r}arrache$g\"); Start-Sleep -Milliseconds (700 * $g)
+    Detache $d
+    Verifie "arrachage ${g} : le programme s'arrete" ([Miroir]::Arrete())
+    $n = [Miroir]::Finis
+    $r = Rattache $d
+    $c = try { [Miroir]::Relit("${r}arrache$g\", $n) } catch { "$_" }
+    Verifie "arrachage ${g} : les $n fichiers finis sont intacts" ($n -gt 0 -and $c -eq '') $c
+    $c = [Miroir]::Compare("${r}hasard1\", "$t\miroir1\"); Verifie "arrachage ${g} : les autres aussi" ($c -eq '') $c
+    Essaie "arrachage ${g} : le volume s'ecrit encore" { [IO.File]::WriteAllText("${r}apres$g", 'x') }
+    Detache $d
+    Fsck $d "apres l'arrachage $g"
+    $r = Rattache $d
+}
+$o = Lance 'cmd.exe' @('/c', "rd /s /q ${r}hasard1 ${r}hasard2 ${r}hasard3 ${r}aide ${r}ps"); Verifie 'tout supprimer' (-not (Test-Path "${r}hasard3")) $o
+Detache $d
+Fsck $d 'a la fin'

@@ -1,7 +1,7 @@
 # Essai du pilote dans une machine Windows jetable (GitHub, ou une VM Windows 10, 11 ou Server).
 # A lancer en administrateur, signature de test active, jamais sur un PC de travail.
 # Windows PowerShell 5.1. ASCII seulement.
-param([string]$Pilote, [switch]$SansVerifier)
+param([string]$Pilote, [switch]$SansVerifier, [switch]$Ecriture)     # -Ecriture : essais de l'ecriture a la place de ceux de la lecture
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot; $root = Split-Path (Split-Path $here); $t = Join-Path $env:SystemDrive 'rfsd-essai'
 New-Item -ItemType Directory -Force $t | Out-Null
@@ -75,6 +75,16 @@ function Cas($type, $attributs) {
     Note "  type $type, attributs $attributs : lettre '$(if ([int]$p.DriveLetter) { $p.DriveLetter })', cachee $($p.IsHidden), sans lettre $($p.NoDefaultDriveLetter), volume $($p.AccessPaths -join ' ')"
     Detache $d
 }
+if ($Ecriture) {
+    $null = New-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters -Force
+    $null = New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters WritingSupport -PropertyType DWord -Value 1 -Force
+    $o = Lance 'sc.exe' @('start', 'rfsd')
+    if ($LASTEXITCODE) { $o; throw 'Le pilote ne se charge pas' }
+    . "$here\ecriture.ps1"
+    Note "FIN : $script:reussis reussis, $script:echecs en echec"
+    exit [int]($script:echecs -gt 0)
+}
+
 Note '[temoin] sans le pilote'
 foreach ($type in 'windows', 'linux') { foreach ($a in '0', '8000000000000000', '4000000000000000') { Cas $type $a } }
 
