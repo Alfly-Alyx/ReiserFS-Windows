@@ -1,7 +1,8 @@
 /*
  * urfsd.dll : module que chkdsk et format chargent pour un volume RFSD.
  * Windows forme le nom du module avec "U" suivi du systeme de fichiers annonce par le driver.
- * Le travail est fait par reiserfsck.exe et mkreiserfs.exe, places dans le meme dossier.
+ * Le travail est fait par reiserfsck.exe et mkreiserfs.exe, dans le dossier note dans
+ * HKLM\SOFTWARE\rfsd (valeur Dossier) ou, a defaut, dans celui de cette DLL.
  *
  * Interface non documentee par Microsoft, relevee sur chkdsk.exe et format.com de
  * Windows 10 (19045) et Windows 11 (26100) ; elle y est identique.
@@ -52,18 +53,24 @@ static BOOL valid_volume(const WCHAR *s)
 	    wcsspn(s, L"\\?.:{}-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == n;
 }
 
-/* Lance un outil du dossier de cette DLL et rend son code de sortie, ou -1. */
+/* Lance un outil et rend son code de sortie, ou -1. */
 static int run(const WCHAR *tool, const WCHAR *arguments, BOOL protect)
 {
 	WCHAR path[MAX_PATH], line[1024], *slash;
 	STARTUPINFOW si = { sizeof(si) };
 	PROCESS_INFORMATION pi;
-	DWORD code = (DWORD)-1, n = GetModuleFileNameW(self, path, MAX_PATH);
+	DWORD code = (DWORD)-1, n = sizeof(path);
 
-	if (!n || n >= MAX_PATH || !(slash = wcsrchr(path, L'\\')) ||
-	    slash + 1 - path + wcslen(tool) >= MAX_PATH)
+	if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\rfsd", L"Dossier", RRF_RT_REG_SZ, NULL, path, &n) != ERROR_SUCCESS) {
+		n = GetModuleFileNameW(self, path, MAX_PATH);
+		if (!n || n >= MAX_PATH || !(slash = wcsrchr(path, L'\\')))
+			return -1;
+		*slash = 0;
+	}
+	if (wcslen(path) + wcslen(tool) + 2 > MAX_PATH)
 		return -1;
-	wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), tool);
+	wcscat_s(path, MAX_PATH, L"\\");
+	wcscat_s(path, MAX_PATH, tool);
 	if (swprintf_s(line, _countof(line), L"\"%s\" %s", path, arguments) < 0)
 		return -1;
 	si.dwFlags = STARTF_USESTDHANDLES;
@@ -74,7 +81,7 @@ static int run(const WCHAR *tool, const WCHAR *arguments, BOOL protect)
 	if (!CreateProcessW(path, line, NULL, NULL, TRUE,
 			    (protect ? CREATE_NEW_PROCESS_GROUP : 0) | (GetConsoleWindow() ? 0 : CREATE_NO_WINDOW),
 			    NULL, NULL, &si, &pi)) {
-		say("urfsd : outil ReiserFS introuvable a cote de urfsd.dll / ReiserFS tool not found next to urfsd.dll.\r\n");
+		say("urfsd : outil ReiserFS introuvable / ReiserFS tool not found.\r\n");
 		return -1;
 	}
 	CloseHandle(pi.hThread);
