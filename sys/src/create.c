@@ -553,7 +553,9 @@ RfsdCreateFile(PRFSD_IRP_CONTEXT IrpContext, PRFSD_VCB Vcb)
                     PathName.Length -=2;
                     PathName.Buffer[PathName.Length/2] = 0;
                 } else {
-                    Status = STATUS_NOT_A_DIRECTORY;
+                    // As NTFS, robocopy relies on it: the name does not exist
+                    Status = CreateDisposition == FILE_OPEN || CreateDisposition == FILE_OVERWRITE ?
+                             STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_NAME_INVALID;
                     __leave;
                 }
             }
