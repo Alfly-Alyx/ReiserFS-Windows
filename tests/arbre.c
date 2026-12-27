@@ -42,6 +42,7 @@ typedef struct { int file; unsigned long offset, length; const char *what; } OP;
 static NODE Model[NODES];
 static NODE (*States)[NODES];
 static OP Ops[OPS + 2];
+static int SameFile;
 
 /* --- Controle de l'arbre et des tables de blocs ----------------------------------- */
 
@@ -457,6 +458,18 @@ static int random_op(int step, unsigned long limit)
             i = pick(0, 1);
             if ((int) i > 0) { dir = Model[i].parent; strcpy(name, Model[i].name); }
         }
+        if (next_random() % 4 == 0) {                   /* un nom a la place d'un autre nom du meme fichier */
+            int one, two;
+            for (one = 1; one < NODES; one++)
+                for (two = 1; two < NODES; two++)
+                    if (one != two && Model[one].alive && Model[two].alive && !Model[one].is_dir && is_same(&Model[one], &Model[two]) && next_random() % 3 == 0) {
+                        node = one;
+                        dir = Model[two].parent;
+                        strcpy(name, Model[two].name);
+                        op->what = "renommage sur le meme fichier";
+                        one = two = NODES;
+                    }
+        }
         target = find_node(Model, dir, name);
         if (Model[node].is_dir && dir != Model[node].parent && is_inside(dir, node)) expected = BAD_PARAMETER;
         else if (target && target != node && (!replace || Model[node].is_dir || Model[target].is_dir)) expected = COLLISION;
@@ -474,6 +487,7 @@ static int random_op(int step, unsigned long limit)
         status = k_remove(Model[Model[node].parent].key, Model[node].name, time);
         if (!expected && status >= 0) Model[node].alive = 0;
     }
+    if (status >= 0 && !strcmp(op->what, "renommage sur le meme fichier")) SameFile++;
     op->file = node;
     if (status != expected) {
         printf("  ECHEC  operation %d, %s : statut %08lx au lieu de %08lx\n", step, op->what, status, expected);
@@ -589,7 +603,7 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
     if (!fsck_now(fsck, "etat final")) return 1;
     log = Requests;
     log_count = RequestCount;
-    printf("  %d operations, %lu demandes au disque\n", OPS, log_count);
+    printf("  %d operations, dont %d renommages sur le meme fichier, %lu demandes au disque\n", OPS, SameFile, log_count);
 
     for (i = log_count; i-- > 0; )
         if (log[i].size) memcpy(Memory + log[i].offset, log[i].old, log[i].size);
