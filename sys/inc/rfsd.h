@@ -578,6 +578,7 @@ typedef struct _RFSD_VCB {
 #define VCB_MOUNTED             0x00000004
 #define VCB_DISMOUNT_PENDING    0x00000008
 #define VCB_READ_ONLY           0x00000010
+#define VCB_RAW_WRITTEN         0x00000020  // written through a locked volume handle
 
 #define VCB_WRITE_PROTECTED     0x10000000
 #define VCB_FLOPPY_DISK         0x20000000

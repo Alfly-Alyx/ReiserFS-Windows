@@ -175,10 +175,8 @@ RfsdDispatchRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         case IRP_MJ_READ:
             return RfsdRead(IrpContext);
 
-#if !RFSD_READ_ONLY
         case IRP_MJ_WRITE:
             return RfsdWrite(IrpContext);
-#endif // !RFSD_READ_ONLY
 
         case IRP_MJ_FLUSH_BUFFERS:
             return RfsdFlush(IrpContext);

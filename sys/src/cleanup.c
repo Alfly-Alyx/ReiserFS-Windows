@@ -30,6 +30,7 @@ RfsdCleanup (IN PRFSD_IRP_CONTEXT IrpContext)
     NTSTATUS        Status = STATUS_SUCCESS;
     PRFSD_VCB       Vcb = 0;
     BOOLEAN         VcbResourceAcquired = FALSE;
+    BOOLEAN         Dismount = FALSE;
     PFILE_OBJECT    FileObject;
     PRFSD_FCB       Fcb = 0;
     BOOLEAN         FcbResourceAcquired = FALSE;
@@ -92,6 +93,16 @@ RfsdCleanup (IN PRFSD_IRP_CONTEXT IrpContext)
                 Vcb->LockFile = NULL;
 
                 RfsdClearVpbFlag(Vcb->Vpb, VPB_LOCKED);
+            }
+
+            //
+            // Even if the tool stopped halfway, the volume must be mounted again.
+            //
+
+            if (IsFlagOn(Vcb->Flags, VCB_RAW_WRITTEN) &&
+                !IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING) &&
+                !IsFlagOn(Vcb->Flags, VCB_VOLUME_LOCKED)) {
+                Dismount = TRUE;
             }
 
             Vcb->OpenHandleCount--;
@@ -322,6 +333,11 @@ DbgBreak();
         }
         
         if (!IrpContext->ExceptionInProgress) {
+
+            if (Dismount) {
+                RfsdCheckDismount(IrpContext, Vcb, TRUE);
+            }
+
             if (Status == STATUS_PENDING) {
                 RfsdQueueRequest(IrpContext);
             } else {

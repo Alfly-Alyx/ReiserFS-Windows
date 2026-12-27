@@ -294,9 +294,7 @@ DriverEntry (
     DriverObject->MajorFunction[IRP_MJ_CREATE]              = RfsdBuildRequest;
     DriverObject->MajorFunction[IRP_MJ_CLOSE]               = RfsdBuildRequest;
     DriverObject->MajorFunction[IRP_MJ_READ]                = RfsdBuildRequest;
-#if !RFSD_READ_ONLY
     DriverObject->MajorFunction[IRP_MJ_WRITE]               = RfsdBuildRequest;
-#endif // !RFSD_READ_ONLY
 
     DriverObject->MajorFunction[IRP_MJ_FLUSH_BUFFERS]       = RfsdBuildRequest;
     DriverObject->MajorFunction[IRP_MJ_SHUTDOWN]            = RfsdBuildRequest;
