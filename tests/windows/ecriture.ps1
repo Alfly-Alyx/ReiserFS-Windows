@@ -288,3 +288,40 @@ Note '[ecriture] cliche instantane'
 Lance 'vssadmin.exe' @('create', 'shadow', "/for=$r")      # Windows accepte-t-il un cliche ?
 Detache $d
 Fsck $d 'a la fin'
+
+# Les vrais chkdsk et defrag de Windows, par les modules communs de VolFormat (interfaces pas encore definitives).
+# uraw.dll et defrag.com ne vont que sur cette machine jetable : notre installateur ne les pose jamais.
+Note '[commun] chkdsk et defrag de Windows'
+$vf = "$t\VolFormat"
+$null = Lance 'git.exe' @('clone', '-q', '-b', 'defrag', 'https://github.com/Alfly-Alyx/VolFormat', $vf)
+$null = Lance 'git.exe' @('-C', $vf, 'checkout', '-q', '01495ab9d6283ca4405114e3875a0d6402c12535')
+$ms = (& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath) + '\MSBuild\Current\Bin\amd64\MSBuild.exe'
+foreach ($projet in 'chkdsk\uraw.vcxproj', 'defrag\defrag.vcxproj') { $o = Lance $ms @("$vf\$projet", '/nologo', '/v:m', '/p:Configuration=Release', '/p:Platform=x64'); if ($LASTEXITCODE) { Note $o } }
+$sys32 = "$env:SystemRoot\System32"
+Copy-Item "$vf\build\Release\x64\uraw.dll", "$vf\build\Release\x64\defrag.com" $sys32 -Force
+$prog = "$env:ProgramFiles\rfsd"; $null = New-Item -ItemType Directory -Force $prog; Copy-Item "$outils\rfsdopt.exe" $prog
+# Les valeurs exactes de l'installateur
+$nsi = [IO.File]::ReadAllText("$root\outils\installation\rfsd.nsi")
+$autres = [regex]::Match($nsi, '!define AUTRES "([^"]*)"').Groups[1].Value
+$marques = [regex]::Match($nsi, '!define MARQUES "([^"]*)"').Groups[1].Value.Replace('${AUTRES}', $autres)
+$cle = 'HKLM:\SOFTWARE\VolFormat\Checkers\ReiserFS'; $null = New-Item $cle -Force
+Set-ItemProperty $cle Library "$sys32\urfsd.dll"; Set-ItemProperty $cle Signatures $marques
+$n = 0
+foreach ($v in [regex]::Matches($nsi, '"\$\{VERIFS\}\\ReiserFS" "(Optimize\w+)" "([^"]*)"')) { Set-ItemProperty $cle $v.Groups[1].Value $v.Groups[2].Value.Replace('$INSTDIR', $prog); $n++ }
+Verifie 'inscription lue dans l''installateur' ($n -eq 5 -and $marques -like '65588:*') "$n $marques"
+
+$r = Rattache $d; $x = $r.Substring(0, 2)
+$o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
+$o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie 'chkdsk /F /X' ($LASTEXITCODE -in 0, 1) "$LASTEXITCODE $o"
+foreach ($a in @(@('/A'), @('/O'), @())) { $o = Lance "$sys32\defrag.com" (@($x) + $a); Verifie "defrag $a" ($LASTEXITCODE -eq 0 -and $o -notmatch '0x89') "$LASTEXITCODE $o"; Note "         $o" }
+$o = Lance "$sys32\defrag.com" @($env:SystemDrive, '/A'); Verifie 'defrag d''un volume NTFS : celui de Windows' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
+Detache $d
+Fsck $d 'apres chkdsk et defrag'
+
+# Un nombre de blocs libres faux, dans le superbloc : chkdsk le signale, /F le corrige
+$f = [IO.File]::Open($d, 'Open', 'ReadWrite'); $f.Position = 1MB + 65536 + 4; $b = $f.ReadByte(); $f.Position = 1MB + 65536 + 4; $f.WriteByte($b -bxor 1); $f.Dispose()
+$r = Rattache $d; $x = $r.Substring(0, 2)
+$o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk signale l''erreur' ($LASTEXITCODE -eq 3) "$LASTEXITCODE $o"
+$o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie 'chkdsk /F /X la corrige' ($LASTEXITCODE -eq 1) "$LASTEXITCODE $o"
+Detache $d
+Fsck $d 'corrige par chkdsk'
