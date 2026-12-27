@@ -87,8 +87,6 @@ FunctionEnd
 !macro RetirerFormat
     DeleteRegKey HKLM "${FORMATS}\ReiserFS"
     DeleteRegKey /ifempty HKLM "${FORMATS}"
-    DeleteRegKey HKLM "${VERIFS}\ReiserFS"
-    DeleteRegKey /ifempty HKLM "${VERIFS}"
     DeleteRegKey /ifempty HKLM "Software\VolFormat"
 !macroend
 
@@ -104,6 +102,7 @@ Section
     File "${OUTILS}\reiserfsck.exe"
     File /oname=COPYING.txt "..\..\COPYING.TXT"
     File /oname=LICENSE-VolFormat.txt "..\volformat\LICENSE.txt"
+    File /oname=README-reiserfsprogs.txt "..\reiserfsprogs\README"     ; licence et credits des outils
     File /oname=$WINDIR\System32\urfsd.dll "${OUTILS}\urfsd.dll"
     File /oname=$WINDIR\System32\drivers\rfsd.sys "${SYS}"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -121,15 +120,17 @@ Section
     WriteRegDWORD HKLM "${DESINST}" "NoModify" 1
     WriteRegDWORD HKLM "${DESINST}" "NoRepair" 1
 
+    ; Pour chkdsk, par l'uraw.dll de VolFormat, que nous n'installons et ne modifions jamais. Meme sans VolFormat,
+    ; qui peut etre installe plus tard : la cle est sans effet en attendant.
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "Library" "$WINDIR\System32\urfsd.dll"
+    WriteRegStr HKLM "${VERIFS}\ReiserFS" "Signatures" "${MARQUES}"
+
     ; ReiserFS n'est ajoute a VolFormat que si VolFormat est la.
     Call VolFormat
     ${If} $2 == ""
         WriteRegStr HKLM "${FORMATS}\ReiserFS" "Library" "$WINDIR\System32\urfsd.dll"
         WriteRegStr HKLM "${FORMATS}\ReiserFS" "BlockSizes" "4096"
         WriteRegDWORD HKLM "${FORMATS}\ReiserFS" "LabelMax" 16
-        ; Pour chkdsk, par l'uraw.dll de VolFormat, que nous n'installons et ne modifions jamais.
-        WriteRegStr HKLM "${VERIFS}\ReiserFS" "Library" "$WINDIR\System32\urfsd.dll"
-        WriteRegStr HKLM "${VERIFS}\ReiserFS" "Signatures" "${MARQUES}"
     ${Else}
         !insertmacro RetirerFormat
         DetailPrint "$(VF_ECHEC)"
@@ -203,8 +204,12 @@ Section "Uninstall"
     Delete "$INSTDIR\reiserfsck.exe"
     Delete "$INSTDIR\COPYING.txt"
     Delete "$INSTDIR\LICENSE-VolFormat.txt"
+    Delete "$INSTDIR\README-reiserfsprogs.txt"
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
+    ; Seulement nos cles : celles des autres drivers restent.
+    DeleteRegKey HKLM "${VERIFS}\ReiserFS"
+    DeleteRegKey /ifempty HKLM "${VERIFS}"
     !insertmacro RetirerFormat
     DeleteRegKey HKLM "Software\${NOM}"
     DeleteRegKey HKLM "${DESINST}"

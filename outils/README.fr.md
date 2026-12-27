@@ -45,7 +45,7 @@ L'interface n'est pas documentée par Microsoft. Elle a été relevée sur Windo
 | `BlockSizes` (REG_SZ) | `4096` |
 | `LabelMax` (REG_DWORD) | `16` |
 
-Pour `chkdsk`, l'installateur écrit aussi `Library` et `Signatures` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. Il n'installe et ne modifie jamais `uraw.dll`.
+Pour `chkdsk`, l'installateur écrit aussi `Library` et `Signatures` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. Il le fait même sans VolFormat, qui peut être installé plus tard. Il n'installe et ne modifie jamais `uraw.dll`.
 
 - Le volume doit faire au moins 33 Mio : le journal en prend 32.
 - Sans l'option de formatage rapide, tout le volume est d'abord rempli de zéros.

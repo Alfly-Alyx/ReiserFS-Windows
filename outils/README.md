@@ -27,7 +27,7 @@ Build with `pwsh outils/windows/build.ps1`. `mkreiserfs` erases the target. `--c
 | `BlockSizes` (REG_SZ) | `4096` |
 | `LabelMax` (REG_DWORD) | `16` |
 
-For `chkdsk`, the installer also writes `Library` and `Signatures` in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. It never installs or changes `uraw.dll`.
+For `chkdsk`, the installer also writes `Library` and `Signatures` in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. It does so even without VolFormat, which may be installed later. It never installs or changes `uraw.dll`.
 
 ## Tests
 
