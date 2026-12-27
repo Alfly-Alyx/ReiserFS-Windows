@@ -1,0 +1,55 @@
+"""Abime expres une image ReiserFS d'essai.  Usage : abimer.py IMAGE DEBUT feuille|etat|journal
+DEBUT : position du volume dans l'image, en octets."""
+import struct, sys
+
+f = open(sys.argv[1], 'r+b')
+start, kind = int(sys.argv[2]), sys.argv[3]
+
+
+def read(pos, n):
+    f.seek(start + pos)
+    return bytearray(f.read(n))
+
+
+def write(pos, data):
+    f.seek(start + pos)
+    f.write(data)
+
+
+SUPER = 65536
+sb = read(SUPER, 204)
+assert sb[52:58] == b'ReIsEr', 'pas du ReiserFS'
+blocks, free, root = struct.unpack_from('<III', sb)
+first, _, size = struct.unpack_from('<III', sb, 12)
+BS, = struct.unpack_from('<H', sb, 44)
+
+if kind == 'etat':              # la marque que reiserfsck laisse tant qu'il reste des erreurs
+    write(SUPER + 62, struct.pack('<H', 1))
+elif kind == 'feuille':         # un element qui sort de son bloc, au milieu de l'arbre
+    leaves = []
+
+    def walk(block):
+        b = read(block * BS, BS)
+        level, count = struct.unpack_from('<HH', b)
+        if level == 1:
+            leaves.append(block)
+            return
+        for i in range(count + 1):
+            walk(struct.unpack_from('<I', b, 24 + 16 * count + 8 * i)[0])
+
+    walk(root)
+    assert len(leaves) > 10, 'arbre trop petit'
+    block = leaves[len(leaves) // 2]
+    write(block * BS + 24 + 24 + 20, struct.pack('<H', 60000))
+    print('feuille %d, sur %d' % (block, len(leaves)))
+elif kind == 'journal':         # une transaction finie, qui designe un bloc hors du volume
+    last, offset, mount = struct.unpack('<III', read((first + size) * BS, 12))
+    desc = bytearray(BS)
+    struct.pack_into('<IIII', desc, 0, last + 1, 1, mount, blocks + 5)
+    desc[BS - 12:BS - 4] = b'ReIsErLB'
+    commit = bytearray(BS)
+    struct.pack_into('<II', commit, 0, last + 1, 1)
+    write((first + offset % size) * BS, desc)
+    write((first + (offset + 2) % size) * BS, commit)
+else:
+    sys.exit('mode inconnu')

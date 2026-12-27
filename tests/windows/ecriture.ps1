@@ -63,6 +63,7 @@ public static class Miroir {
 }
 '@
 
+. "$here\etat.ps1"
 $outils = "$t\outils"
 & "$root\outils\windows\build.ps1" -Out $outils | Out-Null
 [IO.File]::WriteAllBytes("$t\ecrit.img", (New-Object byte[] (160MB)))
@@ -277,6 +278,7 @@ foreach ($g in 1..4) {
     $c = try { [Miroir]::Relit("${r}arrache$g\", $n) } catch { "$_" }
     Verifie "arrachage ${g} : les $n fichiers finis sont intacts" ($n -gt 0 -and $c -eq '') $c
     $c = Pareil "${r}hasard1\" "$t\miroir1\"; Verifie "arrachage ${g} : les autres aussi" ($c -eq '') $c
+    Verifie "arrachage ${g} : pas signale abime" (([Etat]::Volume($r.Substring(0, 2))) -eq '0')
     Essaie "arrachage ${g} : le volume s'ecrit encore" { [IO.File]::WriteAllText("${r}apres$g", 'x') }
     Detache $d
     Fsck $d "apres l'arrachage $g"
@@ -327,3 +329,5 @@ $o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk signale l''erreur' ($LASTEXITCODE
 $o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie 'chkdsk /F /X la corrige' ($LASTEXITCODE -eq 1) "$LASTEXITCODE $o"
 Detache $d
 Fsck $d 'corrige par chkdsk'
+
+. "$here\abime.ps1"
