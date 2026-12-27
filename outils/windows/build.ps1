@@ -11,7 +11,7 @@ $flags = '/nologo', '/c', '/MP4', '/O2', '/MT', '/GS', '/guard:cf', '/W3', '/wd4
     "/FI$PSScriptRoot\win_compat.h", "/I$PSScriptRoot\compat", "/I$PSScriptRoot", "/I$src\include", "/I$src\reiserfscore",
     "/I$msvc\include", "/I$kit\Include\$ver\ucrt", "/I$kit\Include\$ver\um", "/I$kit\Include\$ver\shared"
 $sets = [ordered]@{
-    commun     = @(Get-ChildItem "$src\lib\*.c", "$src\reiserfscore\*.c" -Exclude 'xattr_acl.c', 'parse_time.c') + (Get-Item "$PSScriptRoot\win_compat.c")
+    commun     = @(Get-ChildItem "$src\lib\*.c", "$src\reiserfscore\*.c" -Exclude 'xattr_acl.c', 'parse_time.c') + (Get-Item "$PSScriptRoot\win_compat.c", "$PSScriptRoot\win_device.c")
     mkreiserfs = Get-ChildItem "$src\mkreiserfs\*.c"
     reiserfsck = Get-ChildItem "$src\fsck\*.c"
 }
@@ -26,4 +26,9 @@ foreach ($n in 'mkreiserfs', 'reiserfsck') {
         "/LIBPATH:$msvc\lib\x64" "/LIBPATH:$kit\Lib\$ver\ucrt\x64" "/LIBPATH:$kit\Lib\$ver\um\x64" kernel32.lib bcrypt.lib
     if ($LASTEXITCODE) { throw "Edition de liens impossible : $n" }
 }
-Get-Item "$Out\*.exe" | Select-Object Name, Length
+# Module charge par chkdsk et format
+& "$bin\cl.exe" /nologo /LD /O2 /MT /GS /guard:cf /W4 /utf-8 "/I$msvc\include" "/I$kit\Include\$ver\ucrt" "/I$kit\Include\$ver\um" "/I$kit\Include\$ver\shared" `
+    "$PSScriptRoot\urfsd.c" "/Fo$Out\urfsd.obj" "/Fe$Out\urfsd.dll" /link /guard:cf `
+    "/LIBPATH:$msvc\lib\x64" "/LIBPATH:$kit\Lib\$ver\ucrt\x64" "/LIBPATH:$kit\Lib\$ver\um\x64" kernel32.lib user32.lib | Where-Object { $_ -match 'error|warning' }
+if ($LASTEXITCODE) { throw 'Compilation impossible : urfsd.dll' }
+Get-Item "$Out\*.exe", "$Out\*.dll" | Select-Object Name, Length

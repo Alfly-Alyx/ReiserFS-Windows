@@ -1341,6 +1341,10 @@ int main(int argc, char *argv[])
 	data = getmem(sizeof(struct fsck_data));
 
 	file_name = parse_options(data, argc, argv);
+#ifdef _WIN32
+	/* --check replays the journal in memory and never writes to the volume */
+	win_never_write = data->mode == FSCK_CHECK;
+#endif
 
 	if (data->mode != FSCK_AUTO)
 		print_banner("reiserfsck");

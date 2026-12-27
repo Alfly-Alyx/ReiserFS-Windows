@@ -1,7 +1,7 @@
 """Essaie mkreiserfs et reiserfsck sur des images, jamais sur un disque.
 Usage : python -I test_outils.py DOSSIER_DES_OUTILS DOSSIER_DE_TRAVAIL [IMAGE_REISERFS]
 Chaque resultat est relu par lire_image.py, qui ne partage aucun code avec les outils."""
-import os, random, re, shutil, struct, subprocess, sys
+import ctypes, os, random, re, shutil, struct, subprocess, sys
 
 tools, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 real = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else None
@@ -59,8 +59,32 @@ code, _ = run('mkreiserfs', 'non.img', answer='n\n')
 check('sans confirmation, rien n est ecrit', code != 0 and not any(open('non.img', 'rb').read()))
 os.remove('non.img')
 
-print('[disques refuses]')
-for name in (r'\\.\Z:', r'\\?\Z:', '//./Z:', 'Z:', r'\\.\PhysicalDrive99', 'nul', '.'):
+def pending(image):
+    """Imite un arrachage : la racine n'est plus bonne que dans le journal, pas encore recopiee en place."""
+    with open(image, 'r+b') as f:
+        f.seek(65536)
+        sb = f.read(204)
+        root, start, _, size = struct.unpack_from('<4I', sb, 8)
+        def block(n, data=None):
+            f.seek(n * 4096)
+            return f.write(data) if data else f.read(4096)
+        header = bytearray(block(start + size))
+        last, offset, mount = struct.unpack_from('<3I', header)
+        trans = last + 1
+        desc = bytearray(4096)
+        struct.pack_into('<4I', desc, 0, trans, 1, mount, root)
+        desc[-12:-4] = b'ReIsErLB'
+        good = block(root)
+        for i, data in enumerate((bytes(desc), good, struct.pack('<2I', trans, 1).ljust(4096, b'\0'))):
+            block(start + (offset + i) % size, data)
+        block(root, random.Random(2).randbytes(4096))
+
+print('[cibles refusees]')
+# Une lettre libre, et aucune autre : ces essais ne doivent jamais viser un vrai volume.
+used = ctypes.windll.kernel32.GetLogicalDrives()
+free = next(chr(65 + i) for i in range(25, 2, -1) if not used >> i & 1)
+for name in ('\\\\.\\' + free + ':', '\\\\?\\' + free + ':', '//./' + free + ':', free + ':', free + ':\\', '\\??\\' + free + ':',
+             r'\\.\PhysicalDrive99', r'\\?\PhysicalDrive99', r'\Device\Harddisk99\DR99', r'\\.\C:\pagefile.sys', 'nul', '.'):
     check('mkreiserfs ' + name, run('mkreiserfs', '-f', '-f', name)[0] != 0)
     check('reiserfsck ' + name, run('reiserfsck', '--check', name)[0] != 0)
 
@@ -70,7 +94,17 @@ if real:
     shutil.copyfile(real, 'copie.img')
     code, text = run('reiserfsck', '--check', 'copie.img')
     check('--check', code == 0 and 'No corruptions found' in text, 'code %d' % code)
-    check('--check ne change aucun fichier', listing('copie.img')[0] == before)
+    same = lambda a, b: open(a, 'rb').read() == open(b, 'rb').read()
+    check('--check n ecrit rien', same('copie.img', real))
+    pending('copie.img')
+    shutil.copyfile('copie.img', 'avant.img')
+    code, text = run('reiserfsck', '--check', '--yes', 'copie.img')
+    check('journal en attente : --check sans erreur', code == 0 and 'No corruptions found' in text, 'code %d' % code)
+    check('journal en attente : --check n ecrit rien', same('copie.img', 'avant.img'))
+    code, _ = run('reiserfsck', '--fix-fixable', '--yes', 'copie.img')
+    check('journal en attente : --fix-fixable', code in (0, 1), 'code %d' % code)
+    check('journal en attente : tous les fichiers retrouves', listing('copie.img')[0] == before)
+    os.remove('avant.img')
     code, text = run('reiserfsck', '--rebuild-tree', '-S', 'copie.img')
     check('--rebuild-tree sur un volume sain', code in (0, 1), 'code %d' % code)
     check('aucun fichier perdu', listing('copie.img')[0] == before)
@@ -86,6 +120,8 @@ if real:
         f.write(random.Random(1).randbytes(4096))
     code, _ = run('reiserfsck', '--check', 'copie.img')
     check('racine detruite : detectee', code not in (0, 1), 'code %d' % code)
+    code, _ = run('reiserfsck', '--fix-fixable', '--yes', 'copie.img')
+    check('racine detruite : --fix-fixable renonce', code not in (0, 1), 'code %d' % code)
     code, _ = run('reiserfsck', '--rebuild-tree', 'copie.img')
     check('racine detruite : reconstruite', code in (0, 1), 'code %d' % code)
     check('racine detruite : tous les fichiers retrouves', listing('copie.img')[0] == before)

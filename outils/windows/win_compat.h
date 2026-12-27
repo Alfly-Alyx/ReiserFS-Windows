@@ -49,13 +49,25 @@ typedef unsigned int __wsum;
 #define get_unaligned(ptr) (*(ptr))
 #define put_unaligned(val, ptr) ((void)(*(ptr) = (val)))
 
-/* Fichiers : positions sur 64 bits, mode binaire, images ordinaires seulement. */
+/* Images et volumes : voir win_device.c. */
 #define off_t __int64
-#define stat _stat64
-#define fstat _fstat64
-#define lseek _lseeki64
+struct win_stat { unsigned st_mode, st_rdev, st_dev, st_ino; __int64 st_size; };
+int win_stat(const char *name, struct win_stat *st);
+int win_fstat(int fd, struct win_stat *st);
 int win_open(const char *name, int flags, ...);
+int win_close(int fd);
+int win_read(int fd, void *buffer, unsigned size);
+int win_write(int fd, const void *buffer, unsigned size);
+__int64 win_lseek(int fd, __int64 offset, int from);
+int win_fsync(int fd);
+extern int win_never_write;
+#define stat win_stat
+#define fstat win_fstat
 #define open win_open
+#define close(fd) win_close(fd)
+#define read(fd, buffer, size) win_read(fd, buffer, size)
+#define write(fd, buffer, size) win_write(fd, buffer, size)
+#define lseek(fd, offset, from) win_lseek(fd, offset, from)
 #define O_LARGEFILE 0
 #define S_IFBLK 0x6000
 #define S_IFLNK 0xA000
@@ -136,7 +148,7 @@ struct rlimit { int cur, max; };
 #define alarm(x) ((void)0)
 #define getpagesize() 4096
 #define sync() ((void)_flushall())
-#define fsync(fd) _commit(fd)
+#define fsync(fd) win_fsync(fd)
 #define getuid() 0
 #define getgid() 0
 #define ctime_r(t, buffer) (ctime_s(buffer, 26, t) ? NULL : (buffer))

@@ -6,50 +6,10 @@
 #undef vfprintf
 #undef fprintf
 #undef printf
-#undef open
 #define timeval win_timeval	/* deja defini dans win_compat.h */
 #include <windows.h>
 #undef timeval
 #include <bcrypt.h>
-
-/* Les outils n'acceptent pour l'instant que des images : jamais un disque ni un volume. */
-static int is_image(const char *name)
-{
-	struct stat st;
-	DWORD attributes;
-
-	if (!strncmp(name, "\\\\.\\", 4) || !strncmp(name, "\\\\?\\", 4) ||
-	    !strncmp(name, "//./", 4) || !strncmp(name, "//?/", 4))
-		return 0;
-	attributes = GetFileAttributesA(name);
-	if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DEVICE))
-		return 0;
-	return stat(name, &st) == 0 && S_ISREG(st.st_mode);
-}
-
-int win_open(const char *name, int flags, ...)
-{
-	if (!is_image(name)) {
-		fprintf(stderr, "'%s' n'est pas un fichier image / is not an image file.\n", name);
-		errno = EACCES;
-		return -1;
-	}
-	return _open(name, flags | _O_BINARY, _S_IREAD | _S_IWRITE);
-}
-
-unsigned long count_blocks(const char *filename, int blocksize)
-{
-	struct stat st;
-	__u64 blocks;
-
-	if (!is_image(filename) || stat(filename, &st))
-		return 0;
-	/* Comme sous Linux : multiple de 64 Kio. */
-	blocks = (__u64)st.st_size / 65536 * 65536 / blocksize;
-	if (blocks > 0xffffffffULL)
-		die("count_blocks: image too large");
-	return (unsigned long)blocks;
-}
 
 int misc_device_mounted(const char *device)
 {
