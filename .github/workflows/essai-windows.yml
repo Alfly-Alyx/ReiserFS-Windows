@@ -51,11 +51,4 @@ jobs:
       - name: Essai
         if: inputs.etape == 'essai'
         shell: powershell
-        run: ./tests/windows/essai.ps1 -Resultats "$env:RUNNER_TEMP\resultats"
-      - name: Resultats
-        if: always() && inputs.etape == 'essai'
-        uses: actions/upload-artifact@v4
-        with:
-          name: resultats
-          path: ${{ runner.temp }}/resultats
-          retention-days: 7
+        run: ./tests/windows/essai.ps1     # tout est ecrit dans le journal : aucun fichier n'est garde
