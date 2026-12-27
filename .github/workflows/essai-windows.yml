@@ -17,6 +17,7 @@ on:
 permissions:
   contents: read
   statuses: write     # surveille.ps1 note ou en est l'essai : le journal est perdu si la machine meurt
+  checks: write       # apres-arret.ps1 envoie le code de l'ecran bleu
 
 concurrency: essai-windows
 
