@@ -42,7 +42,7 @@ rfsd stays a native Windows driver: neither WinFsp nor Dokan.
 
 Written in `ajout/montage-automatique` and tried on Windows Server 2022: letter given, removed, changed, kept when plugged in again, mounting in a folder, hidden partitions and partitions without a letter respected, `mountvol /N` respected. One difference from NTFS: a Linux partition marked "no drive letter" stays invisible. Still to try: startup, offline disk, hibernation. The driver watches for new volumes. When one holds a ReiserFS super block, it asks the Windows mount manager for the next free letter. An existing letter is kept, and `mountvol /N` turns this off. No service or separate program is needed.
 
-The installer is written in `ajout/installateur`. It installs the driver, started with Windows, the tools and `urfsd.dll`. If VolFormat is missing, it downloads version 1.0 from GitHub, checks its SHA-256 and installs it without a window. If that fails, everything else is installed anyway.
+The installer is written in `integration/0.28`. It installs the driver, started with Windows, the tools and `urfsd.dll`. If VolFormat is missing, it downloads version 1.0 from GitHub, checks its SHA-256 and installs it without a window. If that fails, everything else is installed anyway.
 
 Fully tried on Windows Server 2022, as a silent installation (43 checks): with and without access to GitHub, displayed names, icon, keys, task started by hand, update, uninstallation. Windows does not unload a file system driver, so an update (exit code 3010) and an uninstallation finish at the next restart. Installing again before that restart is refused, and nothing is written. Installing the same version again needs no restart. Left for the VMs: the window itself and the restart.
 
@@ -82,7 +82,7 @@ In Windows, formatting is not done by the driver but by a program that locks the
 - `urfsd.dll`, the module that `format X: /fs:rfsd` loads. Windows builds its name from "U" followed by the file system the driver reports. Checked in the programs of Windows 10 (19045) and 11 (26100);
 - [VolFormat](https://github.com/Alfly-Alyx/VolFormat), the formatting window. Branch `ajout/volformat`: `urfsd.dll` adds ReiserFS to it, with a registry key. This branch will be a separate pull request.
 
-The Windows "Format" window is left alone: according to WinBtrfs, its list is fixed. rfsd adds nothing to the right-click menu; our attempt is kept in `ajout/menu-contextuel`. VolFormat installs its own entry.
+The Windows "Format" window is left alone: according to WinBtrfs, its list is fixed. rfsd adds nothing to the right-click menu; our attempt stays in the history of `integration/0.28` (commit b9693ae). VolFormat installs its own entry.
 
 ### 4. Repair
 

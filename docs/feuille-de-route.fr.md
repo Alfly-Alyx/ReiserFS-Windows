@@ -42,7 +42,7 @@ rfsd reste un pilote natif de Windows : ni WinFsp ni Dokan.
 
 Écrit dans la branche `ajout/montage-automatique` et essayé sous Windows Server 2022 : lettre donnée, retirée, changée, gardée au rebranchement, montage dans un dossier, partitions cachées ou sans lettre respectées, `mountvol /N` respecté. Une seule différence avec NTFS : une partition Linux « sans lettre » reste invisible. À essayer : le démarrage, le disque hors ligne, la veille prolongée. Le pilote surveille l'arrivée des volumes. Quand l'un d'eux contient un superbloc ReiserFS, il demande la prochaine lettre libre au gestionnaire de montage de Windows. Une lettre existante est gardée, et `mountvol /N` coupe cette attribution. Aucun service ni programme à part n'est nécessaire.
 
-L'installateur est écrit dans la branche `ajout/installateur`. Il installe le pilote, démarré avec Windows, les outils et `urfsd.dll`. Si VolFormat est absent, il télécharge sa version 1.0 depuis GitHub, contrôle son empreinte SHA-256 et l'installe sans fenêtre. Si cela échoue, le reste est installé quand même.
+L'installateur est écrit dans `integration/0.28`. Il installe le pilote, démarré avec Windows, les outils et `urfsd.dll`. Si VolFormat est absent, il télécharge sa version 1.0 depuis GitHub, contrôle son empreinte SHA-256 et l'installe sans fenêtre. Si cela échoue, le reste est installé quand même.
 
 Essayé en entier sous Windows Server 2022, en installation silencieuse (43 vérifications) : avec et sans accès à GitHub, noms affichés, icône, clés, tâche lancée à la main, mise à jour, désinstallation. Windows ne décharge pas un pilote de système de fichiers : une mise à jour (code de sortie 3010) et une désinstallation se terminent donc au redémarrage. Réinstaller avant ce redémarrage est refusé, sans rien écrire. Réinstaller la même version ne demande pas de redémarrer. Restent à voir dans les VM : la fenêtre elle-même et le redémarrage.
 
@@ -82,7 +82,7 @@ Sous Windows, le formatage n'est pas fait par le pilote mais par un programme qu
 - `urfsd.dll`, le module que `format X: /fs:rfsd` charge. Windows forme son nom avec « U » suivi du système de fichiers annoncé par le pilote. Vérifié dans les programmes de Windows 10 (19045) et 11 (26100) ;
 - [VolFormat](https://github.com/Alfly-Alyx/VolFormat), la fenêtre de formatage. Branche `ajout/volformat` : `urfsd.dll` lui ajoute ReiserFS, avec une clé dans le registre. Cette branche fera l'objet d'une PR à part.
 
-La fenêtre « Formater » de Windows reste à part : d'après WinBtrfs, sa liste est figée. rfsd n'ajoute pas d'entrée au clic droit ; notre essai est gardé dans la branche `ajout/menu-contextuel`. VolFormat, lui, installe la sienne.
+La fenêtre « Formater » de Windows reste à part : d'après WinBtrfs, sa liste est figée. rfsd n'ajoute pas d'entrée au clic droit ; notre essai reste dans l'historique de `integration/0.28` (commit b9693ae). VolFormat, lui, installe la sienne.
 
 ### 4. Réparation
 
