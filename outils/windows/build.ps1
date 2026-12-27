@@ -31,4 +31,9 @@ foreach ($n in 'mkreiserfs', 'reiserfsck') {
     "$PSScriptRoot\urfsd.c" "$(Split-Path $PSScriptRoot)\volformat\volume.c" "/Fo$Out\" "/Fe$Out\urfsd.dll" /link /guard:cf /export:FormatVolume `
     "/LIBPATH:$msvc\lib\x64" "/LIBPATH:$kit\Lib\$ver\ucrt\x64" "/LIBPATH:$kit\Lib\$ver\um\x64" kernel32.lib advapi32.lib ntdll.lib | Where-Object { $_ -match 'error|warning' }
 if ($LASTEXITCODE) { throw 'Compilation impossible : urfsd.dll' }
+# Optimisation : tout le travail est fait par le driver
+& "$bin\cl.exe" /nologo /O2 /MT /GS /guard:cf /W4 /wd4201 /utf-8 "/I$msvc\include" "/I$kit\Include\$ver\ucrt" "/I$kit\Include\$ver\um" "/I$kit\Include\$ver\shared" `
+    "$PSScriptRoot\rfsdopt.c" "/Fo$Out\" "/Fe$Out\rfsdopt.exe" /link /guard:cf /subsystem:console `
+    "/LIBPATH:$msvc\lib\x64" "/LIBPATH:$kit\Lib\$ver\ucrt\x64" "/LIBPATH:$kit\Lib\$ver\um\x64" kernel32.lib advapi32.lib | Where-Object { $_ -match 'error|warning' }
+if ($LASTEXITCODE) { throw 'Compilation impossible : rfsdopt.exe' }
 Get-Item "$Out\*.exe", "$Out\*.dll" | Select-Object Name, Length

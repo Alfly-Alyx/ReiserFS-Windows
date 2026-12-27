@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $complet = { param($p) $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($p) }
 $Sys, $Outils, $Sortie, $Nsis = $Sys, $Outils, $Sortie, $Nsis | ForEach-Object { & $complet $_ }
-foreach ($f in $Nsis, $Sys, "$Outils\mkreiserfs.exe", "$Outils\reiserfsck.exe", "$Outils\urfsd.dll") {
+foreach ($f in $Nsis, $Sys, "$Outils\mkreiserfs.exe", "$Outils\reiserfsck.exe", "$Outils\rfsdopt.exe", "$Outils\urfsd.dll") {
     if (-not (Test-Path $f -PathType Leaf)) { throw "Fichier absent : $f" }
 }
 New-Item -ItemType Directory -Force (Split-Path $Sortie) | Out-Null
