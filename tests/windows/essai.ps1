@@ -180,5 +180,35 @@ Verifie 'aucune lettre' (-not ($p -and [int]$p)) "$p"
 $o = Lance 'mountvol.exe' @('/E')
 Detache $d
 
+Note '[outils] chkdsk et format de Windows'
+$outils = "$t\outils"
+& "$root\outils\windows\build.ps1" -Out $outils | Out-String
+Copy-Item "$outils\urfsd.dll" "$env:SystemRoot\System32\urfsd.dll"
+$null = New-Item HKLM:\SOFTWARE\rfsd -Force; $null = New-ItemProperty HKLM:\SOFTWARE\rfsd Dossier -Value $outils -Force
+[IO.File]::WriteAllBytes("$t\grand.img", (New-Object byte[] (64MB)))
+Lance "$outils\mkreiserfs.exe" @('-f', '-f', "$t\grand.img")
+$null = Register-CimIndicationEvent -Query "SELECT * FROM Win32_ModuleLoadTrace WHERE FileName LIKE '%\\u%.dll'" -SourceIdentifier modules
+function Avec($exe, $a) {
+    Get-Event -SourceIdentifier modules -ErrorAction SilentlyContinue | Remove-Event
+    Lance $exe $a
+    Start-Sleep 2
+    $m = @(Get-Event -SourceIdentifier modules -ErrorAction SilentlyContinue | ForEach-Object { Split-Path $_.SourceEventArgs.NewEvent.FileName -Leaf } | Sort-Object -Unique)
+    $script:modules = $m
+    Note "  modules charges : $($m -join ', ')"
+}
+foreach ($type in 'linux', 'windows') {
+    Note "[outils] partition de type $type"
+    $d = Attache "$t\grand.img" @('gpt', '0', $type)
+    $l = Lettre $d
+    Note "lettre $l, systeme $([Vol]::Systeme("${l}:\")), Get-Volume : $((Get-Volume -DriveLetter $l).FileSystem) / $((Get-Volume -DriveLetter $l).FileSystemType)"
+    Avec 'chkdsk.exe' @("${l}:")
+    Verifie 'chkdsk appelle urfsd.dll' ($modules -contains 'urfsd.dll') ($modules -join ', ')
+    Avec 'chkdsk.exe' @("${l}:", '/F')
+    Avec 'cmd.exe' @('/c', "format.com ${l}: /FS:RFSD /Q /Y /V:essai")
+    Verifie 'format appelle urfsd.dll' ($modules -contains 'urfsd.dll') ($modules -join ', ')
+    Note "apres format : $([Vol]::Systeme("${l}:\"))"
+    Detache $d
+}
+
 Note "FIN : $script:reussis reussis, $script:echecs en echec"
 exit [int]($script:echecs -gt 0)

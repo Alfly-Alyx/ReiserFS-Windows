@@ -7,12 +7,13 @@ import sys
 import uuid
 import zlib
 
-SECTOR, START, SIZE = 512, 2048, 32 << 20
+SECTOR, START = 512, 2048
 image = open(sys.argv[1], "rb").read()
+SIZE = max(32 << 20, (len(image) + (3 << 20)) >> 20 << 20)
 style = sys.argv[3] if len(sys.argv) > 3 else "mbr"
 flags = int(sys.argv[4], 16) if len(sys.argv) > 4 else 0
 linux = (sys.argv[5] if len(sys.argv) > 5 else "linux") == "linux"
-assert len(image) % SECTOR == 0 and START * SECTOR + len(image) + 34 * SECTOR <= SIZE
+assert len(image) % SECTOR == 0
 disk = bytearray(SIZE)
 disk[START * SECTOR:START * SECTOR + len(image)] = image
 count, last = len(image) // SECTOR, SIZE // SECTOR - 1
@@ -35,7 +36,7 @@ disk[510:512] = b"\x55\xaa"
 
 footer = bytearray(512)
 struct.pack_into(">8sIIQI4sI4sQQHBBI", footer, 0, b"conectix", 2, 0x10000, 0xFFFFFFFFFFFFFFFF, 0, b"rfsd", 0x10000, b"Wi2k",
-                 SIZE, SIZE, SIZE // SECTOR // (4 * 17), 4, 17, 2)
+                 SIZE, SIZE, min(SIZE // SECTOR // (4 * 17), 65535), 4, 17, 2)
 footer[68:84] = uuid.uuid4().bytes
 struct.pack_into(">I", footer, 64, ~sum(footer) & 0xFFFFFFFF)
 with open(sys.argv[2], "wb") as f:
