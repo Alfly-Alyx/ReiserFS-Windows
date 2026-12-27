@@ -199,6 +199,9 @@ RfsdPrepareToUnload (IN PRFSD_IRP_CONTEXT IrpContext)
 
         // Its registration would keep the driver loaded
         RfsdStopAutoMount();
+#if RFSD_JOURNAL_WRITE
+        RfsdStopCommits();
+#endif
 
 #pragma prefast( suppress: 28175, "allowed to unload" )
         RfsdGlobal->DriverObject->DriverUnload = DriverUnload;

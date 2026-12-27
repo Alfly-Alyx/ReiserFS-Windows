@@ -112,6 +112,16 @@ RfsdFlushVolume (IN PRFSD_VCB Vcb, BOOLEAN bShutDown)
 
     CcFlushCache(&(Vcb->SectionObject), NULL, 0, &IoStatus);
 
+#if RFSD_JOURNAL_WRITE
+    {
+        NTSTATUS Status = RfsdSyncChanges(Vcb);
+
+        if (!NT_SUCCESS(Status)) {
+            return Status;
+        }
+    }
+#endif
+
     return IoStatus.Status;
 }
 
@@ -195,7 +205,8 @@ RfsdFlush (IN PRFSD_IRP_CONTEXT IrpContext)
 
         if ( IsFlagOn(Vcb->Flags, VCB_READ_ONLY) ||
              IsFlagOn(Vcb->Flags, VCB_WRITE_PROTECTED)) {
-            Status =  STATUS_SUCCESS;
+            // After a failure, what was written before is not all on the disk
+            Status = Vcb->GroupFailed ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
             __leave;
         }
 
@@ -223,9 +234,11 @@ RfsdFlush (IN PRFSD_IRP_CONTEXT IrpContext)
 
             Status = RfsdFlushFiles((PRFSD_VCB)(FcbOrVcb), FALSE);
 
+#if !RFSD_JOURNAL_WRITE
             if (NT_SUCCESS(Status)) {
                 __leave;
             }
+#endif
 
             Status = RfsdFlushVolume((PRFSD_VCB)(FcbOrVcb), FALSE);
 
@@ -236,6 +249,16 @@ RfsdFlush (IN PRFSD_IRP_CONTEXT IrpContext)
         } else if (FcbOrVcb->Identifier.Type == RFSDFCB) {
 
             Status = RfsdFlushFile((PRFSD_FCB)(FcbOrVcb));
+
+#if RFSD_JOURNAL_WRITE
+            {
+                NTSTATUS SyncStatus = RfsdSyncChanges(Vcb);
+
+                if (NT_SUCCESS(Status)) {
+                    Status = SyncStatus;
+                }
+            }
+#endif
 
             if (NT_SUCCESS(Status) && IsFlagOn(FileObject->Flags, FO_FILE_MODIFIED)) {
                 ClearFlag(FileObject->Flags, FO_FILE_MODIFIED);
@@ -252,7 +275,7 @@ RfsdFlush (IN PRFSD_IRP_CONTEXT IrpContext)
 
         if (!IrpContext->ExceptionInProgress) {
 
-            // What change.c writes is already on the physical media
+            // RfsdSyncChanges has already flushed the physical media
             if (!RFSD_JOURNAL_WRITE && Status != STATUS_PENDING && !IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
 
                 // Call the disk driver to flush the physial media.

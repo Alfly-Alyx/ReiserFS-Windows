@@ -2,6 +2,10 @@
  * Creer, agrandir, raccourcir, renommer et supprimer, au hasard, puis couper a tout moment.
  * Inclus par host.c.
  *
+ * Avec RFSD_GROUPE, les operations sont validees par groupes, a des moments choisis au hasard :
+ * le volume doit alors etre dans l'etat d'apres l'une des operations faites depuis la derniere
+ * validation. Le contenu d'un fichier change depuis peut etre en avance sur cet etat.
+ *
  * Un modele en memoire dit ce que le volume doit contenir apres chaque operation. Apres une
  * coupure, le volume doit etre exactement dans l'etat d'avant ou d'apres l'operation coupee.
  *
@@ -43,6 +47,9 @@ static NODE Model[NODES];
 static NODE (*States)[NODES];
 static OP Ops[OPS + 2];
 static int SameFile;
+static int Synced[OPS + 2];             /* derniere operation validee quand celle-ci commence */
+static int NewestStep;                  /* controle d'un groupe coupe : operations faites */
+static int ModelStep;                   /* et etat compare */
 
 /* --- Controle de l'arbre et des tables de blocs ----------------------------------- */
 
@@ -59,7 +66,8 @@ static unsigned long TreeErrorBlock;
 
 static const unsigned char *block_at(unsigned long b)
 {
-    return Memory + (unsigned __int64) k_map(b) * BlockSize;
+    const unsigned char *changed = k_changed(b);
+    return changed ? changed : Memory + (unsigned __int64) k_map(b) * BlockSize;
 }
 
 static int tree_error(unsigned long block, const char *what)
@@ -224,7 +232,26 @@ static int check_content(const NODE *n, const OP *torn, const NODE *after)
         snprintf(Why, sizeof(Why), "%s : taille %lu au lieu de %lu, statut %08lx", n->name, (unsigned long) size, n->size, status);
         return 0;
     }
-    if (n->size && memcmp(buffer, n->data, n->size)) {
+    if (n->size && memcmp(buffer, n->data, n->size) && NewestStep > ModelStep) {
+        /* Chaque octet vient de cet etat ou d'une ecriture plus recente du meme fichier */
+        static unsigned char *right;
+        int s, i;
+        if (!right) right = malloc(FILE_MAX * 2);
+        for (k = 0; k < n->size; k++) right[k] = buffer[k] == n->data[k];
+        for (s = ModelStep + 1; s <= NewestStep; s++) {
+            const unsigned char *data = n->data;
+            unsigned long size = 0;
+            for (i = 1; i < NODES; i++)
+                if (States[s][i].alive && !States[s][i].is_dir && is_same(&States[s][i], n)) { data = States[s][i].data; size = States[s][i].size; }
+            if (data == n->data) continue;
+            /* Raccourci : la fin de son dernier bloc peut deja etre a zero */
+            for (k = 0; k < n->size; k++) if (k < size ? buffer[k] == data[k] : !buffer[k]) right[k] = 1;
+        }
+        for (k = 0; k < n->size; k++) if (!right[k]) {
+            snprintf(Why, sizeof(Why), "%s : contenu faux a l'octet %lu", n->name, k);
+            return 0;
+        }
+    } else if (n->size && memcmp(buffer, n->data, n->size)) {
         for (k = 0; k < n->size; k++)
             if (buffer[k] != n->data[k] &&
                 !(torn && k >= torn->offset && k < torn->offset + torn->length && k < after->size && buffer[k] == after->data[k])) {
@@ -567,7 +594,7 @@ static int load_image(const char *image)
 
 static int fsck_now(const char *fsck, const char *when)
 {
-    int status = fsck ? run_fsck(fsck, "arbre.img") : 0;
+    int status = k_sync() < 0 ? -1 : fsck ? run_fsck(fsck, "arbre.img") : 0;
     if (status) printf("  ECHEC  reiserfsck, %s : code %d\n", when, status);
     return !status;
 }
@@ -584,15 +611,20 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
     States = malloc((OPS + 2) * sizeof(*States));
     if (!States || !check_tree("avant de commencer")) return 1;
     Step = 0;
+    FewBlocks = 512;
     if (k_start() < 0) return 1;
     allocated = Allocated;
     memcpy(States[0], Model, sizeof(Model));
     for (step = 1; step <= OPS; step++) {
         Step = Seed = step;
         if (!random_op(step, 40000)) return 1;
+        if (Grouped && next_random() % 12 == 0) {
+            if (k_sync() < 0) return 1;
+            Synced[step] = step;
+        }
         snprintf(when, sizeof(when), "operation %d, %s", step, Ops[step].what);
         if (!check_tree(when)) return 1;
-        if (Allocated != allocated) { printf("  ECHEC  %s : %ld blocs de memoire non rendus\n", when, Allocated - allocated); return 1; }
+        if ((!Grouped || Synced[step] == step) && Allocated != allocated) { printf("  ECHEC  %s : %ld blocs de memoire non rendus\n", when, Allocated - allocated); return 1; }
         memcpy(States[step], Model, sizeof(Model));
         if (!is_model(Model, States[step - 1], &Ops[step], 0, 0)) { printf("  ECHEC  %s : %s\n", when, Why); return 1; }
     }
@@ -601,6 +633,7 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
     Step = OPS + 1;
     if (k_stop() < 0 || !k_mount() || !is_model(Model, Model, &Ops[0], 0, 1)) { printf("  ECHEC  etat final : %s\n", Why); return 1; }
     if (!fsck_now(fsck, "etat final")) return 1;
+    for (step = 1; step <= OPS + 1; step++) if (!Synced[step]) Synced[step] = Synced[step - 1];
     log = Requests;
     log_count = RequestCount;
     printf("  %d operations, dont %d renommages sur le meme fichier, %lu demandes au disque\n", OPS, SameFile, log_count);
@@ -631,7 +664,16 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
 
         snprintf(when, sizeof(when), "coupure %lu, operation %d, %s", cuts[i], step, Ops[step].what ? Ops[step].what : "depart");
         if (!k_mount() || !check_tree(when)) { printf("  ECHEC  %s\n", when); return 1; }
-        if (is_model(b, a, &Ops[step], 0, i % 50 == 0)) {
+        if (Grouped) {
+            /* Du plus recent au plus ancien ; `step` lui-meme, si la validation a suivi */
+            int oldest = step ? Synced[step - 1] : 0;
+            NewestStep = step;
+            for (ModelStep = step; ModelStep >= oldest; ModelStep--)
+                if (is_model(States[ModelStep], States[ModelStep ? ModelStep - 1 : 0], &Ops[0], 0, 1)) break;
+            if (ModelStep < oldest) { printf("  ECHEC  %s : aucun etat de %d a %d (%s)\n", when, oldest, step, Why); return 1; }
+            now = States[ModelStep];
+            if (ModelStep == step) after++; else before++;
+        } else if (is_model(b, a, &Ops[step], 0, i % 50 == 0)) {
             now = b;
             after++;
         } else {
@@ -667,7 +709,7 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
                 printf("  ECHEC  reprise apres %s\n", when);
                 return 1;
             }
-            if (!is_model(now, now == a ? b : a, &Ops[step], torn, 0)) { printf("  ECHEC  reprise apres %s : %s\n", when, Why); return 1; }
+            if (Grouped ? !is_model(now, now, &Ops[0], 0, 0) : !is_model(now, now == a ? b : a, &Ops[step], torn, 0)) { printf("  ECHEC  reprise apres %s : %s\n", when, Why); return 1; }
             again++;
             if (i % (TREE_CUTS / CHECKS) == 0) {
                 if (!fsck_now(fsck, "reprise")) return 1;
@@ -675,12 +717,14 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
             }
         }
         undo_from(0);
+        NewestStep = ModelStep = 0;
     }
     printf("  %d coupures (%lu avant, %lu apres), %lu reprises, %lu controles par reiserfsck : tout est coherent\n",
         TREE_CUTS, before, after, again, fsck ? checked : 0);
     return 0;
 }
 
+#define TRY(call) if ((status = (call)) < 0) { printf("  ECHEC  %s, statut %08lx\n", #call, status); return 1; }
 /* Beaucoup de noms et de gros fichiers : l'arbre monte d'un etage, puis redescend. */
 static int check_many(const char *image, const char *fsck)
 {
@@ -698,9 +742,9 @@ static int check_many(const char *image, const char *fsck)
     start = k_free();
     height = highest = U16(Memory + 65536 + 68);
     if (k_create(root, "beaucoup", 1, 1, dir) < 0) return 1;
+    TRY(k_sync());
     memcpy(map, Memory + 65536 + 204, sizeof(map));
     ids = U16(Memory + 65536 + 48);
-#define TRY(call) if ((status = (call)) < 0) { printf("  ECHEC  %s, statut %08lx\n", #call, status); return 1; }
 #define MUST(test) if (!(test)) { printf("  ECHEC  %s\n", #test); return 1; }
     /* Assez de noms de meme r5 pour remplir plusieurs elements */
     for (turn = 0; turn < 3; turn++) {
@@ -726,6 +770,7 @@ static int check_many(const char *image, const char *fsck)
         TRY(k_remove(dir, "a", 1));
     }
 
+    TRY(k_sync());
     MUST(ids == U16(Memory + 65536 + 48) && !memcmp(map, Memory + 65536 + 204, ids * 4));       /* tous les numeros sont rendus */
 
     order = malloc(MANY * sizeof(int));
@@ -792,6 +837,16 @@ static int check_many(const char *image, const char *fsck)
         if (k_free() == 0) break;
     if (status != (long) 0xC000007F && k_free() != 0) { printf("  ECHEC  disque plein, statut %08lx\n", status); return 1; }
     if (!check_tree("disque plein") || !fsck_now(fsck, "disque plein") || k_remove(root, "plein", 12) < 0 || !check_tree("disque vide")) return 1;
+    /* Presque plein : ce qu'une operation rend sert a la suivante, meme sans validation demandee */
+    TRY(k_create(root, "bouchon", 0, 13, key));
+    for (i = 0; k_free() > 3000; i++) TRY(k_write(key[0], key[1], (unsigned __int64) i << 20, data, min(1UL << 20, (k_free() - 2900) * 4096), 13));
+    for (i = 0; i < 20; i++) {
+        TRY(k_create(root, "tour", 0, 14, key));
+        TRY(k_write(key[0], key[1], 0, data, 8 << 20, 14));
+        TRY(k_remove(root, "tour", 14));
+    }
+    TRY(k_remove(root, "bouchon", 15));
+    MUST(check_tree("presque plein"));
     if (k_stop() < 0 || !fsck_now(fsck, "fin")) return 1;
     printf("  gros fichier, trou et disque plein : corrects ; blocs libres %lu au depart, %lu a la fin\n", start, k_free());
     return 0;

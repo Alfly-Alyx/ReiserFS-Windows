@@ -909,8 +909,8 @@ RfsdGetBitmap (IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Block, OUT PRFSD_T
 }
 
 /*
- * A block freed by this transaction is not given again before the next one: until the commit,
- * it still belongs to what is on the disk.
+ * A freed block is not given again before the next commit: until then, it still belongs to
+ * what is on the disk.
  */
 NTSTATUS
 RfsdAllocateBlock (IN OUT PRFSD_TRANSACTION Transaction, OUT PULONG Block)
@@ -953,7 +953,7 @@ RfsdAllocateBlock (IN OUT PRFSD_TRANSACTION Transaction, OUT PULONG Block)
                 Bit += 7;
                 continue;
             }
-            if ((Entry->Buffer[Bit / 8] & Mask) || (Entry->Original && (Entry->Original[Bit / 8] & Mask))) {
+            if ((Entry->Buffer[Bit / 8] & Mask) || (Entry->Released && (Entry->Released[Bit / 8] & Mask))) {
                 continue;
             }
             Entry->Buffer[Bit / 8] |= Mask;
@@ -968,6 +968,9 @@ RfsdAllocateBlock (IN OUT PRFSD_TRANSACTION Transaction, OUT PULONG Block)
         if (Transaction->Count > Known) {
             Transaction->Count--;
             ExFreePool(Transaction->Entry[Transaction->Count].Buffer);
+            if (Transaction->Entry[Transaction->Count].Released) {
+                ExFreePool(Transaction->Entry[Transaction->Count].Released);
+            }
         }
     }
     return STATUS_DISK_FULL;
@@ -1001,13 +1004,15 @@ RfsdReleaseBlock (IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Block)
     if (!(Entry->Buffer[Bit / 8] & (1 << (Bit % 8)))) {
         return STATUS_FILE_CORRUPT_ERROR;       // Already free
     }
-    if (!Entry->Original) {
-        Entry->Original = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
-        if (!Entry->Original) {
+    if (!Entry->Released) {
+        Entry->Released = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
+        if (!Entry->Released) {
             return STATUS_INSUFFICIENT_RESOURCES;
         }
-        RtlCopyMemory(Entry->Original, Entry->Buffer, Vcb->BlockSize);
+        RtlZeroMemory(Entry->Released, Vcb->BlockSize);
     }
+    Entry->Released[Bit / 8] |= 1 << (Bit % 8);
+    Transaction->Released++;
     Entry->Buffer[Bit / 8] &= ~(1 << (Bit % 8));
     Entry->Dirty = TRUE;
     Sb->s_free_blocks_count++;

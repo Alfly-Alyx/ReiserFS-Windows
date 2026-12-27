@@ -17,6 +17,8 @@ Avec `-Image IMAGE`, tous les fichiers d'une vraie image ReiserFS sont aussi lus
 
 `arbre` fait 500 opérations au hasard : créer, écrire, changer la taille, renommer, déplacer, remplacer et supprimer des fichiers et des dossiers. Après chacune, il parcourt tout l'arbre et compare les blocs utilisés aux tables de blocs. Il rejoue ensuite 2500 coupures : le volume doit être exactement comme avant ou comme après l'opération coupée, et de nouvelles opérations doivent réussir. Seuls les octets d'un remplacement interrompu peuvent être mélangés. Un cinquième argument à `lecture.exe -arbre` donne un autre tirage.
 
+Les tests `arbre` et `nombreux` passent une seconde fois avec des changements groupés, comme dans le pilote : les validations viennent à des moments choisis au hasard. Après une coupure, le volume doit être exactement comme après l'une des opérations faites depuis la dernière validation. Un fichier changé depuis peut déjà avoir un contenu plus récent.
+
 Avec `-Vide VIDE`, une image vide de 256 Mo faite par `mkreiserfs`, `nombreux` crée puis supprime 20000 noms dans un dossier, des noms de même empreinte, un gros fichier avec des trous, et remplit le disque.
 
 L'image vient de `make_image.py`, écrit d'après le format décrit dans `sys/inc/reiserfs.h`. Elle ne remplace pas un essai sur une image créée par `mkreiserfs`, ni un essai du pilote dans Windows.

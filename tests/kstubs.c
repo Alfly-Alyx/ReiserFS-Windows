@@ -74,9 +74,26 @@ NTSTATUS RfsdFlushDisk(PRFSD_VCB Vcb)
     return STATUS_SUCCESS;
 }
 
+/* 0 : chaque operation est aussitot validee. 1 : elles restent groupees jusqu'a k_sync. */
+int Grouped = 0;
+
+/* La valeur du pilote, sauf sur l'image de -arbre : trop petite, elle n'aurait jamais de groupe */
+unsigned long FewBlocks = 4096;
+
+long k_sync(void) { return RfsdSyncVolume(&TestVcb); }
+static long done(long Status)
+{
+    long Sync = Grouped ? 0 : k_sync();
+    return Status < 0 ? Status : Sync < 0 ? Sync : Status;
+}
+
+/* Le bloc tel que les operations groupees l'ont laisse, ou NULL s'il est sur le disque */
+const unsigned char *k_changed(unsigned long Block) { return RfsdGroupBlock(&TestVcb, Block); }
+
 int k_mount(void)
 {
     TestVcb.JournalReady = FALSE;
+    RfsdFreeGroup(&TestVcb);
     RfsdFreeReplay(&TestVcb);
     if (TestVcb.SuperBlock)
         ExFreePool(TestVcb.SuperBlock);
@@ -125,7 +142,7 @@ unsigned long k_mtime(unsigned long DirId, unsigned long ObjectId)
 long k_write(unsigned long DirId, unsigned long ObjectId, unsigned __int64 Offset, void *Data, unsigned long Length, unsigned long Time)
 {
     RFSD_KEY_IN_MEMORY Key = { DirId, ObjectId };
-    return RfsdWriteToFile(&TestVcb, &Key, Offset, Data, Length, Time);
+    return done(RfsdWriteToFile(&TestVcb, &Key, Offset, Data, Length, Time));
 }
 
 /* Un objet est designe par les deux premiers nombres de sa cle. */
@@ -161,6 +178,7 @@ long k_create(const unsigned long *Dir, const char *Name, int IsDir, unsigned lo
 {
     RFSD_KEY_IN_MEMORY Directory = KEY_OF(Dir), Key = { 0, 0 };
     long Status = RfsdCreateObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), (BOOLEAN) IsDir, NULL, 0, Time, &Key);
+    Status = done(Status);
     Created[0] = Key.k_dir_id;
     Created[1] = Key.k_objectid;
     return Status;
@@ -170,6 +188,7 @@ long k_symlink(const unsigned long *Dir, const char *Name, const char *Target, u
 {
     RFSD_KEY_IN_MEMORY Directory = KEY_OF(Dir), Key = { 0, 0 };
     long Status = RfsdCreateObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), FALSE, Target, (ULONG) strlen(Target), Time, &Key);
+    Status = done(Status);
     Created[0] = Key.k_dir_id;
     Created[1] = Key.k_objectid;
     return Status;
@@ -178,7 +197,7 @@ long k_symlink(const unsigned long *Dir, const char *Name, const char *Target, u
 long k_hardlink(const unsigned long *Object, const unsigned long *Dir, const char *Name, int Replace, unsigned long Time)
 {
     RFSD_KEY_IN_MEMORY File = KEY_OF(Object), Directory = KEY_OF(Dir);
-    return RfsdLinkObject(&TestVcb, &File, &Directory, Name, (ULONG) strlen(Name), (BOOLEAN) Replace, Time);
+    return done(RfsdLinkObject(&TestVcb, &File, &Directory, Name, (ULONG) strlen(Name), (BOOLEAN) Replace, Time));
 }
 
 /* Le type du fichier, 0xA000 pour un lien symbolique */
@@ -192,19 +211,19 @@ unsigned long k_type(const unsigned long *Object)
 long k_remove(const unsigned long *Dir, const char *Name, unsigned long Time)
 {
     RFSD_KEY_IN_MEMORY Directory = KEY_OF(Dir);
-    return RfsdRemoveObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), Time);
+    return done(RfsdRemoveObject(&TestVcb, &Directory, Name, (ULONG) strlen(Name), Time));
 }
 
 long k_rename(const unsigned long *From, const char *Old, const unsigned long *To, const char *New, int Replace, unsigned long Time)
 {
     RFSD_KEY_IN_MEMORY A = KEY_OF(From), B = KEY_OF(To);
-    return RfsdRenameObject(&TestVcb, &A, Old, (ULONG) strlen(Old), &B, New, (ULONG) strlen(New), (BOOLEAN) Replace, Time);
+    return done(RfsdRenameObject(&TestVcb, &A, Old, (ULONG) strlen(Old), &B, New, (ULONG) strlen(New), (BOOLEAN) Replace, Time));
 }
 
 long k_resize(const unsigned long *Object, unsigned __int64 Size, unsigned long Time)
 {
     RFSD_KEY_IN_MEMORY Key = KEY_OF(Object);
-    return RfsdSetFileSize(&TestVcb, &Key, Size, Time);
+    return done(RfsdSetFileSize(&TestVcb, &Key, Size, Time));
 }
 
 /* --- Noms : les vrais create.c, memory.c et misc.c ------------------------------- */

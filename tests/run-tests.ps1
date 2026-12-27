@@ -15,7 +15,7 @@ python -I "$PSScriptRoot\make_image.py" $Out
 if ($LASTEXITCODE) { throw 'Image non creee' }
 
 $common = '/nologo', '/c', '/W3', '/wd4996', '/Zi', "/Fd$Out\test.pdb"
-$kernel = '/DRFSD_JOURNAL_WRITE=1', '/GS-', '/Gy', '/D_AMD64_', '/DAMD64', '/D_WIN64', '/D_NTSYSTEM_', '/D_WIN32_WINNT=0x0A00', '/DNTDDI_VERSION=0x0A000000',
+$kernel = '/DRFSD_JOURNAL_WRITE=1', '/DRFSD_FEW_BLOCKS=FewBlocks', '/FIseuil.h', "/I$PSScriptRoot", '/GS-', '/Gy', '/D_AMD64_', '/DAMD64', '/D_WIN64', '/D_NTSYSTEM_', '/D_WIN32_WINNT=0x0A00', '/DNTDDI_VERSION=0x0A000000',
     "/I$root\sys\inc", "/I$kit\Include\$ver\km", "/I$kit\Include\$ver\shared", "/I$kit\Include\$ver\km\crt", "/I$msvc\include"
 $user = "/I$msvc\include", "/I$kit\Include\$ver\ucrt", "/I$kit\Include\$ver\um", "/I$kit\Include\$ver\shared"
 $log = & $cl @common @kernel "/Fo$Out\" "$PSScriptRoot\kstubs.c" "$root\sys\src\rfsd.c" "$root\sys\src\rfsdblock.c" "$root\sys\src\read.c" "$root\sys\src\create.c" "$root\sys\src\memory.c" "$root\sys\src\misc.c" "$root\sys\src\journal.c" "$root\sys\src\transact.c" "$root\sys\src\tree.c" "$root\sys\src\object.c" "$root\sys\src\link.c" 2>&1
@@ -46,10 +46,22 @@ if ($Image) {
     '[arbre]'
     & "$Out\lecture.exe" -arbre $Image "$Out\attendu" $Fsck
     if ($LASTEXITCODE) { $failed += 'arbre' }
+    '[arbre, operations groupees]'
+    $env:RFSD_GROUPE = 1
+    foreach ($n in 0..2) {
+        & "$Out\lecture.exe" -arbre $Image "$Out\attendu" $Fsck $n
+        if ($LASTEXITCODE) { $failed += "arbre groupe $n" }
+    }
+    Remove-Item env:RFSD_GROUPE
     if ($Vide) {
         '[nombreux]'
         & "$Out\lecture.exe" -nombreux $Vide $Fsck
         if ($LASTEXITCODE) { $failed += 'nombreux' }
+        '[nombreux, operations groupees]'
+        $env:RFSD_GROUPE = 1
+        & "$Out\lecture.exe" -nombreux $Vide $Fsck
+        if ($LASTEXITCODE) { $failed += 'nombreux groupes' }
+        Remove-Item env:RFSD_GROUPE
     }
     Pop-Location
 }
