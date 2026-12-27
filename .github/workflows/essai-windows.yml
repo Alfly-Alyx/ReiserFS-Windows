@@ -1,5 +1,5 @@
 # Essai du pilote dans une machine Windows Server 2022 de GitHub, jetee apres usage.
-# Declenchement a la main seulement : les minutes sont decomptees du compte.
+# Declenchement a la main seulement.
 name: Essai Windows
 
 on:
@@ -45,7 +45,7 @@ jobs:
           Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Directory | ForEach-Object { "$($_.Name) : noyau $(Test-Path "$($_.FullName)\km\ntifs.h")" }
           "signature_test=$([bool]($o -band 2))" >> $env:GITHUB_ENV
           exit 0
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: inputs.etape != 'etat'
         with:
           ref: ${{ inputs.branche }}
