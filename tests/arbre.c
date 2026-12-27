@@ -15,6 +15,10 @@
 
 unsigned long k_free(void);
 void k_rewind(void);
+long k_optimize(unsigned long);
+unsigned __int64 k_total(int);
+void k_trim_freed(int);
+long k_trim(void);
 unsigned long k_links(const unsigned long *);
 long k_lookup(const unsigned long *, const char *, unsigned long *);
 long k_create(const unsigned long *, const char *, int, unsigned long, unsigned long *);
@@ -376,7 +380,17 @@ static int random_op(int step, unsigned long limit)
     if (next_random() % 2) k_rewind();
     if (step <= 5) what = 65;           /* d'abord des fichiers qui ont leur fin dans l'arbre */
 
-    if (what < 25 && next_random() % 3 == 0) {          /* lien physique, vers un fichier ou un lien symbolique */
+    if (step > 5 && next_random() % 6 == 0) {           /* quelques etapes d'optimisation : rien ne doit changer */
+        op->what = "optimisation";
+        node = 0;
+        for (i = 1 + next_random() % 6; i > 0; i--) {
+            status = k_optimize(0);
+            if (status > 0) status = k_optimize(2);
+            if (status < 0) break;
+        }
+        if (status > 0) status = 0;
+        if (status == 0 && next_random() % 4 == 0) status = k_trim();
+    } else if (what < 25 && next_random() % 3 == 0) {   /* lien physique, vers un fichier ou un lien symbolique */
         int replace = next_random() % 2;
         op->what = "lien physique";
         i = next_random() % 20 == 0 ? pick(1, 1) : pick(0, 0);
@@ -612,6 +626,7 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
     if (!States || !check_tree("avant de commencer")) return 1;
     Step = 0;
     FewBlocks = 512;
+    k_trim_freed(1);
     if (k_start() < 0) return 1;
     allocated = Allocated;
     memcpy(States[0], Model, sizeof(Model));
@@ -837,6 +852,43 @@ static int check_many(const char *image, const char *fsck)
         if (k_free() == 0) break;
     if (status != (long) 0xC000007F && k_free() != 0) { printf("  ECHEC  disque plein, statut %08lx\n", status); return 1; }
     if (!check_tree("disque plein") || !fsck_now(fsck, "disque plein") || k_remove(root, "plein", 12) < 0 || !check_tree("disque vide")) return 1;
+    /* Des fichiers ecrits a tour de role, donc en morceaux, puis remis d'un seul tenant */
+    {
+        unsigned long keys[8][2];
+        int f;
+        TRY(k_create(root, "morceaux", 1, 13, dir));
+        for (f = 0; f < 8; f++) {
+            snprintf(name, sizeof(name), "f%d", f);
+            TRY(k_create(dir, name, 0, 13, keys[f]));
+        }
+        for (i = 0; i < 300; i++)
+            for (f = 0; f < 8; f++)
+                if (i % 7 != 3 || f != 5) TRY(k_write(keys[f][0], keys[f][1], (unsigned __int64) i * 9000, data + i * 9000 + f, 9000, 13));    /* f5 a des trous */
+        for (status = k_optimize(1); status == 0; status = k_optimize(0));
+        MUST(status == 1 && k_total(0) == 8 && k_total(1) == 8);
+        printf("  8 fichiers en %lu morceaux", (unsigned long) k_total(3));
+        for (status = k_optimize(2); status == 0; status = k_optimize(0));
+        MUST(status == 1 && k_total(2) == 0 && k_total(5) == k_total(4));
+        printf(", %lu blocs deplaces", (unsigned long) k_total(5));
+        for (status = k_optimize(1); status == 0; status = k_optimize(0));
+        printf(", puis %lu morceaux\n", (unsigned long) k_total(3));
+        MUST(status == 1 && k_total(1) == 0 && k_total(3) == 8);
+        for (status = k_optimize(3); status == 0; status = k_optimize(0));
+        MUST(status == 1 && k_total(6) == k_free());
+        for (f = 0; f < 8; f++) {
+            TRY(k_read(keys[f][0], keys[f][1], 0, copy, 2700000, &size, &got));
+            MUST(size == 2700000 && got == size);
+            for (i = 0; i < 2700000; i++) MUST(copy[i] == (f == 5 && i / 9000 % 7 == 3 ? 0 : data[i + f]));
+            snprintf(name, sizeof(name), "f%d", f);
+        }
+        MUST(check_tree("defragmente") && fsck_now(fsck, "defragmente"));
+        for (f = 0; f < 8; f++) {
+            snprintf(name, sizeof(name), "f%d", f);
+            TRY(k_remove(dir, name, 13));
+        }
+        TRY(k_remove(root, "morceaux", 13));
+    }
+
     /* Presque plein : ce qu'une operation rend sert a la suivante, meme sans validation demandee */
     TRY(k_create(root, "bouchon", 0, 13, key));
     for (i = 0; k_free() > 3000; i++) TRY(k_write(key[0], key[1], (unsigned __int64) i << 20, data, min(1UL << 20, (k_free() - 2900) * 4096), 13));

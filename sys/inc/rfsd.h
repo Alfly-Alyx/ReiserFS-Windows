@@ -62,6 +62,7 @@ typedef __u16 RFSD_KEY_VERSION;
 #define	RFSD_MAX_BLOCK_LEVEL	5		// MAX_HEIGHT in Linux
 
 #include <ntdddisk.h>
+#include "rfsdopt.h"
 
 // The structures read from disk are packed in reiserfs.h.  The structures below only exist
 // in memory and contain kernel objects, so they must keep their natural alignment.
@@ -616,6 +617,9 @@ typedef struct _RFSD_VCB {
     BOOLEAN                     GroupFailed;            // The disk refused them: nothing more is written
     BOOLEAN                     DataWritten;            // Contents of files since the last flush of the disk
     BOOLEAN                     SyncOnClose;            // The disk may be unplugged at any time
+    BOOLEAN                     CanTrim;                // The disk wants to know which blocks are free
+    BOOLEAN                     TrimFreed;              // At once, as Windows does by default
+    BOOLEAN                     IsHardDisk;             // Known to be slow to go from one place to another
     
 } RFSD_VCB, *PRFSD_VCB;
 
@@ -993,6 +997,14 @@ RfsdWriteDisk(
          IN ULONGLONG       Offset,
          IN ULONG           Size,
          IN PVOID           Buffer);
+
+typedef struct _RFSD_RUN {
+    ULONG   Block;
+    ULONG   Count;
+} RFSD_RUN, *PRFSD_RUN;
+
+NTSTATUS
+RfsdTrimDisk (IN PRFSD_VCB Vcb, IN PRFSD_RUN Runs, IN ULONG Count);
 
 NTSTATUS
 RfsdFlushDisk(IN PRFSD_VCB Vcb);
@@ -2056,6 +2068,9 @@ VOID
 RfsdFreeGroup (IN PRFSD_VCB Vcb);
 
 NTSTATUS
+RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize);
+
+NTSTATUS
 RfsdStartWriting (IN PRFSD_VCB Vcb);
 
 NTSTATUS
@@ -2162,6 +2177,19 @@ RfsdReleaseBlock (
         IN OUT PRFSD_TRANSACTION    Transaction,
         IN ULONG                    Block);
 
+NTSTATUS
+RfsdFindFreeBlocks (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN ULONG                    Count,
+        OUT PULONG                  Block);
+
+//
+// Optimize.c
+//
+
+NTSTATUS
+RfsdOptimizeFiles (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize);
+
 //
 // Object.c
 //
@@ -2259,6 +2287,9 @@ RfsdStopCommits (VOID);
 
 NTSTATUS
 RfsdSyncChanges (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext);
 
 VOID
 RfsdAllowWriting (IN PRFSD_VCB Vcb);
