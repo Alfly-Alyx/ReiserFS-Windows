@@ -140,7 +140,7 @@ foreach ($x in @('relatif', 'Makefile', $false), @('absolu', '\usr\share\doc', $
 }
 $o = Lance 'cmd.exe' @('/c', "cd /d $r && dir")
 $o -split "`n" | Where-Object { $_ -match 'SYMLINK' }
-Verifie 'dir montre les liens' (($o -split "`n" | Where-Object { $_ -match '<SYMLINK' }).Count -eq 8 -and ($o -split "`n" | Where-Object { $_ -match '<SYMLINKD>' }).Count -eq 3)
+Verifie 'dir montre les liens' (($o -split "`n" | Where-Object { $_ -match '<SYMLINK>' }).Count -eq 8 -and ($o -split "`n" | Where-Object { $_ -match '<SYMLINKD>' }).Count -eq 3)
 $o = Lance 'cmd.exe' @('/c', "cd /d $r && type relatif && cd `"vers dossier`" && type dedans && type ..\makefile")
 Verifie 'depuis le dossier courant' ($o -match 'un' -and $o -match 'simple' -and $o -match 'deux') $o
 Lance 'fsutil.exe' @('reparsepoint', 'query', "${r}vers dossier")
