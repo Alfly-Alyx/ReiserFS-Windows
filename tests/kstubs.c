@@ -8,6 +8,8 @@
 void *host_alloc(size_t size);
 void  host_free(void *p);
 int   host_read(unsigned __int64 offset, void *buffer, unsigned long size);
+int   host_write(unsigned __int64 offset, const void *buffer, unsigned long size);
+void  host_flush(void);
 
 PRFSD_GLOBAL RfsdGlobal = NULL;
 static RFSD_VCB TestVcb;
@@ -59,9 +61,24 @@ NTSTATUS RfsdReadDisk(PRFSD_VCB Vcb, ULONGLONG Offset, ULONG Size, PVOID Buffer,
     return host_read(Offset, Buffer, Size) ? STATUS_SUCCESS : STATUS_END_OF_FILE;
 }
 
+NTSTATUS RfsdWriteDisk(PRFSD_VCB Vcb, ULONGLONG Offset, ULONG Size, PVOID Buffer)
+{
+    UNREFERENCED_PARAMETER(Vcb);
+    return host_write(Offset, Buffer, Size) ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
+}
+
+NTSTATUS RfsdFlushDisk(PRFSD_VCB Vcb)
+{
+    UNREFERENCED_PARAMETER(Vcb);
+    host_flush();
+    return STATUS_SUCCESS;
+}
+
 int k_mount(void)
 {
     RfsdFreeReplay(&TestVcb);
+    if (TestVcb.SuperBlock)
+        ExFreePool(TestVcb.SuperBlock);
     TestVcb.SuperBlock = RfsdLoadSuper(&TestVcb, FALSE);
     if (!TestVcb.SuperBlock || !SuperblockContainsMagicKey(TestVcb.SuperBlock))
         return 0;
@@ -90,4 +107,22 @@ long k_read(unsigned long DirId, unsigned long ObjectId, unsigned __int64 Offset
         return STATUS_OBJECT_NAME_NOT_FOUND;
     *Size = Inode.i_size;
     return RfsdReadInode(NULL, &TestVcb, &Key, &Inode, Offset, Buffer, Length, Returned);
+}
+
+long k_start(void) { return RfsdStartWriting(&TestVcb); }
+long k_stop(void)  { return RfsdStopWriting(&TestVcb); }
+int  k_state(void) { return TestVcb.SuperBlock->s_umount_state; }
+
+/* Date de modification, ou 0 si le fichier est introuvable. */
+unsigned long k_mtime(unsigned long DirId, unsigned long ObjectId)
+{
+    RFSD_KEY_IN_MEMORY Key = { DirId, ObjectId };
+    RFSD_INODE Inode;
+    return RfsdLoadInode(&TestVcb, &Key, &Inode) ? Inode.i_mtime : 0;
+}
+
+long k_write(unsigned long DirId, unsigned long ObjectId, unsigned __int64 Offset, void *Data, unsigned long Length, unsigned long Time)
+{
+    RFSD_KEY_IN_MEMORY Key = { DirId, ObjectId };
+    return RfsdOverwriteFile(&TestVcb, &Key, Offset, Data, Length, Time);
 }

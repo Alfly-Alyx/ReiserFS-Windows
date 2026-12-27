@@ -103,6 +103,9 @@
     <ClCompile Include="journal.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="transact.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="write.c">
       <Filter>Source Files</Filter>
     </ClCompile>

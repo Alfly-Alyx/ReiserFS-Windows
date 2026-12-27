@@ -6,6 +6,7 @@
  * Usage : lecture.exe DOSSIER GROUPE
  *         lecture.exe -image IMAGE DOSSIER   (dossier prepare par lire_image.py)
  *         lecture.exe -hasard DOSSIER        (arbre abime au hasard : aucun plantage permis)
+ *         lecture.exe -coupures IMAGE DOSSIER [REISERFSCK]   (ecriture arrachee a tout moment)
  */
 #include <windows.h>
 #include <stdio.h>
@@ -157,6 +158,302 @@ static int check_damaged(const char *dir)
     return 0;
 }
 
+/* --- Ecriture et coupures ------------------------------------------------------- */
+
+long k_start(void);
+long k_stop(void);
+int  k_state(void);
+unsigned long k_mtime(unsigned long, unsigned long);
+long k_write(unsigned long, unsigned long, unsigned __int64, void *, unsigned long, unsigned long);
+
+enum { SECTOR = 512, FILES = 60, WRITES = 150, CUTS = 3000, CHECKS = 40, FIRST_TIME = 2000000000 };
+
+typedef struct {                /* une ecriture recue par le disque, ou un vidage de son cache */
+    unsigned __int64 offset;
+    unsigned long size;         /* 0 : vidage */
+    unsigned char *data, *old;
+    int step;                   /* modification en cours */
+} REQUEST;
+
+typedef struct { unsigned long dir, obj, size, time; unsigned char *data; } CONTENT;
+typedef struct { int file; unsigned long offset, length; unsigned char *old, *data; } CHANGE;
+
+static REQUEST *Requests;
+static unsigned long RequestCount, RequestMax, WritesLeft = ~0UL;
+static int Step;
+
+static void add_request(unsigned __int64 offset, const void *buffer, unsigned long size)
+{
+    REQUEST *r;
+    if (RequestCount == RequestMax) {
+        RequestMax = RequestMax ? 2 * RequestMax : 4096;
+        Requests = realloc(Requests, RequestMax * sizeof(*Requests));
+        if (!Requests) ExitProcess(4);
+    }
+    r = &Requests[RequestCount++];
+    r->offset = offset;
+    r->size = size;
+    r->step = Step;
+    r->data = r->old = NULL;
+    if (size) {
+        r->data = malloc(size);
+        r->old = malloc(size);
+        if (!r->data || !r->old) ExitProcess(4);
+        memcpy(r->data, buffer, size);
+        memcpy(r->old, Memory + offset, size);
+    }
+}
+
+int host_write(unsigned __int64 offset, const void *buffer, unsigned long size)
+{
+    if (offset % SECTOR || size % SECTOR || offset + size > MemorySize) return 0;
+    if (!WritesLeft) return 0;      /* le disque a disparu */
+    WritesLeft--;
+    add_request(offset, buffer, size);
+    memcpy(Memory + offset, buffer, size);
+    return 1;
+}
+
+void host_flush(void)
+{
+    add_request(0, NULL, 0);
+}
+
+/* Remet le disque comme avant la demande `from`, et oublie la suite. */
+static void undo_from(unsigned long from)
+{
+    while (RequestCount > from) {
+        REQUEST *r = &Requests[--RequestCount];
+        if (r->size) memcpy(Memory + r->offset, r->old, r->size);
+        free(r->data);
+        free(r->old);
+    }
+}
+
+/* Une ecriture non encore videe peut manquer, ou n'etre faite que pour certains secteurs. */
+static void write_torn(const REQUEST *r)
+{
+    unsigned long s, how = next_random() % 3;
+    unsigned char *mixed;
+    if (how == 0) return;
+    mixed = malloc(r->size);
+    if (!mixed) ExitProcess(4);
+    memcpy(mixed, r->data, r->size);
+    if (how == 1)
+        for (s = 0; s < r->size; s += SECTOR)
+            if (next_random() % 2) memcpy(mixed + s, Memory + r->offset + s, SECTOR);
+    host_write(r->offset, mixed, r->size);
+    free(mixed);
+}
+
+/* Compare le disque avec ce qui est permis quand la modification `step` a ete coupee. */
+static int check_state(CONTENT *files, int count, const CHANGE *changes, int done, int step, const char *when)
+{
+    static unsigned char *buffer;
+    int i;
+    unsigned long k;
+    if (!buffer) buffer = malloc(1 << 20);
+    for (i = 0; i < count; i++) {
+        CONTENT *f = &files[i];
+        const CHANGE *c = step > done && step <= WRITES && changes[step - 1].file == i ? &changes[step - 1] : NULL;
+        unsigned __int64 size = 0;
+        unsigned long got = 0, time = k_mtime(f->dir, f->obj);
+        int is_new = c && time == FIRST_TIME + (unsigned long) step;
+        long status = k_read(f->dir, f->obj, 0, buffer, f->size, &size, &got);
+        if (status < 0 || size != f->size || got != f->size || (time != f->time && !is_new)) {
+            printf("  ECHEC  %s, modification %d : objet %lu/%lu, statut %08lx, date %lu\n", when, step, f->dir, f->obj, status, time);
+            return 0;
+        }
+        for (k = 0; k < f->size; k++) {
+            int inside = c && k >= c->offset && k < c->offset + c->length;
+            unsigned char after = inside ? c->data[k - c->offset] : f->data[k];
+            if (buffer[k] != after && (is_new || buffer[k] != f->data[k])) {
+                printf("  ECHEC  %s, modification %d : objet %lu/%lu faux a l'octet %lu\n", when, step, f->dir, f->obj, k);
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
+/* Recopie le disque en memoire dans un fichier (seuls les blocs changes), puis le fait controler. */
+static int run_fsck(const char *fsck, const char *path)
+{
+    static unsigned char *shadow;
+    static FILE *file;
+    char command[2 * MAX_PATH + 64];
+    size_t b;
+    if (!shadow) {
+        shadow = malloc(MemorySize);
+        file = fopen(path, "wb");
+        if (!shadow || !file || fwrite(Memory, 1, MemorySize, file) != MemorySize) return -1;
+        memcpy(shadow, Memory, MemorySize);
+        fclose(file);
+    } else {
+        file = fopen(path, "r+b");
+        if (!file) return -1;
+        for (b = 0; b < MemorySize; b += 4096) {
+            if (memcmp(shadow + b, Memory + b, 4096)) {
+                memcpy(shadow + b, Memory + b, 4096);
+                _fseeki64(file, b, SEEK_SET);
+                if (fwrite(Memory + b, 1, 4096, file) != 4096) return -1;
+            }
+        }
+        fclose(file);
+    }
+    snprintf(command, sizeof(command), "\"\"%s\" --check --yes \"%s\" >\"%s.txt\" 2>&1 <nul\"", fsck, path, path);
+    return system(command);
+}
+
+static int check_cuts(const char *image, const char *dir, const char *fsck)
+{
+    static CONTENT files[FILES];
+    static CHANGE changes[WRITES];
+    char path[MAX_PATH];
+    unsigned long d, o, size, seen = 0, *cuts, base, i, j, checked = 0, again = 0;
+    int count = 0, done, step;
+    long status;
+    REQUEST *log;
+    unsigned long log_count;
+    FILE *f;
+
+    /* Tout le disque en memoire */
+    f = fopen(image, "rb");
+    if (!f) return 2;
+    _fseeki64(f, 0, SEEK_END);
+    MemorySize = (size_t) _ftelli64(f);
+    rewind(f);
+    Memory = malloc(MemorySize);
+    if (!Memory || fread(Memory, 1, MemorySize, f) != MemorySize) return 2;
+    fclose(f);
+
+    /* Des fichiers au hasard */
+    snprintf(path, sizeof(path), "%s\\fichiers.txt", dir);
+    f = fopen(path, "r");
+    if (!f || !k_mount()) { printf("  ECHEC  image illisible\n"); return 2; }
+    while (fscanf(f, "%lu %lu %lu", &d, &o, &size) == 3) {
+        int slot = count < FILES ? count : (int) (next_random() % ++seen);
+        if (!size || size > 1 << 20) continue;
+        if (count < FILES) { count++; seen = count; }
+        if (slot >= FILES) continue;
+        files[slot].dir = d; files[slot].obj = o; files[slot].size = size;
+    }
+    fclose(f);
+    for (step = 0; step < count; step++) {
+        CONTENT *c = &files[step];
+        snprintf(path, sizeof(path), "%s\\%lu_%lu.bin", dir, c->dir, c->obj);
+        f = fopen(path, "rb");
+        c->data = malloc(c->size);
+        if (!f || !c->data || fread(c->data, 1, c->size, f) != c->size) return 2;
+        fclose(f);
+        c->time = k_mtime(c->dir, c->obj);
+    }
+
+    /* Les transactions doivent passer par la fin du journal et revenir au debut */
+    {
+        unsigned long *sb = (unsigned long *) (Memory + 65536), first = sb[3], length = sb[5];
+        unsigned long *header = (unsigned long *) (Memory + (unsigned __int64) (first + length) * 4096);
+        if (header[1] < length - 300) header[1] = length - 300;
+        if (!k_mount()) return 2;
+    }
+
+    /* Les modifications, d'une traite */
+    Step = 0;
+    status = k_start();
+    if (status < 0) { printf("  ECHEC  demarrage, statut %08lx\n", status); return 1; }
+    for (step = 1; step <= WRITES; step++) {
+        CHANGE *c = &changes[step - 1];
+        CONTENT *t;
+        c->file = next_random() % count;
+        t = &files[c->file];
+        c->offset = next_random() % t->size;
+        if (next_random() % 3 == 0) c->offset = t->size > 3000 ? t->size - 1 - next_random() % 3000 : 0;
+        c->length = 1 + next_random() % min(t->size - c->offset, 20000);
+        c->data = malloc(c->length);
+        c->old = malloc(c->length);
+        if (!c->data || !c->old) return 2;
+        for (i = 0; i < c->length; i++) c->data[i] = (unsigned char) next_random();
+        Step = step;
+        status = k_write(t->dir, t->obj, c->offset, c->data, c->length, FIRST_TIME + step);
+        if (status < 0) { printf("  ECHEC  objet %lu/%lu, position %lu, statut %08lx\n", t->dir, t->obj, c->offset, status); return 1; }
+    }
+    Step = WRITES + 1;
+    if (k_stop() < 0) { printf("  ECHEC  arret\n"); return 1; }
+    log = Requests;
+    log_count = RequestCount;
+    printf("  %d modifications de %d fichiers, %lu demandes au disque\n", WRITES, count, log_count);
+
+    /* Etat final, puis retour au depart */
+    if (fsck) {
+        status = run_fsck(fsck, "coupures.img");
+        if (status) { printf("  ECHEC  reiserfsck, etat final : code %ld\n", status); return 1; }
+    }
+    if (!k_mount() || k_state() != 1) { printf("  ECHEC  volume non demonte proprement\n"); return 1; }
+    for (i = log_count; i-- > 0; )
+        if (log[i].size) memcpy(Memory + log[i].offset, log[i].old, log[i].size);
+    Requests = NULL;
+    RequestCount = RequestMax = 0;
+
+    /* Les coupures, dans l'ordre */
+    cuts = malloc(CUTS * sizeof(*cuts));
+    for (i = 0; i < CUTS; i++) cuts[i] = next_random() % (log_count + 1);
+    for (i = 1; i < CUTS; i++) {
+        unsigned long c = cuts[i];
+        for (j = i; j > 0 && cuts[j - 1] > c; j--) cuts[j] = cuts[j - 1];
+        cuts[j] = c;
+    }
+    for (base = 0, done = 0, i = 0; i < CUTS; i++) {
+        unsigned long safe = cuts[i];
+        char when[64];
+
+        /* Tout ce qui precede le dernier vidage est sur le disque */
+        while (safe > 0 && log[safe - 1].size) safe--;
+        for (; base < safe; base++)
+            if (log[base].size) memcpy(Memory + log[base].offset, log[base].data, log[base].size);
+        step = cuts[i] < log_count ? log[cuts[i]].step : WRITES + 1;
+        for (; done < step - 1; done++) {
+            CHANGE *c = &changes[done];
+            memcpy(files[c->file].data + c->offset, c->data, c->length);
+            files[c->file].time = FIRST_TIME + done + 1;
+        }
+        Seed = i;
+        for (j = safe; j < cuts[i]; j++) write_torn(&log[j]);
+
+        snprintf(when, sizeof(when), "coupure %lu", cuts[i]);
+        if (!k_mount() || !check_state(files, count, changes, done, step, when)) { printf("  ECHEC  %s\n", when); return 1; }
+        if (fsck && i % (CUTS / CHECKS) == 0) {
+            status = run_fsck(fsck, "coupures.img");
+            if (status) { printf("  ECHEC  reiserfsck, %s : code %ld\n", when, status); return 1; }
+            checked++;
+        }
+
+        /* Reprise, elle-meme coupee une fois sur deux, puis reprise encore */
+        if (i % 4 == 0) {
+            Step = 0;
+            if (i % 8 == 0) {
+                WritesLeft = next_random() % 8;
+                k_start();
+                WritesLeft = ~0UL;
+                if (!k_mount() || !check_state(files, count, changes, done, step, "reprise coupee")) return 1;
+            }
+            if (k_start() < 0 || k_stop() < 0 || !k_mount() || k_state() != 1 ||
+                !check_state(files, count, changes, done, step, "reprise")) {
+                printf("  ECHEC  reprise apres %s\n", when);
+                return 1;
+            }
+            again++;
+            if (fsck && i % (CUTS / CHECKS) == 0) {
+                status = run_fsck(fsck, "coupures.img");
+                if (status) { printf("  ECHEC  reiserfsck, reprise apres %s : code %ld\n", when, status); return 1; }
+                checked++;
+            }
+        }
+        undo_from(0);
+    }
+    printf("  %d coupures, %lu reprises, %lu controles par reiserfsck : tout est coherent\n", CUTS, again, checked);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     char path[MAX_PATH], group[32];
@@ -166,6 +463,7 @@ int main(int argc, char **argv)
 
     SetUnhandledExceptionFilter(on_crash);
     if (argc == 4 && !strcmp(argv[1], "-image")) return check_image(argv[2], argv[3]);
+    if (argc >= 4 && !strcmp(argv[1], "-coupures")) return check_cuts(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
     if (argc != 3) return 2;
     if (!strcmp(argv[1], "-hasard")) return check_damaged(argv[2]);
     snprintf(path, sizeof(path), "%s\\reiserfs.img", argv[1]);

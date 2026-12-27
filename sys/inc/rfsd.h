@@ -92,6 +92,13 @@ C_ASSERT(sizeof(RFSD_DISK_NODE_REF) == 8);
 
 #define RFSD_READ_ONLY  TRUE
 
+// To build the code that changes the volume through its journal (see transact.c).
+// Nothing in the driver calls it yet.
+
+#ifndef RFSD_JOURNAL_WRITE
+#define RFSD_JOURNAL_WRITE  FALSE
+#endif
+
 // To support driver dynamics unload
 
 #define RFSD_UNLOAD     TRUE
@@ -587,6 +594,12 @@ typedef struct _RFSD_VCB {
     // Journal replayed in memory, sorted by block
     PRFSD_REPLAY                Replay;
     ULONG                       ReplayCount;
+
+    // Next transaction
+    ULONG                       JournalOffset;
+    ULONG                       JournalTransaction;     // Zero if there is no usable journal
+    ULONG                       JournalMountId;
+    BOOLEAN                     JournalReady;           // The volume can be changed
     
 } RFSD_VCB, *PRFSD_VCB;
 
@@ -945,6 +958,20 @@ RfsdReadDisk(
          IN ULONG           Size,
          IN PVOID           Buffer,
          IN BOOLEAN         bVerify  );
+
+#if RFSD_JOURNAL_WRITE
+
+NTSTATUS
+RfsdWriteDisk(
+         IN PRFSD_VCB       Vcb,
+         IN ULONGLONG       Offset,
+         IN ULONG           Size,
+         IN PVOID           Buffer);
+
+NTSTATUS
+RfsdFlushDisk(IN PRFSD_VCB Vcb);
+
+#endif // RFSD_JOURNAL_WRITE
 
 NTSTATUS 
 RfsdDiskIoControl (
@@ -1848,6 +1875,32 @@ DriverUnload (IN PDRIVER_OBJECT DriverObject);
 // Journal.c
 //
 
+#define JOURNAL_DESC_MAGIC      "ReIsErLB"
+#define JOURNAL_MAGIC_FROM_END  12          // The magic starts 12 bytes before the end
+
+typedef struct _RFSD_JOURNAL_HEADER {       // In the block that follows the circular area
+    ULONG   LastFlushedTransaction;         // Transactions up to this one are in place
+    ULONG   FirstUnflushedOffset;           // Where the next one starts
+    ULONG   MountId;
+} RFSD_JOURNAL_HEADER, *PRFSD_JOURNAL_HEADER;
+
+typedef struct _RFSD_JOURNAL_DESC {
+    ULONG   TransactionId;
+    ULONG   Length;                         // Number of logged blocks
+    ULONG   MountId;
+    ULONG   RealBlock[1];                   // Continued in the commit block
+} RFSD_JOURNAL_DESC, *PRFSD_JOURNAL_DESC;
+
+typedef struct _RFSD_JOURNAL_COMMIT {
+    ULONG   TransactionId;
+    ULONG   Length;
+    ULONG   RealBlock[1];
+} RFSD_JOURNAL_COMMIT, *PRFSD_JOURNAL_COMMIT;
+
+// Number of real blocks in the description block
+#define JOURNAL_TRANS_HALF(BlockSize) \
+    (((BlockSize) - FIELD_OFFSET(RFSD_JOURNAL_DESC, RealBlock) - JOURNAL_MAGIC_FROM_END) / sizeof(ULONG))
+
 NTSTATUS
 RfsdReplayJournal (
         IN PRFSD_VCB                Vcb,
@@ -1860,6 +1913,55 @@ RfsdMapBlock (
 
 VOID
 RfsdFreeReplay (IN PRFSD_VCB Vcb);
+
+#if RFSD_JOURNAL_WRITE
+
+//
+// Transact.c
+//
+
+#define RFSD_TRANSACTION_MAX    64      // Blocks changed together
+
+typedef struct _RFSD_TRANSACTION {
+    PRFSD_VCB   Vcb;
+    ULONG       Count;
+    ULONG       Block[RFSD_TRANSACTION_MAX];
+    PUCHAR      Buffer[RFSD_TRANSACTION_MAX];
+} RFSD_TRANSACTION, *PRFSD_TRANSACTION;
+
+NTSTATUS
+RfsdBeginTransaction (
+        IN PRFSD_VCB            Vcb,
+        OUT PRFSD_TRANSACTION   Transaction);
+
+NTSTATUS
+RfsdGetBlockToChange (
+        IN OUT PRFSD_TRANSACTION    Transaction,
+        IN ULONG                    Block,
+        OUT PUCHAR                  *Buffer);
+
+VOID
+RfsdEndTransaction (IN OUT PRFSD_TRANSACTION Transaction);
+
+NTSTATUS
+RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction);
+
+NTSTATUS
+RfsdStartWriting (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdStopWriting (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdOverwriteFile (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Key,
+        IN ULONGLONG            Offset,
+        IN PVOID                Data,
+        IN ULONG                Length,
+        IN ULONG                Time);
+
+#endif // RFSD_JOURNAL_WRITE
 
 //
 // Lock.c

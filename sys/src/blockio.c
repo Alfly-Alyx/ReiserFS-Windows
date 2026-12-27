@@ -56,6 +56,10 @@ RfsdMediaEjectControlCompletion (
 #pragma alloc_text(PAGE, RfsdReadSync)
 #pragma alloc_text(PAGE, RfsdReadDisk)
 #pragma alloc_text(PAGE, RfsdDiskIoControl)
+#if RFSD_JOURNAL_WRITE
+#pragma alloc_text(PAGE, RfsdWriteDisk)
+#pragma alloc_text(PAGE, RfsdFlushDisk)
+#endif
 #pragma alloc_text(PAGE, RfsdReadWriteBlocks)
 #pragma alloc_text(PAGE, RfsdMediaEjectControl)
 #pragma alloc_text(PAGE, RfsdDiskShutDown)
@@ -483,6 +487,74 @@ errorout:
 
     return Status;
 }
+
+#if RFSD_JOURNAL_WRITE
+
+static NTSTATUS
+RfsdSendSync (
+    IN PRFSD_VCB    Vcb,
+    IN ULONG        MajorFunction,
+    IN PVOID        Buffer,
+    IN ULONG        Length,
+    IN ULONGLONG    Offset)
+{
+    KEVENT          Event;
+    IO_STATUS_BLOCK IoStatus;
+    LARGE_INTEGER   Position;
+    NTSTATUS        Status;
+    PIRP            Irp;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Position.QuadPart = (LONGLONG) Offset;
+
+    Irp = IoBuildSynchronousFsdRequest(MajorFunction, Vcb->TargetDeviceObject,
+                                       Buffer, Length, &Position, &Event, &IoStatus);
+    if (!Irp) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Status = IoCallDriver(Vcb->TargetDeviceObject, Irp);
+    if (Status == STATUS_PENDING) {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+    return Status;
+}
+
+/* Writes whole sectors, and drops them from the cache that the reads go through. */
+NTSTATUS
+RfsdWriteDisk (
+         IN PRFSD_VCB   Vcb,
+         IN ULONGLONG   Offset,
+         IN ULONG       Size,
+         IN PVOID       Buffer)
+{
+    LARGE_INTEGER   Position;
+    NTSTATUS        Status;
+
+    PAGED_CODE();
+
+    ASSERT(Offset % SECTOR_SIZE == 0 && Size % SECTOR_SIZE == 0);
+
+    Status = RfsdSendSync(Vcb, IRP_MJ_WRITE, Buffer, Size, Offset);
+
+    Position.QuadPart = (LONGLONG) Offset;
+    if (!CcPurgeCacheSection(&Vcb->SectionObject, &Position, Size, FALSE) && NT_SUCCESS(Status)) {
+        Status = STATUS_UNSUCCESSFUL;       // Old data would still be read
+    }
+    return Status;
+}
+
+/* Returns once everything written so far is on the disk, and not only in its cache. */
+NTSTATUS
+RfsdFlushDisk (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    return RfsdSendSync(Vcb, IRP_MJ_FLUSH_BUFFERS, NULL, 0, 0);
+}
+
+#endif // RFSD_JOURNAL_WRITE
 
 NTSTATUS 
 RfsdDiskIoControl (

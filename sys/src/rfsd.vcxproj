@@ -311,6 +311,7 @@
     <ClCompile Include="rfsd.c" />
     <ClCompile Include="rfsdblock.c" />
     <ClCompile Include="shutdown.c" />
+    <ClCompile Include="transact.c" />
     <ClCompile Include="volinfo.c" />
     <ClCompile Include="write.c" />
   </ItemGroup>

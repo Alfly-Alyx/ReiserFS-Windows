@@ -15,6 +15,8 @@
 | `journal` | Same files on an unplugged volume, whose tree is only good in the journal |
 | `hasard` | 3000 randomly damaged trees must not crash the reader |
 
+With `-Image IMAGE`, every file of a real ReiserFS image is read too, and `coupures` changes 60 of its files in memory through the journal. It then replays 3000 power cuts: writes still in the disk's cache may be missing or half done, and one recovery in two is itself cut. Each time, every file must hold its old or its new contents. `-Fsck reiserfsck.exe` also checks some of these states with `reiserfsck`, on a copy. The image given is never written to.
+
 The image comes from `make_image.py`, written from the format described in `sys/inc/reiserfs.h`. It does not replace a test on an image made by `mkreiserfs`, nor a test of the driver inside Windows.
 
 ## Français
@@ -29,5 +31,7 @@ The image comes from `make_image.py`, written from the format described in `sys/
 | `abime` | Des métadonnées incohérentes ne doivent pas faire déborder la mémoire |
 | `journal` | Mêmes fichiers sur un volume arraché, dont l'arbre n'est bon que dans le journal |
 | `hasard` | 3000 arbres abîmés au hasard ne doivent pas faire planter la lecture |
+
+Avec `-Image IMAGE`, tous les fichiers d'une vraie image ReiserFS sont aussi lus, et `coupures` modifie 60 de ses fichiers en mémoire, à travers le journal. Il rejoue ensuite 3000 coupures : les écritures encore dans le cache du disque peuvent manquer ou n'être faites qu'à moitié, et une reprise sur deux est elle-même coupée. À chaque fois, chaque fichier doit avoir son ancien ou son nouveau contenu. `-Fsck reiserfsck.exe` fait aussi contrôler une partie de ces états par `reiserfsck`, sur une copie. L'image donnée n'est jamais modifiée.
 
 L'image vient de `make_image.py`, écrit d'après le format décrit dans `sys/inc/reiserfs.h`. Elle ne remplace pas un essai sur une image créée par `mkreiserfs`, ni un essai du pilote dans Windows.
