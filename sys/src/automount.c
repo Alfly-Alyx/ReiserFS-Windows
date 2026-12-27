@@ -43,6 +43,7 @@ DRIVER_NOTIFICATION_CALLBACK_ROUTINE RfsdVolumeArrival;
 IO_WORKITEM_ROUTINE RfsdAutoMountWorker;
 static NTSTATUS RfsdAssignDriveLetter(IN PUNICODE_STRING VolumeName);
 static NTSTATUS RfsdProbeVolume(IN PDEVICE_OBJECT Volume);
+static BOOLEAN RfsdRefusesLetter(IN PDEVICE_OBJECT Volume);
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(INIT, RfsdStartAutoMount)
@@ -51,6 +52,7 @@ static NTSTATUS RfsdProbeVolume(IN PDEVICE_OBJECT Volume);
 #pragma alloc_text(PAGE, RfsdAutoMountWorker)
 #pragma alloc_text(PAGE, RfsdAssignDriveLetter)
 #pragma alloc_text(PAGE, RfsdProbeVolume)
+#pragma alloc_text(PAGE, RfsdRefusesLetter)
 #endif
 
 /* FUNCTIONS ****************************************************************/
@@ -229,6 +231,24 @@ RfsdProbeVolume (IN PDEVICE_OBJECT Volume)
     return Status;
 }
 
+/*
+ * TRUE if the partition table says that the partition is hidden or gets no letter.  Windows
+ * only looks at these bits for its own types of partitions.  Linux gives the same meaning to
+ * the second one, "no-auto".
+ */
+static BOOLEAN
+RfsdRefusesLetter (IN PDEVICE_OBJECT Volume)
+{
+    PARTITION_INFORMATION_EX    Partition;
+    ULONG                       Size = sizeof(Partition);
+
+    PAGED_CODE();
+
+    return NT_SUCCESS(RfsdDiskIoControl(Volume, IOCTL_DISK_GET_PARTITION_INFO_EX, NULL, 0, &Partition, &Size)) &&
+           Partition.PartitionStyle == PARTITION_STYLE_GPT &&
+           (Partition.Gpt.Attributes & (GPT_BASIC_DATA_ATTRIBUTE_HIDDEN | GPT_BASIC_DATA_ATTRIBUTE_NO_DRIVE_LETTER)) != 0;
+}
+
 static NTSTATUS
 RfsdAssignDriveLetter (IN PUNICODE_STRING VolumeName)
 {
@@ -258,6 +278,11 @@ RfsdAssignDriveLetter (IN PUNICODE_STRING VolumeName)
 
     Status = RfsdProbeVolume(Volume);
     if (!NT_SUCCESS(Status)) {
+        goto errorout;
+    }
+
+    if (RfsdRefusesLetter(Volume)) {
+        Status = STATUS_SUCCESS;        // A letter can still be given by hand
         goto errorout;
     }
 
