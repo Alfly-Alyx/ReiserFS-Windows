@@ -9,7 +9,28 @@ function Marque($m) {
     $m = $m.Trim(); if ($m.Length -gt 130) { $m = $m.Substring(0, 130) }
     try { $null = Invoke-RestMethod -Method Post -TimeoutSec 10 -UseBasicParsing "https://api.github.com/repos/$env:GITHUB_REPOSITORY/statuses/$sha" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -Body (@{ state = 'pending'; context = "essai $env:GITHUB_RUN_ID"; description = $m } | ConvertTo-Json) } catch { }
 }
-$jeton = $env:GH_TOKEN; $env:GH_TOKEN = ''       # l'essai n'en a pas besoin
+
+# Apres un plantage, la machine redemarre et cette tache envoie le code de l'arret
+$jeton = $env:GH_TOKEN
+if ($jeton) {
+    $jeton | Set-Content "$t\jeton.txt"
+    Copy-Item "$PSScriptRoot\apres-arret.ps1" $t
+    Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Text;
+public static class Pilotes {
+  [DllImport("psapi")] static extern bool EnumDeviceDrivers(IntPtr[] b, int n, out int m);
+  [DllImport("psapi", CharSet=CharSet.Unicode)] static extern int GetDeviceDriverBaseNameW(IntPtr b, StringBuilder s, int n);
+  public static string Base(string nom) { var b = new IntPtr[4096]; int m; EnumDeviceDrivers(b, b.Length * 8, out m); for (int i = 0; i < m / 8; i++) { var s = new StringBuilder(260); GetDeviceDriverBaseNameW(b[i], s, 260); if (string.Equals(s.ToString(), nom, StringComparison.OrdinalIgnoreCase)) return b[i].ToInt64().ToString("x"); } return "0"; }
+}
+'@
+    Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl | Format-List CrashDumpEnabled, DumpFile, MinidumpDir, AutoReboot, DedicatedDumpFile | Out-String
+    Get-CimInstance Win32_PageFileUsage | Format-List Name, AllocatedBaseSize | Out-String
+    $a = New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -ExecutionPolicy Bypass -File $t\apres-arret.ps1 -Depot $env:GITHUB_REPOSITORY -Commit $sha -Titre `"essai $env:GITHUB_RUN_ID`""
+    $null = Register-ScheduledTask -TaskName 'rfsd-apres-arret' -Action $a -Trigger (New-ScheduledTaskTrigger -AtStartup) -User SYSTEM -RunLevel Highest -Force
+    Write-VolumeCache C
+}
+$tache = $false
+$env:GH_TOKEN = ''       # l'essai n'en a pas besoin
 $options = if ($Ecriture) { '-Ecriture' } else { '' }
 $p = Start-Process cmd.exe -PassThru -NoNewWindow -ArgumentList "/c powershell -NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\essai.ps1`" $options > `"$journal`" 2>&1"
 $null = $p.Handle; $env:GH_TOKEN = $jeton
@@ -21,6 +42,13 @@ while ($true) {
     if ($x) {
         [Console]::Out.Write($x); [Console]::Out.Flush(); $dernier = Get-Date
         $l = @($x -split "`r?`n" | Where-Object { $_.Trim() }); if ($l) { $ligne = $l[-1] }
+    }
+    if ($jeton -and -not $tache) {
+        $base = [Pilotes]::Base('rfsd.sys')
+        if ($base -ne '0') {
+            $base | Set-Content "$t\base.txt"; Write-VolumeCache C       # le pilote compile et l'adresse, avant tout plantage
+            $tache = $true; [Console]::Out.WriteLine("rfsd.sys a $base")
+        }
     }
     if ($ligne -ne $notee -and ((Get-Date) - $marque).TotalSeconds -ge 8) { Marque $ligne; $notee = $ligne; $marque = Get-Date }
     if ($fini) { Marque "code $($p.ExitCode) : $ligne"; exit $p.ExitCode }

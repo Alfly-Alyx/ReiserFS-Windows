@@ -6,7 +6,9 @@ $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot; $root = Split-Path (Split-Path $here); $t = Join-Path $env:SystemDrive 'rfsd-essai'
 New-Item -ItemType Directory -Force $t | Out-Null
 $script:echecs = 0; $script:reussis = 0
-function Note($m) { [Console]::Out.WriteLine(('{0:HH:mm:ss} {1}' -f (Get-Date), $m)); [Console]::Out.Flush() }
+# Ecrit sans attendre sur le disque : reste apres un plantage
+$script:direct = New-Object IO.StreamWriter((New-Object IO.FileStream("$t\direct.txt", 'Create', 'Write', 'ReadWrite', 1, 'WriteThrough'))); $script:direct.AutoFlush = $true
+function Note($m) { $l = '{0:HH:mm:ss} {1}' -f (Get-Date), $m; [Console]::Out.WriteLine($l); [Console]::Out.Flush(); $script:direct.WriteLine($l) }
 function Verifie($quoi, $ok, $detail = '') {
     if ($ok) { $script:reussis++; Note "  ok     $quoi" } else { $script:echecs++; Note "  ECHEC  $quoi $detail" }
 }
