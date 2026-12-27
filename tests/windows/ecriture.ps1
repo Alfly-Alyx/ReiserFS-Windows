@@ -299,6 +299,8 @@ $ms = (& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe
 foreach ($projet in 'chkdsk\uraw.vcxproj', 'defrag\defrag.vcxproj') { $o = Lance $ms @("$vf\$projet", '/nologo', '/v:m', '/p:Configuration=Release', '/p:Platform=x64'); if ($LASTEXITCODE) { Note $o } }
 $sys32 = "$env:SystemRoot\System32"
 Copy-Item "$vf\build\Release\x64\uraw.dll", "$vf\build\Release\x64\defrag.com" $sys32 -Force
+Copy-Item "$outils\urfsd.dll" $sys32 -Force
+$null = New-Item HKLM:\SOFTWARE\rfsd -Force; Set-ItemProperty HKLM:\SOFTWARE\rfsd Dossier $outils
 $prog = "$env:ProgramFiles\rfsd"; $null = New-Item -ItemType Directory -Force $prog; Copy-Item "$outils\rfsdopt.exe" $prog
 # Les valeurs exactes de l'installateur
 $nsi = [IO.File]::ReadAllText("$root\outils\installation\rfsd.nsi")
@@ -321,7 +323,7 @@ Fsck $d 'apres chkdsk et defrag'
 # Un nombre de blocs libres faux, dans le superbloc : chkdsk le signale, /F le corrige
 $f = [IO.File]::Open($d, 'Open', 'ReadWrite'); $f.Position = 1MB + 65536 + 4; $b = $f.ReadByte(); $f.Position = 1MB + 65536 + 4; $f.WriteByte($b -bxor 1); $f.Dispose()
 $r = Rattache $d; $x = $r.Substring(0, 2)
-$o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk signale l''erreur' ($LASTEXITCODE -eq 3) "$LASTEXITCODE $o"
+$o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk signale l''erreur' ($LASTEXITCODE -eq 3 -and $o -notmatch 'could not be loaded') "$LASTEXITCODE $o"
 $o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie 'chkdsk /F /X la corrige' ($LASTEXITCODE -eq 1) "$LASTEXITCODE $o"
 Detache $d
 Fsck $d 'corrige par chkdsk'
