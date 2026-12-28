@@ -21,11 +21,12 @@ function Trace($nom) {
 function Lit($n, $position, $longueur) { $h = [IO.File]::Open("\\.\PhysicalDrive$n", 'Open', 'Read', 'ReadWrite'); $b = New-Object byte[] $longueur; $null = $h.Seek($position, 'Begin'); $null = $h.Read($b, 0, $longueur); $h.Dispose(); , $b }
 # Combien de blocs des zones de BitLocker sont marques occupes dans les bitmaps de ReiserFS
 function Reserves { python -I "$here\reserves.py" @zones 2>&1 | Out-String }
-function Remplit($quoi) {
+# Jusqu'au bout, ou seulement les premiers fichiers : remplir prend 4 minutes
+function Remplit($quoi, $max = 400) {
     $n = 0; $null = New-Item -ItemType Directory "${r}plein"; $e = ''; $zero = New-Object byte[] 4000000
-    while ($n -lt 400) { try { $b = [Miroir]::Contenu($n); $h = [IO.File]::Create("${r}plein\p$n"); try { $h.Write($b, 0, $b.Length); $h.Write($zero, 0, 4000000) } finally { $h.Dispose() }; $n++; if ($n % 20 -eq 0) { Note "         $n fichiers" } } catch { $e = "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })"; break } }
+    while ($n -lt $max) { try { $b = [Miroir]::Contenu($n); $h = [IO.File]::Create("${r}plein\p$n"); try { $h.Write($b, 0, $b.Length); $h.Write($zero, 0, 4000000) } finally { $h.Dispose() }; $n++; if ($n % 20 -eq 0) { Note "         $n fichiers" } } catch { $e = "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })"; break } }
     $faux = 0; for ($i = 0; $i -lt $n; $i++) { $a = [IO.File]::ReadAllBytes("${r}plein\p$i"); $b = [Miroir]::Contenu($i); if ($a.Length -ne $b.Length + 4000000 -or [Convert]::ToBase64String($a, 0, $b.Length) -ne [Convert]::ToBase64String($b)) { $faux++ } }
-    Verifie "$quoi : volume rempli, tout se relit" ($n -gt 50 -and $faux -eq 0 -and $e -like '*space*') "$n fichiers, $faux faux, $e"; Note "         $n fichiers, puis : $e"
+    Verifie "$quoi : tout se relit" ($n -ge [Math]::Min($max, 50) -and $faux -eq 0 -and ($max -lt 400 -or $e -like '*space*')) "$n fichiers, $faux faux, $e"; Note "         $n fichiers, puis : $e"
     Remove-Item "${r}plein" -Recurse -Force
 }
 
@@ -66,7 +67,7 @@ if ($s -like 'FullyEncrypted*') {
     $c = Reserves; Verifie 'zones reservees par la reparation' ($c -like '50 sur 50*') $c
     $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); $c = Reserves; Verifie 'zones reservees au formatage' ($c -like '50 sur 50*') "$c $o"
     for ($i = 0; $i -lt 10 -and [Vol]::Systeme($r) -notlike '*RFSD*'; $i++) { Start-Sleep 1 }
-    Remplit 'apres formatage'
+    Remplit 'apres formatage' 20
     $o = Lance 'cmd.exe' @('/c', "echo Yes| $outils\reiserfsck.exe --rebuild-tree --quiet $x"); $k = $LASTEXITCODE; $c = Reserves; Verifie 'zones gardees par --rebuild-tree' ($k -in 0, 1 -and $c -like '50 sur 50*') "$k $c $o"
     for ($i = 0; $i -lt 10 -and [Vol]::Systeme($r) -notlike '*RFSD*'; $i++) { Start-Sleep 1 }
     Remplit 'apres --rebuild-tree'
