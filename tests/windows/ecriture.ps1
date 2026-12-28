@@ -296,12 +296,12 @@ Detache $d
 Fsck $d 'a la fin'
 } else { $d = Attache "$t\ecrit.img" @('gpt'); Detache $d }
 
-# Les vrais chkdsk et defrag de Windows, par les modules communs de VolFormat (interfaces pas encore definitives).
+# Les vrais chkdsk et defrag de Windows, par les modules communs de VolFormat, dans sa branche main.
 # uraw.dll et defrag.com ne vont que sur cette machine jetable : notre installateur ne les pose jamais.
 Note '[commun] chkdsk et defrag de Windows'
 $vf = "$t\VolFormat"
-$null = Lance 'git.exe' @('clone', '-q', '-b', 'defrag', 'https://github.com/Alfly-Alyx/VolFormat', $vf)
-$null = Lance 'git.exe' @('-C', $vf, 'checkout', '-q', '01495ab9d6283ca4405114e3875a0d6402c12535')
+$null = Lance 'git.exe' @('clone', '-q', 'https://github.com/Alfly-Alyx/VolFormat', $vf)
+$null = Lance 'git.exe' @('-C', $vf, 'checkout', '-q', '7c03c43478abc1ea729e34a908db3e7eeb9b7621')
 $ms = (& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath) + '\MSBuild\Current\Bin\amd64\MSBuild.exe'
 foreach ($projet in 'chkdsk\uraw.vcxproj', 'defrag\defrag.vcxproj') { $o = Lance $ms @("$vf\$projet", '/nologo', '/v:m', '/p:Configuration=Release', '/p:Platform=x64'); if ($LASTEXITCODE) { Note $o } }
 $sys32 = "$env:SystemRoot\System32"
