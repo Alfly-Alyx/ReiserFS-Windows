@@ -23,8 +23,10 @@ public static class Luks {
   public static uint Ferme(string nom, bool force) { uint r = LuksClose(nom, force); Erreur = Marshal.GetLastWin32Error(); return r; }
   public static string Lettre(string nom) { for (char c = 'A'; c <= 'Z'; c++) { var b = new StringBuilder(200); if (QueryDosDeviceW(c + ":", b, 200) > 0 && b.ToString() == nom) return c + ":\\"; } return ""; }
   // Volumes ouverts, d'apres le driver ; "erreur 1314" : droit absent
-  public static string Liste() { using (var h = CreateFileW(@"\\.\Rfsd", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { var b = new byte[260 * 26]; int n;
-    if (h.IsInvalid || !DeviceIoControl(h, 0x222F10, null, 0, b, b.Length, out n, IntPtr.Zero)) return "erreur " + Marshal.GetLastWin32Error(); return (n / 260).ToString(); } }
+  public static string Liste() { using (var h = CreateFileW(@"\\.\Rfsd", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { var b = new byte[300 * 26]; int n;
+    if (h.IsInvalid || !DeviceIoControl(h, 0x222F10, null, 0, b, b.Length, out n, IntPtr.Zero)) return "erreur " + Marshal.GetLastWin32Error(); Ouverts.Clear();
+    for (int i = 0; i + 300 <= n; i += 300) Ouverts.Add(BitConverter.ToUInt32(b, i) + "|" + Encoding.ASCII.GetString(b, i + 260, 40).TrimEnd('\0') + "|" + Encoding.Unicode.GetString(b, i + 132, 128).TrimEnd('\0')); return (n / 300).ToString(); } }
+  public static List<string> Ouverts = new List<string>();
   // Empreinte d'une partie du disque, telle qu'elle est ecrite
   public static string Brut(int disque, int partition, long debut, long taille) { using (var h = CreateFileW(@"\\?\GLOBALROOT\Device\Harddisk" + disque + @"\Partition" + partition, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
     if (h.IsInvalid) return "erreur " + Marshal.GetLastWin32Error(); using (var s = SHA256.Create()) { var b = new byte[1 << 20]; int n; long p, lue = taille;
@@ -104,6 +106,55 @@ foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
     [IO.File]::WriteAllLines("$src\windows-$($c.P).txt", [Luks]::Sommes($r), (New-Object Text.UTF8Encoding $false))
     $k = [Luks]::Ferme($nom, $false); Verifie "$($c.Nom) : verrouille" ($k -eq 0) "$k $([Luks]::Erreur)"
     Verifie "$($c.Nom) : l'en-tete LUKS n'a pas change" ([Luks]::Brut($n, $c.P, 0, $entete) -eq $avant)
+}
+
+# LVM : les volumes logiques de Linux dans un volume LUKS, puis des volumes LUKS dans des volumes logiques
+function Ouverts { $null = [Luks]::Liste(); foreach ($q in [Luks]::Ouverts) { $q = $q -split '\|'; for ($i = 0; $i -lt 20; $i++) { $l = [Luks]::Lettre($q[2]); if ($l) { break }; Start-Sleep -Milliseconds 250 }; [pscustomobject]@{ Droits = [int]$q[0]; Id = $q[1]; Nom = $q[2]; R = $l } } }
+function FermeTout { foreach ($o in @(Ouverts)) { $k = [Luks]::Ferme($o.Nom, $false); Verifie "$($o.R) verrouille" ($k -eq 0) "$k $([Luks]::Erreur)" }; Verifie 'plus rien d''ouvert' ([Luks]::Liste() -eq '0') }
+$mdp = [Text.Encoding]::ASCII.GetBytes('motdepasse'); $lvm = @(Get-Content "$src\lvm.txt" | ForEach-Object { , ($_ -split ' ') })
+Note '[luks] LVM dans LUKS'
+$avant = [Luks]::Brut($n, 16, 0, 270MB); $k = [Luks]::Ouvre([Luks]::Volume($n, 16), $mdp, $true); $l = @(Ouverts)
+Verifie 'LVM dans LUKS : les deux volumes ReiserFS s''ouvrent, ni l''ext4 ni l''instantane' ($k -eq 0 -and $l.Count -eq 2) "$k $([Luks]::Erreur) $([Luks]::Nom) $($l | Out-String)"
+FermeTout; Verifie 'LVM dans LUKS, lecture seule : rien n''est ecrit' ([Luks]::Brut($n, 16, 0, 270MB) -eq $avant)
+function Reconnait { $noms = @{}; foreach ($o in @(Ouverts)) { foreach ($q in 'coupe', 'fige', 'coffre', 'deux') { if (Test-Path "$src\sommes-$q.txt") { if (Pareils @([IO.File]::ReadAllLines("$src\sommes-$q.txt")) @([Luks]::Sommes($o.R))) { $noms[$q] = $o } } } }; $noms }
+$k = [Luks]::Ouvre([Luks]::Volume($n, 16), $mdp, $false); $v = Reconnait
+Verifie 'LVM dans LUKS : contenu de Linux dans les deux' ($v.coupe -and $v.fige) "$k $($v.Keys)"
+if ($v.coupe -and $v.fige) {
+    $rf = $v.fige.R; $s = $v.fige.Droits; Refuse 'volume avec un instantane : lecture seule' { [IO.File]::WriteAllText("${rf}nouveau", 'x') }; Verifie 'et le driver le dit' ($s -band 1) $s
+    [IO.File]::WriteAllLines("$src\windows-fige.txt", [Luks]::Sommes($rf), (New-Object Text.UTF8Encoding $false))
+}
+$k = [Luks]::Ouvre([Luks]::Volume($n, 16), $mdp, $false); Verifie 'LVM dans LUKS : deja ouvert, refuse une seconde fois' ($k -ne 0 -and [Luks]::Liste() -eq '2') "$k $([Luks]::Liste())"
+FermeTout
+Note '[luks] LUKS dans LVM'
+$dev = [Luks]::Volume($n, 17); $ids = @{}; $lvm | Where-Object { $_[0] -eq '17' } | ForEach-Object { $ids[$_[1]] = "$dev|$($_[2])" }
+$k = [Luks]::Ouvre($dev, $mdp, $true); Verifie 'le disque de LVM lui-meme n''est pas un volume LUKS' ($k -eq 1) $k
+$avant = [Luks]::Brut($n, 17, 0, 275MB)
+$k = [Luks]::Ouvre($ids.cheval, $mdp, $true); Verifie 'volume logique sur deux disques : refuse, avec la raison' ($k -eq 53) $k
+$k = [Luks]::Ouvre("$dev|pas-la", $mdp, $true); Verifie 'volume logique inconnu : refuse' ($k -eq 1) $k
+$k = [Luks]::Ouvre($ids.coffre, [byte[]](1, 2, 3), $true); Verifie 'LUKS dans LVM : mauvais mot de passe' ($k -eq 2) $k
+$k = [Luks]::Ouvre($ids.coffre, $mdp, $true); $k2 = [Luks]::Ouvre($ids.deux, $mdp, $true); $v = Reconnait
+Verifie 'LUKS dans LVM : deux volumes du meme disque ouverts ensemble, contenu de Linux' ($k -eq 0 -and $k2 -eq 0 -and $v.coffre -and $v.deux) "$k $k2 $([Luks]::Erreur) $($v.Keys)"
+FermeTout; Verifie 'LUKS dans LVM, lecture seule : rien n''est ecrit' ([Luks]::Brut($n, 17, 0, 275MB) -eq $avant)
+
+# Ecriture dans chacun, les deux de la partition 17 en meme temps, puis arrachage
+$quoi = @(@('coupe', [Luks]::Volume($n, 16)), @('coffre', $ids.coffre), @('deux', $ids.deux)); $graine = 40; $entete = [Luks]::Brut($n, 17, 0, 1MB)
+function OuvreLvm { foreach ($q in $quoi) { $k = [Luks]::Ouvre($q[1], $mdp, $false); if ($k) { Note "         $($q[0]) : $k $([Luks]::Erreur)" } } }
+OuvreLvm; $v = Reconnait; Verifie 'trois volumes ouverts pour ecrire' ($v.coupe -and $v.coffre -and $v.deux) "$($v.Keys)"
+if ($v.coupe -and $v.coffre -and $v.deux) {
+    $noms = @{}; foreach ($q in 'coupe', 'coffre', 'deux') { $noms[$q] = $v[$q].Id }
+    # coffre et deux : un seul volume LUKS chacun, reconnu a son volume logique ; coupe est un volume logique dans LUKS
+    foreach ($q in 'coupe', 'coffre', 'deux') { $r = $v[$q].R; $m = "$t\lvm-$q"; $null = New-Item -ItemType Directory $m, "${r}h" -Force; $graine++; Essaie "$q : operations au hasard" { Note "         $([Miroir]::Hasard("${r}h\", "$m\", $graine, 200))" } }
+    [Miroir]::Demarre($v.coffre.R, $true); Start-Sleep 3; Dismount-DiskImage $disque | Out-Null; $null = [Miroir]::Arrete(); $finis = [Miroir]::Finis
+    for ($i = 0; $i -lt 20 -and [Luks]::Liste() -ne '0'; $i++) { Start-Sleep -Milliseconds 500 }; Verifie 'arrache : tous les volumes logiques partent' ([Luks]::Liste() -eq '0') ([Luks]::Liste())
+    $n = Attache2; $dev = [Luks]::Volume($n, 17); $quoi = @(@('coupe', [Luks]::Volume($n, 16)), @('coffre', "$dev|$($noms.coffre)"), @('deux', "$dev|$($noms.deux)")); OuvreLvm; $l = @(Ouverts)
+    foreach ($q in 'coupe', 'coffre', 'deux') {
+        $o = $l | Where-Object Id -eq $noms[$q]; $r = $o.R; Verifie "$q : rouvert apres l'arrachage" $r; if (-not $r) { continue }
+        $s = Pareil "${r}h\" "$t\lvm-$q\"; Verifie "$q : relu intact" ($s -eq '') $s
+        if ($q -eq 'coffre') { $p = [Miroir]::Perdus($r, $finis); Verifie "$q : les derniers des $finis fichiers finis sont la" ($finis -gt 5 -and $p -like '0 absents et 0 faux*') $p }
+        $x = $r.Substring(0, 2); $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$q : reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
+        [IO.File]::WriteAllLines("$src\windows-$q.txt", [Luks]::Sommes($r), (New-Object Text.UTF8Encoding $false))
+    }
+    FermeTout; Verifie 'la description de LVM n''a pas change' ([Luks]::Brut($n, 17, 0, 1MB) -eq $entete)
 }
 
 Note '[luks] retrait propre du disque : Windows attend la reponse du driver'
