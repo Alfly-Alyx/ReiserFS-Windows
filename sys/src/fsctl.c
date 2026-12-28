@@ -198,6 +198,9 @@ RfsdLockVolume (IN PRFSD_IRP_CONTEXT IrpContext)
 
         IrpSp = IoGetCurrentIrpStackLocation(IrpContext->Irp);
 
+        // The programs that keep the volume open can close it now
+        FsRtlNotifyVolumeEvent(IrpSp->FileObject, FSRTL_VOLUME_LOCK);
+
 #if (_WIN32_WINNT >= 0x0500)
         CcWaitForCurrentLazyWriterActivity();
 #endif
@@ -216,6 +219,10 @@ RfsdLockVolume (IN PRFSD_IRP_CONTEXT IrpContext)
                 &Vcb->MainResource,
                 ExGetCurrentResourceThread()
                 );
+
+            if (!NT_SUCCESS(Status)) {
+                FsRtlNotifyVolumeEvent(IrpContext->FileObject, FSRTL_VOLUME_LOCK_FAILED);
+            }
         }
         
         if (!IrpContext->ExceptionInProgress) {
@@ -333,6 +340,10 @@ RfsdUnlockVolume (
                 &Vcb->MainResource,
                 ExGetCurrentResourceThread()
                 );
+
+            if (NT_SUCCESS(Status)) {
+                FsRtlNotifyVolumeEvent(IrpContext->FileObject, FSRTL_VOLUME_UNLOCK);
+            }
         }
 
         // What is mounted no longer matches the disk
@@ -674,6 +685,7 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
     DISK_GEOMETRY               DiskGeometry;
     PLIST_ENTRY                 ListEntry;
     int                         Other = 0;
+    PFILE_OBJECT                Mounted = NULL;
 
     __try {
 
@@ -856,6 +868,9 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
 #endif
 
             ClearFlag(VolumeDeviceObject->Flags, DO_DEVICE_INITIALIZING);
+
+            Mounted = Vcb->StreamObj;
+            ObReferenceObject(Mounted);
         }
 
     } __finally {
@@ -864,6 +879,11 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             ExReleaseResourceForThreadLite(
                 &RfsdGlobal->Resource,
                 ExGetCurrentResourceThread() );
+        }
+
+        if (Mounted) {
+            FsRtlNotifyVolumeEvent(Mounted, FSRTL_VOLUME_MOUNT);
+            ObDereferenceObject(Mounted);
         }
 
         if (!NT_SUCCESS(Status)) {
@@ -1048,6 +1068,7 @@ RfsdDismountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
     PDEVICE_OBJECT  DeviceObject;
     NTSTATUS        Status = STATUS_UNSUCCESSFUL;
     PRFSD_VCB       Vcb = 0;
+    PDEVICE_OBJECT  Target = NULL;
     BOOLEAN         VcbResourceAcquired = FALSE;
 
     PAGED_CODE();
@@ -1077,6 +1098,9 @@ RfsdDismountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             (Vcb->Identifier.Size == sizeof(RFSD_VCB)));
 
         ASSERT(IsMounted(Vcb));
+
+        Target = Vcb->TargetDeviceObject;
+        FsRtlNotifyVolumeEvent(IrpContext->FileObject, FSRTL_VOLUME_DISMOUNT);
 
         ExAcquireResourceExclusiveLite(
             &Vcb->MainResource,
@@ -1108,6 +1132,7 @@ RfsdDismountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         //
         if (IsFlagOn(Vcb->Flags, VCB_VOLUME_LOCKED) && Vcb->LockFile == IrpContext->FileObject) {
             InterlockedOr((LONG *) &Vcb->Flags, VCB_RAW_WRITTEN);
+            RfsdSetVpbFlag(Vcb->Vpb, VPB_DIRECT_WRITES_ALLOWED);
             Status = STATUS_SUCCESS;
             __leave;
         }
@@ -1131,6 +1156,11 @@ RfsdDismountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
                 &Vcb->MainResource,
                 ExGetCurrentResourceThread()
                 );
+        }
+
+        // What is below, such as BitLocker, is told that the volume is free
+        if (Target) {
+            FsRtlDismountComplete(Target, Status);
         }
         
         if (!IrpContext->ExceptionInProgress) {
