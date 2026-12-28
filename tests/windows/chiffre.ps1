@@ -44,9 +44,13 @@ if ($env:ETAPE -eq 'arrachage') {
     }
     # Ce que le noyau sait des objets restes : les Vpb que notre driver a donnes, et leur volume
     . "$here\noyau.ps1"; Note "         image du noyau : $([Noyau]::Image("$t\noyau.dmp"))"
-    $l = Kd @('.reload /f rfsd.sys', '.echo DEBUT', '!drvobj \Driver\veracrypt 1', '!drvobj \FileSystem\rfsd 1', '!poolfind -tag "Rfsd" -nonpaged') 140; $l | Select-Object -First 60 | ForEach-Object { Note "           $_" }
-    $v = @($l | Where-Object { $_ -match '^\s*(0x)?([0-9a-f`]{16,17})\b.*Rfsd' } | ForEach-Object { $Matches[2] } | Select-Object -Unique -First 60)
-    Kd (@('.echo DEBUT') + @($v | ForEach-Object { ".if (dwo($_) == 0x60000a) { .echo VPB $_; dt nt!_VPB $_; !devobj poi($_+10); !object poi($_+10); dt nt!_DEVICE_OBJECT poi($_+10) }" })) 100 | Select-Object -First 200 | ForEach-Object { Note "           $_" }
+    # Qui prend et rend le volume de VeraCrypt : suivi des references par Windows, sur un volume ouvert puis ferme
+    $o = Lance "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\gflags.exe" @('/ko', '/p', '/t', 'Devi'); Note "         $o"
+    $null = Ouvre $hc; Note "         $([Vol]::Systeme($r)), image $([Noyau]::Image("$t\noyau.dmp"))"
+    $l = Kd @('.reload /f rfsd.sys', '.echo DEBUT', '!object \Device\VeraCryptVolumeV') 100; $l | Select-Object -First 8 | ForEach-Object { Note "           $_" }
+    $a = $l | Where-Object { $_ -match '^(0: kd> .*)?Object: ([0-9a-f`]+)' } | ForEach-Object { $Matches[2] } | Select-Object -First 1
+    $null = Ferme; Note "         volume $a, image $([Noyau]::Image("$t\noyau.dmp"))"
+    if ($a) { Kd @('.reload /f rfsd.sys', '.echo DEBUT', "!object $a", "!devobj $a", "!obtrace $a") 100 | Select-Object -First 900 | ForEach-Object { Note "           $_" } }
     return      # le temps du diagnostic
 }
 if ($env:ETAPE -eq 'chiffre') { Parcours 'coffre en fichier' $hc }
