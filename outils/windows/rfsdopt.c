@@ -32,6 +32,7 @@ enum {  /* Codes de sortie */
 #define DEFRAG      RFSD_OPTIMIZE_DEFRAG
 #define TRIM        RFSD_OPTIMIZE_TRIM
 #define MAX_DISKS   32
+#define NO_DISK_MUTEX L"Global\\VolFormatOptimize-NoDisk"
 
 static BOOL French, Quiet;
 
@@ -88,8 +89,8 @@ static void find_disks(HANDLE volume, DISKS *disks)
     if (!DeviceIoControl(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, disks, sizeof(*disks), &size, NULL)) disks->e.NumberOfDiskExtents = 0;
 }
 
-/* Un seul programme a la fois par disque, avec le meme nom que VolFormat et son defrag ; par volume si le disque est inconnu. */
-static int lock_disks(const wchar_t *volume_name, const DISKS *disks, HANDLE *locks, DWORD *count)
+/* Un seul programme a la fois par disque, avec le meme nom que VolFormat et son defrag ; un seul nom pour tous les disques inconnus. */
+static int lock_disks(const DISKS *disks, HANDLE *locks, DWORD *count)
 {
     const VOLUME_DISK_EXTENTS *extents = &disks->e;
     SECURITY_ATTRIBUTES access = { sizeof(access) };
@@ -100,20 +101,13 @@ static int lock_disks(const wchar_t *volume_name, const DISKS *disks, HANDLE *lo
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &access.lpSecurityDescriptor, NULL)) return FAILED;
 
     for (i = 0; result == DONE && i < names; i++) {
-        wchar_t name[MAX_PATH + 64], device[MAX_PATH], *c;
-        size_t skip;
+        wchar_t name[64];
         for (j = 0; j < i && extents->Extents[j].DiskNumber != extents->Extents[i].DiskNumber; j++);
         if (j < i) continue;
         if (extents->NumberOfDiskExtents) {
             swprintf_s(name, ARRAYSIZE(name), VOLOPT_MUTEX L"%lu", extents->Extents[i].DiskNumber);
-        } else {        /* Le nom du peripherique est le meme par la lettre et par Volume{...} */
-            if (!QueryDosDeviceW(volume_name + 4, device, ARRAYSIZE(device))) {
-                result = FAILED;
-                break;
-            }
-            skip = wcsncmp(device, L"\\Device\\", 8) ? 0 : 8;
-            for (c = device; *c; c++) if (*c == L'\\') *c = L'_';
-            swprintf_s(name, ARRAYSIZE(name), VOLOPT_MUTEX L"%s", device + skip);
+        } else {
+            wcscpy_s(name, ARRAYSIZE(name), NO_DISK_MUTEX);
         }
         locks[*count] = CreateMutexW(&access, FALSE, name);
         if (!locks[*count] && GetLastError() == ERROR_ACCESS_DENIED) locks[*count] = OpenMutexW(SYNCHRONIZE, FALSE, name);
@@ -217,7 +211,7 @@ static int optimize(const wchar_t *name, ULONG action, ULONG flags)
     }
 
     find_disks(volume, &disks);
-    result = action == ANALYZE ? DONE : lock_disks(name, &disks, locks, &count);
+    result = action == ANALYZE ? DONE : lock_disks(&disks, locks, &count);
     if (result == BUSY) {
         say(L"This disk is already being optimized.\n", L"Ce disque est déjà en cours d'optimisation.\n");
     } else if (result == DONE) {
