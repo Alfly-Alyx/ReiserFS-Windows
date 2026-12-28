@@ -18,6 +18,7 @@ function Service { Get-CimInstance Win32_SystemDriver -Filter "Name='rfsd'" }
 function Image($icone) { $b = $icone.ToBitmap(); $s = New-Object Text.StringBuilder; for ($y = 0; $y -lt $b.Height; $y++) { for ($x = 0; $x -lt $b.Width; $x++) { $p = $b.GetPixel($x, $y); $null = $s.Append($(if ($p.A) { $p.ToArgb() } else { 0 })).Append(' ') } }; "$($b.Width)x$($b.Height) $s" }
 Add-Type -AssemblyName System.Drawing
 
+$menuDisque = 'HKLM:\SOFTWARE\Classes\Drive\shell\ReiserFS.Unlock'; $menuPC = 'HKCU:\SOFTWARE\Classes\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell'
 # Ce que tout passage doit laisser
 function Installe($cas) {
     foreach ($f in "$sys32\drivers\rfsd.sys", "$sys32\urfsd.dll", "$prog\mkreiserfs.exe", "$prog\reiserfsck.exe", "$prog\rfsdopt.exe", "$prog\COPYING.txt", "$prog\CREDITS-reiserfsprogs.txt", "$prog\Uninstall.exe") { if (-not (Test-Path $f)) { Verifie "$cas : fichiers" $false $f } }
@@ -30,6 +31,9 @@ function Installe($cas) {
     Verifie "$cas : pas d'editeur" ($k.GetValueNames() -notcontains 'Publisher' -and -not (Get-Item $setup).VersionInfo.CompanyName)
     Verifie "$cas : cle Checkers\ReiserFS" ((Valeur "$verifs\ReiserFS" 'Library') -eq "$sys32\urfsd.dll" -and (Valeur "$verifs\ReiserFS" 'Signatures') -like '65588:*' -and (Valeur "$verifs\ReiserFS" 'OptimizeProgram') -eq "$prog\rfsdopt.exe")
     Verifie "$cas : texte des evenements" ((Get-ItemProperty $journal -ErrorAction SilentlyContinue).EventMessageFile -like '*IoLogMsg.dll')
+    $q = "\"$sys32\rundll32.exe\" \"$sys32\urfsd.dll\",Unlock".Replace('\"', '"')
+    Verifie "$cas : menu, sur les disques" ((Valeur "$menuDisque\command" '') -eq "$q %1" -and (Valeur $menuDisque 'MUIVerb') -like '*ReiserFS') "$(Valeur "$menuDisque\command" '')"
+    Verifie "$cas : menu, sur Ce PC" ((Valeur "$menuPC\ReiserFS.Unlock\command" '') -eq $q -and (Valeur "$menuPC\ReiserFS.Unlock" 'Icon') -eq "$prog\Uninstall.exe,0") "$(Valeur "$menuPC\ReiserFS.Unlock\command" '')"
     Verifie "$cas : tache creee" (Get-ScheduledTask @tache -ErrorAction SilentlyContinue)
     # uraw.dll est celle de VolFormat : jamais la sans lui
     Verifie "$cas : pas d'uraw.dll a nous, ni de defrag.com" ((Test-Path "$sys32\uraw.dll") -eq [bool](Valeur "$desinst\VolFormat" 'DisplayVersion') -and -not (Test-Path "$sys32\defrag.com"))
@@ -125,6 +129,11 @@ $code = Attend "$t\rfsd-setup2.exe" '/S'
 Verifie 'mise a jour : code 3010, redemarrer' ($code -eq 3010) $code
 Verifie 'mise a jour : le nouveau driver est en place, l''ancien tourne' ((Get-FileHash "$sys32\drivers\rfsd.sys").Hash -eq (Get-FileHash "$t\rfsd2.sys").Hash -and (Service).State -eq 'Running') (Service).State
 
+Note '[installateur] menu, comme l''explorateur le montre'
+$pc = (New-Object -ComObject Shell.Application).Namespace(17).Self; $noms = @($pc.Verbs() | ForEach-Object Name); Verifie 'Ce PC montre l''entree' ($noms -like '*ReiserFS') ($noms -join ' | ')
+$noms = @((New-Object -ComObject Shell.Application).Namespace(17).ParseName("$env:SystemDrive\").Verbs() | ForEach-Object Name); Verifie 'un disque montre l''entree' ($noms -like '*ReiserFS') ($noms -join ' | ')
+$null = New-Item "$menuPC\Autre" -Force
+
 Note '[installateur] desinstallation'
 $code = Attend "$prog\Uninstall.exe" '/S'
 for ($i = 0; $i -lt 60 -and (Test-Path "$desinst\rfsd"); $i++) { Start-Sleep 1 }; Start-Sleep 3     # le vrai travail se fait dans une copie
@@ -135,6 +144,7 @@ $attente = @(Valeur 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' 'Pe
 $oublies = $reste | Where-Object { $x = $_; -not ($attente | Where-Object { "$_".EndsWith("\??\$x") }) }      # Windows met parfois *1 devant
 Verifie 'desinstalle : fichiers retires, ou au redemarrage' (-not $oublies) "$($oublies -join ', ') ; en attente : $($attente -join ' | ')"; Note "  au redemarrage : $($reste -join ', ')"
 Verifie 'desinstalle : nos cles' (-not (Test-Path "$desinst\rfsd") -and -not (Test-Path HKLM:\SOFTWARE\rfsd) -and -not (Test-Path "$verifs\ReiserFS") -and -not (Test-Path "$formats\ReiserFS") -and -not (Test-Path $journal))
+Verifie 'desinstalle : entrees du menu, celles des autres gardees' (-not (Test-Path $menuDisque) -and -not (Test-Path "$menuPC\ReiserFS.Unlock") -and (Test-Path "$menuPC\Autre"))
 Verifie 'desinstalle : tache retiree' (-not (Get-ScheduledTask @tache -ErrorAction SilentlyContinue))
 $dossiers = New-Object -ComObject Schedule.Service; $dossiers.Connect(); $vide = try { $null = $dossiers.GetFolder('\ReiserFS for Windows'); $true } catch { $false }
 Verifie 'desinstalle : dossier de la tache' (-not $vide)
