@@ -57,21 +57,7 @@ while ($true) {
 }
 Marque "FIGE apres : $ligne"
 [Console]::Out.WriteLine("`r`nFIGE ou trop long, apres : $ligne")
-Add-Type -TypeDefinition @'
-using System; using System.IO; using System.Runtime.InteropServices;
-public static class Noyau {
-  [StructLayout(LayoutKind.Sequential)] struct C { public uint Version, Code; public IntPtr A, B, D, E, Fichier, Arret; public uint Options, Pages; }
-  [DllImport("ntdll")] static extern int NtSystemDebugControl(int c, ref C i, int n, IntPtr o, int m, out int r);
-  [DllImport("ntdll")] static extern int RtlAdjustPrivilege(int p, bool e, bool t, out bool a);
-  public static string Image(string f) {
-    bool a; int r; RtlAdjustPrivilege(20, true, false, out a);
-    using (var s = new FileStream(f, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.WriteThrough)) {
-      var c = new C(); c.Version = 1; c.Code = 0x161; c.Fichier = s.SafeFileHandle.DangerousGetHandle();
-      return NtSystemDebugControl(37, ref c, Marshal.SizeOf(typeof(C)), IntPtr.Zero, 0, out r).ToString("x");
-    }
-  }
-}
-'@
+. "$PSScriptRoot\noyau.ps1"
 "image du noyau : $([Noyau]::Image("$t\noyau.dmp")), $((Get-Item "$t\noyau.dmp").Length) octets"
 $kd = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\kd.exe"
 if (Test-Path $kd) {

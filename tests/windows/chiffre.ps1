@@ -42,6 +42,11 @@ if ($env:ETAPE -eq 'arrachage') {
         $apres = [Objets]::Etiquettes(); $reste = foreach ($k in $apres.Keys) { $n = $apres[$k] - $avant[$k]; if ($n -ge 4 -and $n -le 12) { "$k $n" } }
         Note "         $fs, reste apres 4 fois : $($reste -join ', ')"
     }
+    # Ce que le noyau sait des objets restes : les Vpb que notre driver a donnes, et leur volume
+    . "$here\noyau.ps1"; Note "         image du noyau : $([Noyau]::Image("$t\noyau.dmp"))"
+    $l = Kd @('.reload /f rfsd.sys', '.echo DEBUT', '!verifier 3 rfsd.sys') 130; $l | Select-Object -Last 45 | ForEach-Object { Note "           $_" }
+    $v = @($l | Where-Object { $_ -match '^\s*(0x)?([0-9a-f`]{16,17}) .*RfsdCheckDismount' } | ForEach-Object { $Matches[2] }) | Select-Object -Last 2
+    if ($v) { Kd (@('.echo DEBUT') + @($v | ForEach-Object { "dt nt!_VPB $_"; "!devobj poi($_+10)"; "!object poi($_+10)"; "dt nt!_DEVICE_OBJECT poi($_+10)"; "dx -r1 ((nt!_DEVOBJ_EXTENSION*)((nt!_DEVICE_OBJECT*)*(unsigned __int64*)(0x$($_ -replace '`')+0x10))->DeviceObjectExtension)" })) 60 | Select-Object -First 160 | ForEach-Object { Note "           $_" } }
 }
 if ($env:ETAPE -eq 'chiffre') { Parcours 'coffre en fichier' $hc }
 
