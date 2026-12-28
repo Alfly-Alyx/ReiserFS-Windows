@@ -50,6 +50,8 @@ function Chiffre($d, $mo) {
     }
     "$($s.VolumeStatus)"
 }
+if ($env:ETAPE -eq 'plein') { . "$here\plein.ps1"; return }
+
 $d = "$t\bit.vhdx"; $dp = "$t\dp.txt"
 $s = Chiffre $d 400; Verifie 'volume chiffre par BitLocker' ($s -like 'FullyEncrypted*') $s
 if ($s -like 'FullyEncrypted*') {
