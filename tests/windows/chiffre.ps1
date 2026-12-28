@@ -44,9 +44,10 @@ if ($env:ETAPE -eq 'arrachage') {
     }
     # Ce que le noyau sait des objets restes : les Vpb que notre driver a donnes, et leur volume
     . "$here\noyau.ps1"; Note "         image du noyau : $([Noyau]::Image("$t\noyau.dmp"))"
-    $l = Kd @('.reload /f rfsd.sys', '.echo DEBUT', '!verifier 3 rfsd.sys') 130; $l | Select-Object -Last 45 | ForEach-Object { Note "           $_" }
-    $v = @($l | Where-Object { $_ -match '^\s*(0x)?([0-9a-f`]{16,17}) .*RfsdCheckDismount' } | ForEach-Object { $Matches[2] }) | Select-Object -Last 2
-    if ($v) { Kd (@('.echo DEBUT') + @($v | ForEach-Object { "dt nt!_VPB $_"; "!devobj poi($_+10)"; "!object poi($_+10)"; "dt nt!_DEVICE_OBJECT poi($_+10)"; "dx -r1 ((nt!_DEVOBJ_EXTENSION*)((nt!_DEVICE_OBJECT*)*(unsigned __int64*)(0x$($_ -replace '`')+0x10))->DeviceObjectExtension)" })) 60 | Select-Object -First 160 | ForEach-Object { Note "           $_" } }
+    $l = Kd @('.reload /f rfsd.sys', '.echo DEBUT', '!drvobj \Driver\veracrypt 1', '!drvobj \FileSystem\rfsd 1', '!poolfind -tag "Rfsd" -nonpaged') 140; $l | Select-Object -First 60 | ForEach-Object { Note "           $_" }
+    $v = @($l | Where-Object { $_ -match '^\s*(0x)?([0-9a-f`]{16,17})\b.*Rfsd' } | ForEach-Object { $Matches[2] } | Select-Object -Unique -First 60)
+    Kd (@('.echo DEBUT') + @($v | ForEach-Object { ".if (dwo($_) == 0x60000a) { .echo VPB $_; dt nt!_VPB $_; !devobj poi($_+10); !object poi($_+10); dt nt!_DEVICE_OBJECT poi($_+10) }" })) 100 | Select-Object -First 200 | ForEach-Object { Note "           $_" }
+    return      # le temps du diagnostic
 }
 if ($env:ETAPE -eq 'chiffre') { Parcours 'coffre en fichier' $hc }
 
