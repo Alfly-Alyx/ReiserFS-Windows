@@ -74,10 +74,13 @@ $d = Attache "$t\vide.img" @('gpt', '0', 'linux'); $l = Lettre $d
 Verifie 'le volume a une lettre' $l
 $ecrit = Ecrit $l
 Verifie 'le volume se lit et s''ecrit' ($ecrit -eq 'essai') $ecrit
+$null = Lance 'wevtutil.exe' @('sl', 'Microsoft-Windows-TaskScheduler/Operational', '/e:true')
+$avant = Get-ScheduledTaskInfo @tache; Note "         avant : etat $((Get-ScheduledTask @tache).State), dernier depart $($avant.LastRunTime), code $($avant.LastTaskResult), manques $($avant.NumberOfMissedRuns)"
 $debut = Get-Date
 Start-ScheduledTask @tache
 for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; $r = Get-ScheduledTaskInfo @tache; if ($r.LastRunTime -ge $debut.AddSeconds(-2) -and (Get-ScheduledTask @tache).State -ne 'Running') { break } }
-Verifie 'la tache tourne et reussit' ($r.LastRunTime -ge $debut.AddSeconds(-2) -and $r.LastTaskResult -eq 0) "$($r.LastRunTime) code $($r.LastTaskResult)"
+Verifie 'la tache tourne et reussit' ($r.LastRunTime -ge $debut.AddSeconds(-2) -and $r.LastTaskResult -eq 0) "$($r.LastRunTime) code $($r.LastTaskResult) etat $((Get-ScheduledTask @tache).State)"
+Get-WinEvent Microsoft-Windows-TaskScheduler/Operational -ErrorAction SilentlyContinue | Where-Object { $_.Message -like '*ReiserFS for Windows*' } | Sort-Object TimeCreated | ForEach-Object { Note "         $($_.TimeCreated.ToString('HH:mm:ss.fff')) $($_.Id) $($_.Message)" }
 $o = Lance "$prog\rfsdopt.exe" @('/AUTO'); Verifie 'la meme commande a la main' ($LASTEXITCODE -eq 0 -and $o -match 'Volume\{') "$LASTEXITCODE $o"; Note "         $o"
 Detache $d
 

@@ -1,4 +1,5 @@
-"""Abime expres une image ReiserFS d'essai.  Usage : abimer.py IMAGE DEBUT feuille|etat|journal
+"""Abime expres une image ReiserFS d'essai.  Usage : abimer.py IMAGE DEBUT feuille|etat|journal [POSITION]
+POSITION : quelle feuille de l'arbre abimer, en pour cent (50 par defaut).
 DEBUT : position du volume dans l'image, en octets."""
 import struct, sys
 
@@ -39,7 +40,7 @@ elif kind == 'feuille':         # un element qui sort de son bloc, au milieu de 
 
     walk(root)
     assert len(leaves) > 10, 'arbre trop petit'
-    block = leaves[len(leaves) // 2]
+    block = leaves[len(leaves) * int(sys.argv[4] if len(sys.argv) > 4 else 50) // 100]
     write(block * BS + 24 + 24 + 20, struct.pack('<H', 60000))
     print('feuille %d, sur %d' % (block, len(leaves)))
 elif kind == 'journal':         # une transaction finie, qui designe un bloc hors du volume

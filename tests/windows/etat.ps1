@@ -14,14 +14,23 @@ public static class Etat {
   delegate uint Rappel(IntPtr h, IntPtr c, int action, IntPtr d, uint n);
   [DllImport("cfgmgr32")] static extern int CM_Register_Notification(IntPtr filtre, IntPtr c, Rappel r, out IntPtr h);
   [DllImport("cfgmgr32")] static extern int CM_Unregister_Notification(IntPtr h);
-  static Rappel garde = Recoit; static IntPtr inscrit; static SafeFileHandle volume; public static volatile int Recus;
+  static Rappel garde = Recoit; static IntPtr inscrit; static SafeFileHandle volume; public static volatile int Recus; public static string Tous = "";
   static uint Recoit(IntPtr h, IntPtr c, int action, IntPtr d, uint n) {
-    if (action == 7 && (Guid)Marshal.PtrToStructure(new IntPtr(d.ToInt64() + 8), typeof(Guid)) == new Guid("799a0960-0a0b-4e03-ad88-2fa7c6ce748a")) Recus++;
+    Tous += " " + action + (action == 6 ? ":" + (Guid)Marshal.PtrToStructure(new IntPtr(d.ToInt64() + 8), typeof(Guid)) : "");
+    if (action == 6 && (Guid)Marshal.PtrToStructure(new IntPtr(d.ToInt64() + 8), typeof(Guid)) == new Guid("799a0960-0a0b-4e03-ad88-2fa7c6ce748a")) Recus++;
     return 0; }
-  public static int Ecoute(string x) { Recus = 0; volume = CreateFileW(@"\\.\" + x, 0x80000000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero); var f = Marshal.AllocHGlobal(416);
+  public static int Ecoute(string x) { Recus = 0; Tous = ""; volume = CreateFileW(@"\\.\" + x, 0x80000000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero); var f = Marshal.AllocHGlobal(416);
     for (int i = 0; i < 416; i += 4) Marshal.WriteInt32(f, i, 0); Marshal.WriteInt32(f, 416); Marshal.WriteInt32(f, 8, 1); Marshal.WriteIntPtr(f, 16, volume.DangerousGetHandle());
     int r = CM_Register_Notification(f, IntPtr.Zero, garde, out inscrit); Marshal.FreeHGlobal(f); return r; }
   public static void Cesse() { if (inscrit != IntPtr.Zero) CM_Unregister_Notification(inscrit); inscrit = IntPtr.Zero; volume.Close(); }
-  public static int LitTout(string d) { int n = 0; try { foreach (var e in Directory.GetFileSystemEntries(d)) { if (Directory.Exists(e)) n += LitTout(e); else try { File.ReadAllBytes(e); } catch (Exception) { n++; } } } catch (Exception) { n++; } return n; }
+  // 30 dossiers de 60 fichiers : ce qui manque doit etre refuse par une erreur, jamais passe sous silence
+  public static int Refus, Muets; public static string Detail = "";
+  public static void Lit(string plein) { Refus = Muets = 0; Detail = "";
+    string[] D; try { D = Directory.GetDirectories(plein); } catch (IOException e) { Refus++; Detail += " [" + e.Message.Trim() + "]"; D = new string[0]; }
+    if (Refus == 0 && D.Length != 30) { if (Directory.GetFiles(plein).Length + D.Length == 30) Refus += 30 - D.Length; else { Muets++; Detail += " " + D.Length + " dossiers"; } }
+    foreach (var d in D) { string[] F; try { F = Directory.GetFiles(d); } catch (IOException e) { Refus++; if (Refus < 4) Detail += " [" + e.Message.Trim() + "]"; continue; }
+      if (F.Length != 60) { Muets++; Detail += " " + d + " : " + F.Length + " fichiers"; }
+      foreach (var f in F) try { if (File.ReadAllText(f).Length != 400) { Muets++; Detail += " " + f + " : contenu"; } }
+        catch (FileNotFoundException) { Muets++; Detail += " " + f + " : introuvable"; } catch (IOException e) { Refus++; if (Refus < 4) Detail += " [" + e.Message.Trim() + "]"; } } }
 }
 '@
