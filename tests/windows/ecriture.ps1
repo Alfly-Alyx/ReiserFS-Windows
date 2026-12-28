@@ -81,8 +81,8 @@ function Rattache($d) { $null = Mount-DiskImage $d -StorageType VHD -Access Read
 function Essaie($quoi, $code) { try { & $code; Verifie $quoi $true } catch { Verifie $quoi $false "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })" } }
 function Refuse($quoi, $code) { $m = try { & $code | Out-Null; '' } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })" }; Verifie $quoi ($m -ne '') 'accepte'; Note "         $m" }
 
-# Les etapes "abime", "autres" et "chiffre" ne font que cela : tout ensemble depassent les 15 minutes de la machine
-if ($env:ETAPE -notin 'abime', 'autres', 'chiffre') {
+# Les etapes "abime", "autres", "chiffre" et "bitlocker" ne font que cela : tout ensemble depassent les 15 minutes de la machine
+if ($env:ETAPE -notin 'abime', 'autres', 'chiffre', 'bitlocker') {
 
 $d = Attache "$t\ecrit.img" @('gpt')
 $r = "$(Lettre $d):\"
@@ -338,3 +338,4 @@ Fsck $d 'corrige par chkdsk'
 if ($env:ETAPE -eq 'abime') { . "$here\abime.ps1" }
 if ($env:ETAPE -eq 'autres') { . "$here\autres.ps1" }
 if ($env:ETAPE -eq 'chiffre') { . "$here\chiffre.ps1" }
+if ($env:ETAPE -eq 'bitlocker') { . "$here\bitlocker.ps1" }
