@@ -8,6 +8,8 @@ public static class Luks {
   [DllImport("urfsd.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern uint LuksClose(string nom, bool force);
   [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
   [DllImport("kernel32", SetLastError=true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int ni, byte[] o, int no, out int r, IntPtr v);
+  [DllImport("kernel32", SetLastError=true)] static extern bool ReadFile(SafeFileHandle h, byte[] b, int n, out int lu, IntPtr o);
+  [DllImport("kernel32", SetLastError=true)] static extern bool SetFilePointerEx(SafeFileHandle h, long d, out long p, uint m);
   [DllImport("kernel32", CharSet=CharSet.Unicode)] static extern uint QueryDosDeviceW(string n, StringBuilder b, uint c);
   public static string Nom; public static int Erreur;
   // Le nom que Windows donne a une partition : \Device\HarddiskVolume7
@@ -18,11 +20,11 @@ public static class Luks {
   public static string Lettre(string nom) { for (char c = 'A'; c <= 'Z'; c++) { var b = new StringBuilder(200); if (QueryDosDeviceW(c + ":", b, 200) > 0 && b.ToString() == nom) return c + ":\\"; } return ""; }
   // Volumes ouverts, d'apres le driver ; "erreur 1314" : droit absent
   public static string Liste() { using (var h = CreateFileW(@"\\.\Rfsd", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { var b = new byte[260 * 26]; int n;
-    if (h.IsInvalid || !DeviceIoControl(h, 0x92F10, null, 0, b, b.Length, out n, IntPtr.Zero)) return "erreur " + Marshal.GetLastWin32Error(); return (n / 260).ToString(); } }
+    if (h.IsInvalid || !DeviceIoControl(h, 0x222F10, null, 0, b, b.Length, out n, IntPtr.Zero)) return "erreur " + Marshal.GetLastWin32Error(); return (n / 260).ToString(); } }
   // Empreinte d'une partie du disque, telle qu'elle est ecrite
   public static string Brut(int disque, int partition, long debut, long taille) { using (var h = CreateFileW(@"\\?\GLOBALROOT\Device\Harddisk" + disque + @"\Partition" + partition, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
-    if (h.IsInvalid) return "erreur " + Marshal.GetLastWin32Error(); using (var f = new FileStream(h, FileAccess.Read, 1 << 20)) using (var s = SHA256.Create()) { f.Position = debut; var b = new byte[1 << 20];
-      while (taille > 0) { int n = f.Read(b, 0, (int)Math.Min(b.Length, taille)); if (n <= 0) break; s.TransformBlock(b, 0, n, b, 0); taille -= n; } s.TransformFinalBlock(b, 0, 0); return BitConverter.ToString(s.Hash); } } }
+    if (h.IsInvalid) return "erreur " + Marshal.GetLastWin32Error(); using (var s = SHA256.Create()) { var b = new byte[1 << 20]; int n; long p, lue = taille;
+      SetFilePointerEx(h, debut, out p, 0); while (taille > 0 && ReadFile(h, b, (int)Math.Min(b.Length, taille), out n, IntPtr.Zero) && n > 0) { s.TransformBlock(b, 0, n, b, 0); taille -= n; } if (p != debut || taille == lue) return "rien lu " + Guid.NewGuid(); s.TransformFinalBlock(b, 0, 0); return BitConverter.ToString(s.Hash); } } }
   static void Tous(string d, string nom, List<string> l) { foreach (var e in new DirectoryInfo(d).GetFileSystemInfos()) if (e is DirectoryInfo) Tous(e.FullName, nom + e.Name + "/", l); else using (var s = SHA256.Create()) using (var f = File.OpenRead(e.FullName))
     l.Add(BitConverter.ToString(s.ComputeHash(f)).Replace("-", "").ToLower() + "  " + nom + e.Name); }
   public static string[] Sommes(string d) { var l = new List<string>(); Tous(d, "", l); l.Sort(StringComparer.Ordinal); return l.ToArray(); }
