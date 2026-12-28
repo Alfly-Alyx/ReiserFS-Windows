@@ -1,4 +1,4 @@
-"""Abime expres une image ReiserFS d'essai.  Usage : abimer.py IMAGE DEBUT feuille|etat|journal [POSITION]
+"""Abime expres une image ReiserFS d'essai.  Usage : abimer.py IMAGE DEBUT feuille|contenu|etat|journal [POSITION]
 POSITION : quelle feuille de l'arbre abimer, en pour cent (50 par defaut).
 DEBUT : position du volume dans l'image, en octets."""
 import struct, sys
@@ -26,7 +26,7 @@ BS, = struct.unpack_from('<H', sb, 44)
 
 if kind == 'etat':              # la marque que reiserfsck laisse tant qu'il reste des erreurs
     write(SUPER + 62, struct.pack('<H', 1))
-elif kind == 'feuille':         # un element qui sort de son bloc, au milieu de l'arbre
+elif kind in ('feuille', 'contenu'):    # un element qui sort de son bloc, au milieu de l'arbre
     leaves = []
 
     def walk(block):
@@ -40,6 +40,13 @@ elif kind == 'feuille':         # un element qui sort de son bloc, au milieu de 
 
     walk(root)
     assert len(leaves) > 10, 'arbre trop petit'
+    if kind == 'contenu':       # une feuille qui commence par le contenu d'un fichier decrit dans la feuille d'avant
+        def suite(block):
+            h = read(block * BS + 24, 24)
+            low, high = struct.unpack_from('<II', h, 8)
+            return low == 0xffffffff or high == 0xffffffff if h[22] == 0 else high >> 28 == 2
+        leaves = [b for b in leaves[1:] if suite(b)]
+        assert leaves, 'aucun fichier a cheval sur deux feuilles'
     block = leaves[len(leaves) * int(sys.argv[4] if len(sys.argv) > 4 else 50) // 100]
     write(block * BS + 24 + 24 + 20, struct.pack('<H', 60000))
     print('feuille %d, sur %d' % (block, len(leaves)))

@@ -25,11 +25,11 @@ $o = Lance 'fsutil.exe' @('dirty', 'query', $x); Note "         $o"
 Detache $d
 
 Copy-Item $d "$d.sain"
-foreach ($position in 30, 50, 70) {
-Note "[abime] un defaut rencontre pendant l'usage, feuille a $position %"
+foreach ($position in 30, 50, 'contenu') {
+Note "[abime] un defaut rencontre pendant l'usage, $position"
 Copy-Item "$d.sain" $d -Force
 Verifie 'pas d''evenement 55 avant le defaut' ((Journal).Count -eq 0) (Journal).Count
-Abime $d 'feuille' $position
+if ($position -eq 'contenu') { Abime $d 'contenu' } else { Abime $d 'feuille' $position }
 $r = Rattache $d; $x = $r.Substring(0, 2)
 $e = [Etat]::Ecoute($x); Verifie 'inscription aux evenements du volume' ($e -eq 0) $e
 $avant = [Etat]::Volume($x); [Etat]::Lit("${r}plein"); Note "         etat avant : $avant ; $([Etat]::Refus) refus, $([Etat]::Muets) manques muets :$([Etat]::Detail)"
@@ -73,6 +73,7 @@ Essaie 'racine : reparee, le volume s''ecrit' { [IO.File]::WriteAllText("${r}rep
 Detache $d
 Fsck $d 'racine, apres la reconstruction'
 Start-Sleep 1; $depuis = Get-Date
+Copy-Item "$d.sain" $d -Force     # la reconstruction met les fichiers dans lost+found
 Remove-Item "$d.sain"
 
 Note '[abime] un defaut deja connu au montage'
