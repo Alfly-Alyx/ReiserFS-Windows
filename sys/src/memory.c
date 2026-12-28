@@ -1630,7 +1630,8 @@ __drv_mustHoldCriticalRegion
 VOID
 RfsdFreeVcb (IN PRFSD_VCB Vcb )
 {
-    PVPB Vpb = Vcb->Vpb;
+    PVPB            Vpb = Vcb->Vpb;
+    PDEVICE_OBJECT  Target = Vcb->TargetDeviceObject;
 
     PAGED_CODE();
 
@@ -1707,6 +1708,13 @@ RfsdFreeVcb (IN PRFSD_VCB Vcb )
     IoDeleteDevice(Vcb->DeviceObject);
 
     RfsdReleaseVpb(Vpb);
+
+    //
+    // The I/O manager takes a reference to the disk device for each volume mounted, and
+    // leaves it to the file system to give it back.  Kept, the device of a disk that was
+    // removed, or of an encrypted volume that was closed, would never go away.
+    //
+    ObDereferenceObject(Target);
 }
 
 VOID
