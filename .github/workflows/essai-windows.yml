@@ -9,9 +9,9 @@ on:
         description: Branche a essayer
         default: integration/0.28
       etape:
-        description: "etat : lire les reglages de la machine ; essai : compiler, charger et lire ; ecriture : la meme chose, ecriture allumee ; abime : volumes abimes et reparation ; installateur : l'installer, s'en servir et le retirer"
+        description: "etat : lire les reglages de la machine ; essai : compiler, charger et lire ; ecriture : la meme chose, ecriture allumee ; abime : volumes abimes et reparation ; autres : disques RAID, LVM ou chiffres ; installateur : l'installer, s'en servir et le retirer"
         type: choice
-        options: [etat, essai, ecriture, abime, installateur]
+        options: [etat, essai, ecriture, abime, autres, installateur]
         default: etat
 
 permissions:
@@ -56,4 +56,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ETAPE: ${{ inputs.etape }}
-        run: ./tests/windows/surveille.ps1 -Ecriture:$${{ inputs.etape == 'ecriture' || inputs.etape == 'abime' }} -Installateur:$${{ inputs.etape == 'installateur' }}     # tout est ecrit dans le journal : aucun fichier n'est garde
+        run: ./tests/windows/surveille.ps1 -Ecriture:$${{ inputs.etape == 'ecriture' || inputs.etape == 'abime' || inputs.etape == 'autres' }} -Installateur:$${{ inputs.etape == 'installateur' }}     # tout est ecrit dans le journal : aucun fichier n'est garde
