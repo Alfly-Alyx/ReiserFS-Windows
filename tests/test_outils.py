@@ -162,6 +162,23 @@ if real:
     code, text = run('reiserfsck', '--check', 'copie.img')
     check('--check apres reconstruction', code == 0, 'code %d' % code)
 
+    # Partition reduite par un autre outil : rien ne doit etre ecrit, meme avec un journal en attente. Agrandie : comme avant.
+    for waiting in (False, True):
+        for change in (-4096, -20 << 20, 64 << 20):
+            for mode in (['--check', '--yes'], ['--fix-fixable', '--yes'], ['--rebuild-tree'], ['--rebuild-tree', '-S'], ['--clean-attributes', '--yes']):
+                shutil.copyfile(real, 'copie.img')
+                if waiting:
+                    pending('copie.img')
+                os.truncate('copie.img', os.path.getsize(real) + change)
+                shutil.copyfile('copie.img', 'avant.img')
+                code, text = run('reiserfsck', *mode, 'copie.img')
+                name = 'partition %+d Kio, %s%s' % (change >> 10, mode[0], ', journal en attente' if waiting else '')
+                if change < 0:
+                    check(name + ' : refuse, rien d ecrit', code not in (0, 1) and same('copie.img', 'avant.img') and 'not big enough' in text, 'code %d %s' % (code, text[-200:]))
+                else:
+                    check(name, code in (0, 1) and open('copie.img', 'rb').read(65540)[65536:] == open(real, 'rb').read(65540)[65536:] and (waiting and mode[0] == '--check' or listing('copie.img')[0] == before), 'code %d' % code)
+    os.remove('avant.img')
+
     # Racine de l'arbre detruite : le volume est illisible, la reconstruction doit tout retrouver.
     shutil.copyfile(real, 'copie.img')
     with open('copie.img', 'r+b') as f:
