@@ -19,6 +19,14 @@ foreach ($marque in 'RAID md 1.2', 'RAID md 1.1', 'RAID md 1.0', 'RAID md 0.90',
     Detache $d
     Verifie "$marque : rien n'est ecrit" ((Empreinte $d) -eq $avant)
 }
+# Marque laissee par un RAID que le disque a quitte avant d'etre formate en ReiserFS
+foreach ($marque in '1.0, plus ancien', '0.90, plus ancien', '1.0, utilise apres') {
+    Copy-Item "$d.sain" $d -Force
+    python -I "$root\tests\marques.py" $d (1MB) $taille $marque
+    $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite; Start-Sleep 6
+    $s = [Vol]::Systeme((Noyau $d)); Verifie "ancien RAID $marque : $(if ($marque -like '*plus ancien') { 'monte' } else { 'pas monte' })" (($s -like '*RFSD*') -eq ($marque -like '*plus ancien')) "$s, taille $taille"
+    Detache $d
+}
 Copy-Item "$d.sain" $d -Force
 $r = Rattache $d; Verifie 'sans la marque, le volume revient' ([IO.File]::ReadAllText("${r}garde") -eq 'garde'); Essaie 'et s''ecrit' { [IO.File]::WriteAllText("${r}encore", 'x') }
 Detache $d; Fsck $d 'apres les marques'
