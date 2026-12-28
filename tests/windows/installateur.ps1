@@ -31,7 +31,7 @@ function Installe($cas) {
     Verifie "$cas : pas d'editeur" ($k.GetValueNames() -notcontains 'Publisher' -and -not (Get-Item $setup).VersionInfo.CompanyName)
     Verifie "$cas : cle Checkers\ReiserFS" ((Valeur "$verifs\ReiserFS" 'Library') -eq "$sys32\urfsd.dll" -and (Valeur "$verifs\ReiserFS" 'Signatures') -like '65588:*' -and (Valeur "$verifs\ReiserFS" 'OptimizeProgram') -eq "$prog\rfsdopt.exe")
     Verifie "$cas : texte des evenements" ((Get-ItemProperty $journal -ErrorAction SilentlyContinue).EventMessageFile -like '*IoLogMsg.dll')
-    $q = "\"$sys32\rundll32.exe\" \"$sys32\urfsd.dll\",Unlock".Replace('\"', '"')
+    $q = '"{0}\rundll32.exe" "{0}\urfsd.dll",Unlock' -f $sys32
     Verifie "$cas : menu, sur les disques" ((Valeur "$menuDisque\command" '') -eq "$q %1" -and (Valeur $menuDisque 'MUIVerb') -like '*ReiserFS') "$(Valeur "$menuDisque\command" '')"
     Verifie "$cas : menu, sur Ce PC" ((Valeur "$menuPC\ReiserFS.Unlock\command" '') -eq $q -and (Valeur "$menuPC\ReiserFS.Unlock" 'Icon') -eq "$prog\Uninstall.exe,0") "$(Valeur "$menuPC\ReiserFS.Unlock\command" '')"
     Verifie "$cas : tache creee" (Get-ScheduledTask @tache -ErrorAction SilentlyContinue)

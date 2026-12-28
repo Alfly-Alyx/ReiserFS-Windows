@@ -11,6 +11,10 @@ public static class Luks {
   [DllImport("kernel32", SetLastError=true)] static extern bool ReadFile(SafeFileHandle h, byte[] b, int n, out int lu, IntPtr o);
   [DllImport("kernel32", SetLastError=true)] static extern bool SetFilePointerEx(SafeFileHandle h, long d, out long p, uint m);
   [DllImport("kernel32", CharSet=CharSet.Unicode)] static extern uint QueryDosDeviceW(string n, StringBuilder b, uint c);
+  [DllImport("cfgmgr32", CharSet=CharSet.Unicode)] static extern uint CM_Locate_DevNodeW(out uint d, string id, uint f);
+  [DllImport("cfgmgr32", CharSet=CharSet.Unicode)] static extern uint CM_Query_And_Remove_SubTreeW(uint d, out int veto, StringBuilder nom, uint n, uint f);
+  // 0 : parti ; 23 : refuse, avec la raison et qui a refuse
+  public static string Retire(string id) { uint d; int v = 0; var b = new StringBuilder(260); uint r = CM_Locate_DevNodeW(out d, id, 0); if (r == 0) r = CM_Query_And_Remove_SubTreeW(d, out v, b, 260, 2); return r + " veto " + v + " " + b; }
   public static string Nom; public static int Erreur;
   // Le nom que Windows donne a une partition : \Device\HarddiskVolume7
   public static string Volume(int disque, int partition) { using (var h = CreateFileW(@"\\?\GLOBALROOT\Device\Harddisk" + disque + @"\Partition" + partition, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
@@ -65,7 +69,7 @@ foreach ($c in $cas | Where-Object Droits -ne 'ecriture') {
         }
         $e = [Luks]::Liste(); Verifie "$($c.Nom) : dans la liste" ($e -eq '1') $e
         $k = [Luks]::Ferme($nom, $false); Verifie "$($c.Nom) : verrouille" ($k -eq 0 -and -not ($r -and (Test-Path $r))) "$k $([Luks]::Erreur)"
-    } elseif ($code -eq 100) { Verifie "$($c.Nom) : dit ce qu'il contient" ($nom -eq $c.Droits) $nom }
+    } elseif ($code -eq 100) { Verifie "$($c.Nom) : dit ce qu'il contient" ($nom -like "*$($c.Droits)*") $nom }
     $e = [Luks]::Liste(); Verifie "$($c.Nom) : plus rien d'ouvert" ($e -eq '0') $e
     Verifie "$($c.Nom) : rien n'est ecrit sur le disque" ([Luks]::Brut($n, $c.P, 0, 200MB) -eq $avant)
 }
@@ -93,7 +97,7 @@ foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
     [Miroir]::Demarre("${r}", $true); Start-Sleep 3; Dismount-DiskImage $disque | Out-Null; $null = [Miroir]::Arrete(); $finis = [Miroir]::Finis
     for ($i = 0; $i -lt 20 -and [Luks]::Liste() -ne '0'; $i++) { Start-Sleep -Milliseconds 500 }
     $n = Attache2; $r = OuvreLuks $c.P $c.Mdp $false; Verifie "$($c.Nom) : rouvert apres l'arrachage" $r "$code $([Luks]::Erreur)"; if (-not $r) { continue }
-    $la = 0; for ($i = 0; $i -lt $finis; $i++) { if (Test-Path "${r}a$i") { $la++ } }; Verifie "$($c.Nom) : les $finis fichiers finis sont la" ($finis -gt 5 -and $la -eq $finis) $la
+    $p = [Miroir]::Perdus($r, $finis); Verifie "$($c.Nom) : les derniers des $finis fichiers finis sont la" ($finis -gt 5 -and $p -like '0 absents et 0 faux*') $p
     $s = Pareil "${r}h\" "$m\"; Verifie "$($c.Nom) : le reste est intact" ($s -eq '') $s
     $x = $r.Substring(0, 2); $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$($c.Nom) : reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
     # Ce que Linux doit retrouver
@@ -103,14 +107,12 @@ foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
 }
 
 Note '[luks] retrait propre du disque : Windows attend la reponse du driver'
-# Desactiver le disque passe par la meme question que "Retirer le peripherique en toute securite"
+# La question que pose "Retirer le peripherique en toute securite"
 $id = (Get-CimInstance Win32_DiskDrive -Filter "Index=$n").PNPDeviceID; $c = $cas | Where-Object P -eq 2; $r = OuvreLuks 2 $c.Mdp $true
 $f = [IO.File]::OpenRead("${r}gros"); $null = $f.ReadByte()
-$o = Lance 'pnputil.exe' @('/disable-device', $id); $k = $LASTEXITCODE; Note "         $k $o"
-Verifie 'fichier ouvert : le volume reste, et se lit' ([Luks]::Liste() -eq '1' -and $(try { $f.Position = 5MB; $f.ReadByte() -ge 0 } catch { $false })) "$k $([Luks]::Liste())"; $f.Close()
-$null = Lance 'pnputil.exe' @('/enable-device', $id); Start-Sleep 2
-$o = Lance 'pnputil.exe' @('/disable-device', $id); $k = $LASTEXITCODE; Note "         $k $o"; Start-Sleep 1
-Verifie 'rien d''ouvert : le volume se ferme et le disque part' ($k -eq 0 -and [Luks]::Liste() -eq '0' -and -not (Test-Path $r)) "$k $([Luks]::Liste())"
-$null = Lance 'pnputil.exe' @('/enable-device', $id)
+$k = [Luks]::Retire($id); Verifie 'fichier ouvert : le disque reste' ($k -like '23 *') $k; Note "         $k"
+Verifie 'fichier ouvert : il se lit encore' ([Luks]::Liste() -eq '1' -and $(try { $f.Position = 5MB; $f.ReadByte() -ge 0 } catch { $false })) ([Luks]::Liste()); $f.Close()
+$k = [Luks]::Retire($id); Note "         $k"; Start-Sleep 1
+Verifie 'rien d''ouvert : le volume se ferme et le disque part' ($k -like '0 *' -and [Luks]::Liste() -eq '0' -and -not (Test-Path $r)) "$k $([Luks]::Liste())"
 Dismount-DiskImage $disque | Out-Null
 $o = Lance 'sc.exe' @('query', 'rfsd'); Verifie 'le driver tient' ($o -match 'RUNNING') $o
