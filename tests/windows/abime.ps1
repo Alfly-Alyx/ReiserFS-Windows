@@ -54,6 +54,25 @@ Fsck $d 'apres la reconstruction'
 Verifie 'pas d''evenement de plus apres la reparation' ((Journal).Count -eq 1) (Journal).Count
 Start-Sleep 1; $depuis = Get-Date
 }
+
+Note '[abime] le dossier racine illisible'
+Copy-Item "$d.sain" $d -Force
+Abime $d 'feuille' 0
+$r = Rattache $d; $x = $r.Substring(0, 2)
+foreach ($i in 1, 2) { $s = [Vol]::Systeme($r); Verifie "racine : GetVolumeInformation repond, appel $i" ($s -like '*RFSD*') $s }
+$e = [Etat]::Volume($x); Verifie 'racine : FSCTL_IS_VOLUME_DIRTY repond 1' ($e -eq '1') $e
+$m = try { "$([IO.Directory]::GetFileSystemEntries($r).Count) noms" } catch { $_.Exception.InnerException.HResult.ToString('x') }
+Verifie 'racine : la liste est refusee, et non vide' ($m -eq '80070570') $m
+$m = try { [IO.File]::ReadAllText("${r}bon") } catch { $_.Exception.InnerException.HResult.ToString('x') }
+Verifie 'racine : un fichier est dit abime, et non absent' ($m -in 'bon', '80070570') $m
+Refuse 'racine : rien ne s''ecrit' { [IO.File]::WriteAllText("${r}nouveau", 'x') }
+Journalise 'racine' $x
+$o = [Etat]::Fenetre($x); Verifie 'racine : ChkdskEx est appele, des erreurs restent' ($o -eq 'True 3 0') $o
+$o = Lance 'cmd.exe' @('/c', "echo Yes| $outils\reiserfsck.exe --rebuild-tree --quiet $x"); Verifie 'racine : reiserfsck --rebuild-tree' ($LASTEXITCODE -le 1) "$LASTEXITCODE $o"
+Essaie 'racine : reparee, le volume s''ecrit' { [IO.File]::WriteAllText("${r}repare", 'x') }
+Detache $d
+Fsck $d 'racine, apres la reconstruction'
+Start-Sleep 1; $depuis = Get-Date
 Remove-Item "$d.sain"
 
 Note '[abime] un defaut deja connu au montage'
