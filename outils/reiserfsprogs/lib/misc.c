@@ -37,7 +37,13 @@ void die(const char *fmt, ...)
 	va_end(args);
 
 	fprintf(stderr, "\n%s\n", buf);
+#ifdef _WIN32
+	/* abort would be reported by Windows as a crash */
+	fflush(stdout);
+	exit(8);
+#else
 	abort();
+#endif
 }
 
 #define MEM_BEGIN "_mem_begin_"
