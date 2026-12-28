@@ -10,6 +10,7 @@ foreach ($i in 1..30) { $null = New-Item -ItemType Directory "${r}plein\d$i"; fo
 [Etat]::Lit("${r}plein"); Verifie 'sain : rien a lire ne manque' ([Etat]::Refus -eq 0 -and [Etat]::Muets -eq 0) ([Etat]::Detail)
 Start-Sleep 2
 $e = [Etat]::Volume($x); Verifie 'sain : FSCTL_IS_VOLUME_DIRTY repond 0' ($e -eq '0') $e
+Note "         sans droit d'ecriture : $x $([Etat]::SansDroit($x, 0x80)) / $([Etat]::SansDroit($x, 0)), C: $([Etat]::SansDroit('C:', 0x80)) / $([Etat]::SansDroit('C:', 0))"
 Verifie 'un dossier ou une place trop courte : refuses' ([Etat]::Dossier("${r}plein") -eq 87 -and [Etat]::Court($x) -eq 87) "$([Etat]::Dossier("${r}plein")) $([Etat]::Court($x))"
 $o = Lance 'fsutil.exe' @('dirty', 'query', $x); Note "         $o"
 Detache $d
@@ -23,6 +24,7 @@ $r = Rattache $d; $x = $r.Substring(0, 2)
 $e = [Etat]::Ecoute($x); Verifie 'inscription aux evenements du volume' ($e -eq 0) $e
 $avant = [Etat]::Volume($x); [Etat]::Lit("${r}plein"); Note "         etat avant : $avant ; $([Etat]::Refus) refus, $([Etat]::Muets) manques muets :$([Etat]::Detail)"
 Verifie 'le defaut est rencontre' ([Etat]::Refus -gt 0)
+Verifie 'chaque refus dit que le fichier est abime' (-not [Etat]::Etranges) ([Etat]::Etranges)
 Verifie 'rien ne manque sans erreur' ([Etat]::Muets -eq 0) ([Etat]::Detail)
 Verifie 'l''evenement GUID_IO_VOLUME_NEED_CHKDSK arrive' (Attends { [Etat]::Recus -gt 0 }) ([Etat]::Tous)
 $e = [Etat]::Volume($x); Verifie 'FSCTL_IS_VOLUME_DIRTY repond 1' ($e -eq '1') $e
@@ -42,16 +44,19 @@ Fsck $d 'apres la reconstruction'
 Remove-Item "$d.sain"
 
 Note '[abime] un defaut deja connu au montage'
-foreach ($mode in 'etat', 'journal') {
+foreach ($cas in 'etat', 'journal', 'etat par la fenetre', 'journal par la fenetre') {
+    $mode = $cas.Split(' ')[0]; Note "[abime] $cas"
     Abime $d $mode
     $r = Rattache $d; $x = $r.Substring(0, 2)
     $s = [Vol]::Systeme($r); Verifie "$mode : monte, et non RAW" ($s -notlike 'erreur*') $s
     $e = [Etat]::Volume($x); Verifie "$mode : signale des le montage" ($e -eq '1') $e
     Refuse "$mode : lecture seule" { [IO.File]::WriteAllText("${r}nouveau", 'x') }
     Verifie "$mode : se lit" ([IO.File]::ReadAllText("${r}bon") -eq 'bon')
-    $o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie "$mode : chkdsk /F /X repare" ($LASTEXITCODE -in 0, 1) "$LASTEXITCODE $o"
+    Note "         sans droit d'ecriture : $([Etat]::SansDroit($x, 0x80)) / $([Etat]::SansDroit($x, 0))"
+    if ($cas -like '*fenetre') { $o = [Etat]::Fenetre($x); Verifie "$cas : ChkdskEx repare" ($o -eq 'True 1 0') $o }
+    else { $o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie "$mode : chkdsk /F /X repare" ($LASTEXITCODE -in 0, 1) "$LASTEXITCODE $o" }
     $e = [Etat]::Volume($x); Verifie "$mode : plus signale, sans redemarrer" ($e -eq '0') $e
-    Essaie "$mode : le volume s'ecrit" { [IO.File]::WriteAllText("${r}repare-$mode", 'x') }
+    Essaie "$mode : le volume s'ecrit" { [IO.File]::WriteAllText("${r}repare-$($cas.Length)", 'x') }
     Detache $d
     Fsck $d "$mode, apres reparation"
 }
