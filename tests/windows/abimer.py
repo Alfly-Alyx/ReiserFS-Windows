@@ -26,7 +26,7 @@ BS, = struct.unpack_from('<H', sb, 44)
 
 if kind == 'etat':              # la marque que reiserfsck laisse tant qu'il reste des erreurs
     write(SUPER + 62, struct.pack('<H', 1))
-elif kind in ('feuille', 'contenu'):    # un element qui sort de son bloc, au milieu de l'arbre
+elif kind in ('feuille', 'contenu'):     # un element qui sort de son bloc, au milieu de l'arbre
     leaves = []
 
     def walk(block):
@@ -40,13 +40,17 @@ elif kind in ('feuille', 'contenu'):    # un element qui sort de son bloc, au mi
 
     walk(root)
     assert len(leaves) > 10, 'arbre trop petit'
-    if kind == 'contenu':       # une feuille qui commence par le contenu d'un fichier decrit dans la feuille d'avant
-        def suite(block):
-            h = read(block * BS + 24, 24)
-            low, high = struct.unpack_from('<II', h, 8)
-            return low == 0xffffffff or high == 0xffffffff if h[22] == 0 else high >> 28 == 2
-        leaves = [b for b in leaves[1:] if suite(b)]
-        assert leaves, 'aucun fichier a cheval sur deux feuilles'
+    if kind == 'contenu':       # le premier bloc d'un grand fichier est hors du volume : il s'ouvre, mais ne se lit pas
+        for block in leaves:
+            b = read(block * BS, BS)
+            for i in range(struct.unpack_from('<H', b, 2)[0]):
+                h = b[24 + 24 * i:48 + 24 * i]
+                low, high = struct.unpack_from('<II', h, 8)
+                if high == 0xfffffffe if h[22] == 0 else high >> 28 == 1:
+                    write(block * BS + struct.unpack_from('<H', h, 20)[0], struct.pack('<I', blocks + 5))
+                    print('fichier %d %d' % struct.unpack_from('<II', h))
+                    sys.exit()
+        sys.exit('aucun grand fichier')
     block = leaves[len(leaves) * int(sys.argv[4] if len(sys.argv) > 4 else 50) // 100]
     write(block * BS + 24 + 24 + 20, struct.pack('<H', 60000))
     print('feuille %d, sur %d' % (block, len(leaves)))
