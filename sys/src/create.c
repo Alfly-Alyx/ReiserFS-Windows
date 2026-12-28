@@ -681,6 +681,10 @@ Dissecting:
                 }
 
 #if RFSD_JOURNAL_WRITE
+                if (Irp->RequestorMode != KernelMode && RfsdIsOfBitLocker(Vcb, ParentMcb, &RealName)) {
+                    Status = STATUS_ACCESS_DENIED;
+                    __leave;
+                }
                 Status = RfsdNewObject(Vcb, ParentMcb, &RealName, DirectoryFile,
                                        IrpSp->Parameters.Create.FileAttributes);
                 if (!NT_SUCCESS(Status)) {
@@ -857,6 +861,15 @@ Openit:
                                 CEILING_ALIGNED(Fcb->Header.FileSize.QuadPart, (ULONGLONG)Vcb->BlockSize);
                         }
                     }
+                }
+
+                // Programs may only read the files of BitLocker
+                if (!bCreated && Irp->RequestorMode != KernelMode && RfsdMcb && RfsdMcb->Parent &&
+                    (Overwrite || DeleteOnClose ||
+                     FlagOn(DesiredAccess, ~(ACCESS_MASK) (FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | GENERIC_READ | GENERIC_EXECUTE))) &&
+                    RfsdIsOfBitLocker(Vcb, RfsdMcb->Parent, &RfsdMcb->ShortName)) {
+                    Status = STATUS_ACCESS_DENIED;
+                    __leave;
                 }
 
                 if (!bCreated && S_ISREG(Fcb->Inode->i_mode) && RfsdIsReadOnly(Fcb->Inode->i_mode)) {

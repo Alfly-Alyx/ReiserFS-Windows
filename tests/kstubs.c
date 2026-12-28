@@ -116,6 +116,14 @@ static long done(long Status)
 /* Le bloc tel que les operations groupees l'ont laisse, ou NULL s'il est sur le disque */
 const unsigned char *k_changed(unsigned long Block) { return RfsdGroupBlock(&TestVcb, Block); }
 
+/* Un volume BitLocker dont une zone va du bloc First au bloc Last ; First 0 : pas de BitLocker */
+void k_fve(int Which, unsigned long First, unsigned long Last)
+{
+    if (!First) { TestVcb.FveCount = 0; return; }
+    TestVcb.FveFirst[Which] = First; TestVcb.FveLast[Which] = Last; TestVcb.FveCount = Which + 1;
+}
+int k_fve_owned(void) { return RfsdFveBlocksAreOwned(&TestVcb); }
+
 static RFSD_OPTIMIZE Optimize;
 
 /* Une etape. Action : 1 analyse, 2 defragmentation, 3 TRIM ; 0 : continue. Renvoie 1 a la fin. */

@@ -1,6 +1,6 @@
 # Compile et lance les tests de lecture en mode utilisateur, sans charger de pilote.
-# Usage : pwsh tests/run-tests.ps1 [-Out dossier] [-Image image_reiserfs [-Fsck reiserfsck.exe] [-Vide image_vide_de_256_Mo]]
-param([string]$Out = (Join-Path $PSScriptRoot 'out'), [string]$Image, [string]$Fsck, [string]$Vide)
+# Usage : pwsh tests/run-tests.ps1 [-Out dossier] [-Image image_reiserfs [-Fsck reiserfsck.exe] [-Vide image_vide_de_256_Mo] [-Format mkreiserfs.exe]]
+param([string]$Out = (Join-Path $PSScriptRoot 'out'), [string]$Image, [string]$Fsck, [string]$Vide, [string]$Format)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -62,6 +62,15 @@ if ($Image) {
         & "$Out\lecture.exe" -nombreux $Vide $Fsck
         if ($LASTEXITCODE) { $failed += 'nombreux groupes' }
         Remove-Item env:RFSD_GROUPE
+    }
+    if ($Format) {
+        '[zones]'
+        $f = [IO.File]::Create("$Out\zones.img"); $f.SetLength(256MB); $f.Dispose()
+        9000..9016 + 20000..20015 | Set-Content "$Out\zones.txt" -Encoding ascii
+        & $Format -f -f -q -B "$Out\zones.txt" "$Out\zones.img" | Out-Null
+        if ($LASTEXITCODE) { $failed += 'zones : formatage' }
+        & "$Out\lecture.exe" -zones "$Out\zones.img" $Fsck
+        if ($LASTEXITCODE) { $failed += 'zones' }
     }
     Pop-Location
 }

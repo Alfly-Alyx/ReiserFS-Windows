@@ -615,7 +615,12 @@ RfsdResumeWriting (IN PRFSD_VCB Vcb)
 
     RfsdBeginChange(Vcb);
     if (NT_SUCCESS(RfsdStartWriting(Vcb))) {
-        InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_READ_ONLY);
+        if (Vcb->FveCount && !RfsdFveBlocksAreOwned(Vcb)) {
+            RfsdStopWriting(Vcb);
+            InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_CAN_WRITE);
+        } else {
+            InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_READ_ONLY);
+        }
     } else {
         InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_CAN_WRITE);
     }
@@ -1543,6 +1548,14 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
             }
             if (!RfsdIsNewNameValid(&Name)) {
                 Status = STATUS_OBJECT_NAME_INVALID;
+                __leave;
+            }
+
+            // Neither the files of BitLocker, nor their folder, nor another file in their place
+            if (IrpContext->Irp->RequestorMode != KernelMode &&
+                (RfsdIsOfBitLocker(Vcb, Fcb->RfsdMcb, NULL) || RfsdIsOfBitLocker(Vcb, Directory, &Name) ||
+                 (Fcb->RfsdMcb->Parent && RfsdIsOfBitLocker(Vcb, Fcb->RfsdMcb->Parent, &Fcb->RfsdMcb->ShortName)))) {
+                Status = STATUS_ACCESS_DENIED;
                 __leave;
             }
 
