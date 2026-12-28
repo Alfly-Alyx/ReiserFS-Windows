@@ -17,8 +17,19 @@ $opt = "$outils\rfsdopt.exe"; $x = 'V:'; $r = 'V:\'
 Copy-Item "$outils\urfsd.dll" "$env:SystemRoot\System32" -Force
 $null = New-Item HKLM:\SOFTWARE\rfsd -Force; Set-ItemProperty HKLM:\SOFTWARE\rfsd Dossier $outils
 
+# Combien d'objets "Device" dans Windows : ce que le demontage laisse derriere lui
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class Objets {
+  [DllImport("ntdll")] static extern int NtQueryObject(IntPtr h, int c, IntPtr b, int n, out int r);
+  public static uint Devices() { int n = 1 << 20, r; var b = Marshal.AllocHGlobal(n); try { if (NtQueryObject(IntPtr.Zero, 3, b, n, out r) < 0) return 0;
+    int types = Marshal.ReadInt32(b); long p = b.ToInt64() + 8;
+    for (int i = 0; i < types; i++) { var q = new IntPtr(p); int max = (ushort)Marshal.ReadInt16(q, 2); string nom = Marshal.PtrToStringUni(Marshal.ReadIntPtr(q, 8), (ushort)Marshal.ReadInt16(q) / 2);
+      if (nom == "Device") return (uint)Marshal.ReadInt32(q, 16); p = Marshal.ReadIntPtr(q, 8).ToInt64() + max; p = (p + 7) & ~7L; } return 0; } finally { Marshal.FreeHGlobal(b); } }
+}
+'@
 function Ouvre($volume) { $c = Programme $vc "/volume `"$volume`" /letter V /password $mdp /pim 1 /nowaitdlg y /quit /silent"; for ($i = 0; $i -lt 20 -and -not (Test-Path '\\.\V:'); $i++) { Start-Sleep -Milliseconds 500 }; Start-Sleep 2; $c }
-function Ferme { $c = Programme $vc '/unmount V /force /quit /silent'; Start-Sleep 1; $c }
+function Ferme { $c = Programme $vc '/unmount V /force /quit /silent'; Start-Sleep 1; Note "         objets Device : $([Objets]::Devices())"; $c }
 
 function Parcours($nom, $volume) {
     Note "[chiffre] $nom"
@@ -56,6 +67,7 @@ $hc = "$t\coffre.hc"
 $c = Programme $vf "/create $hc /size 180M /password $mdp /pim 1 /hash sha512 /encryption AES /filesystem None /force /silent" 240
 Verifie 'coffre cree' ($c -eq 0 -and (Test-Path $hc)) $c
 Copy-Item $hc "$t\vide.hc"
+foreach ($i in 1, 2) { $null = Ouvre $hc; $null = Ferme }     # temoin, sans ReiserFS
 Parcours 'coffre en fichier' $hc
 
 # Une partition chiffree a le meme contenu qu'un coffre en fichier de la meme taille
