@@ -78,24 +78,41 @@ static int usage(void)      /* /MOUNT n'est que pour l'installateur */
     return BAD_ARGUMENTS;
 }
 
-/* Un seul programme a la fois par disque, avec le meme nom que VolFormat et son defrag. */
-static int lock_disks(HANDLE volume, HANDLE *locks, DWORD *count)
+typedef union { VOLUME_DISK_EXTENTS e; BYTE bytes[sizeof(VOLUME_DISK_EXTENTS) + MAX_DISKS * sizeof(DISK_EXTENT)]; } DISKS;
+
+/* Un volume chiffre ouvert par VeraCrypt ne dit pas toujours sur quel disque il est : aucun disque, alors. */
+static void find_disks(HANDLE volume, DISKS *disks)
 {
-    BYTE buffer[sizeof(VOLUME_DISK_EXTENTS) + MAX_DISKS * sizeof(DISK_EXTENT)];
-    VOLUME_DISK_EXTENTS *extents = (VOLUME_DISK_EXTENTS *) buffer;
+    DWORD size;
+
+    if (!DeviceIoControl(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, disks, sizeof(*disks), &size, NULL)) disks->e.NumberOfDiskExtents = 0;
+}
+
+/* Un seul programme a la fois par disque, avec le meme nom que VolFormat et son defrag ; par volume si le disque est inconnu. */
+static int lock_disks(const wchar_t *volume_name, const DISKS *disks, HANDLE *locks, DWORD *count)
+{
+    const VOLUME_DISK_EXTENTS *extents = &disks->e;
     SECURITY_ATTRIBUTES access = { sizeof(access) };
-    DWORD size, i, j, wait;
+    DWORD i, j, wait, names = extents->NumberOfDiskExtents ? extents->NumberOfDiskExtents : 1;
     int result = DONE;
 
     *count = 0;
-    if (!DeviceIoControl(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, extents, sizeof(buffer), &size, NULL)) return FAILED;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &access.lpSecurityDescriptor, NULL)) return FAILED;
 
-    for (i = 0; result == DONE && i < extents->NumberOfDiskExtents; i++) {
-        wchar_t name[64];
+    for (i = 0; result == DONE && i < names; i++) {
+        wchar_t name[MAX_PATH + 64], device[MAX_PATH], *c;
         for (j = 0; j < i && extents->Extents[j].DiskNumber != extents->Extents[i].DiskNumber; j++);
         if (j < i) continue;
-        swprintf_s(name, ARRAYSIZE(name), VOLOPT_MUTEX L"%lu", extents->Extents[i].DiskNumber);
+        if (extents->NumberOfDiskExtents) {
+            swprintf_s(name, ARRAYSIZE(name), VOLOPT_MUTEX L"%lu", extents->Extents[i].DiskNumber);
+        } else {        /* Le nom du peripherique est le meme par la lettre et par Volume{...} */
+            if (!QueryDosDeviceW(volume_name + 4, device, ARRAYSIZE(device))) {
+                result = FAILED;
+                break;
+            }
+            for (c = device; *c; c++) if (*c == L'\\') *c = L'_';
+            swprintf_s(name, ARRAYSIZE(name), VOLOPT_MUTEX L"%s", device);
+        }
         locks[*count] = CreateMutexW(&access, FALSE, name);
         if (!locks[*count] && GetLastError() == ERROR_ACCESS_DENIED) locks[*count] = OpenMutexW(SYNCHRONIZE, FALSE, name);
         if (!locks[*count]) {
@@ -114,14 +131,37 @@ static int lock_disks(HANDLE volume, HANDLE *locks, DWORD *count)
     return result;
 }
 
-static BOOL disk_says(HANDLE volume, STORAGE_PROPERTY_ID property)
+enum { NO = 0, YES = 1, UNKNOWN = 2 };
+
+static int disk_says(HANDLE volume, STORAGE_PROPERTY_ID property)
 {
     STORAGE_PROPERTY_QUERY query = { property, PropertyStandardQuery };
     DEVICE_TRIM_DESCRIPTOR answer = { 0 };      /* Comme DEVICE_SEEK_PENALTY_DESCRIPTOR */
     DWORD size;
 
     return DeviceIoControl(volume, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), &answer, sizeof(answer), &size, NULL) &&
-           size >= sizeof(answer) && answer.TrimEnabled;
+           size >= sizeof(answer) ? answer.TrimEnabled ? YES : NO : UNKNOWN;
+}
+
+/* Le volume le dit ; sinon, un volume chiffre par exemple, les disques sur lesquels il est. */
+static int is_hard_disk(HANDLE volume, const DISKS *disks)
+{
+    int says = disk_says(volume, StorageDeviceSeekPenaltyProperty);
+    DWORD i;
+
+    if (says != UNKNOWN || !disks->e.NumberOfDiskExtents) return says;
+    for (i = 0; i < disks->e.NumberOfDiskExtents; i++) {
+        wchar_t name[32];
+        HANDLE disk;
+
+        swprintf_s(name, ARRAYSIZE(name), L"\\\\.\\PhysicalDrive%lu", disks->e.Extents[i].DiskNumber);
+        disk = CreateFileW(name, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (disk == INVALID_HANDLE_VALUE) return UNKNOWN;
+        says = disk_says(disk, StorageDeviceSeekPenaltyProperty);
+        CloseHandle(disk);
+        if (says != YES) return says;
+    }
+    return YES;
 }
 
 static int run(HANDLE volume, ULONG action, ULONG flags, RFSD_OPTIMIZE *o)
@@ -158,7 +198,8 @@ static int optimize(const wchar_t *name, ULONG action, ULONG flags)
     HANDLE volume, locks[MAX_DISKS + 1];
     DWORD count = 0;
     RFSD_OPTIMIZE o = { 0 };
-    int result;
+    DISKS disks;
+    int result, hard;
 
     swprintf_s(root, ARRAYSIZE(root), L"%s\\", name);
     if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, system, ARRAYSIZE(system)) || wcscmp(system, L"RFSD")) {
@@ -173,12 +214,19 @@ static int optimize(const wchar_t *name, ULONG action, ULONG flags)
         return error == ERROR_WRITE_PROTECT ? NOT_WRITABLE : FAILED;
     }
 
-    result = action == ANALYZE ? DONE : lock_disks(volume, locks, &count);
+    find_disks(volume, &disks);
+    result = action == ANALYZE ? DONE : lock_disks(name, &disks, locks, &count);
     if (result == BUSY) {
         say(L"This disk is already being optimized.\n", L"Ce disque est déjà en cours d'optimisation.\n");
     } else if (result == DONE) {
+        hard = is_hard_disk(volume, &disks);
         if (action == 0) {
-            action = disk_says(volume, StorageDeviceTrimProperty) ? TRIM : disk_says(volume, StorageDeviceSeekPenaltyProperty) ? DEFRAG : 0;
+            action = disk_says(volume, StorageDeviceTrimProperty) == YES ? TRIM : hard == YES ? DEFRAG : 0;
+        } else if (action == DEFRAG && hard == UNKNOWN && disk_says(volume, StorageDeviceTrimProperty) != YES) {
+            flags |= RFSD_OPTIMIZE_ANY_DISK;        /* Demande expres, et rien ne dit que ce serait un SSD */
+        }
+        if (action == DEFRAG && hard == YES) {
+            flags |= RFSD_OPTIMIZE_ANY_DISK;        /* Le driver ne connait que ce que dit le volume */
         }
         if (action == 0) {
             say(L"Nothing to do: this disk has no TRIM, and is not known to be a hard disk.\n",
@@ -204,23 +252,46 @@ static int optimize(const wchar_t *name, ULONG action, ULONG flags)
     return result;
 }
 
+/* Un volume chiffre ouvert sans passer par le gestionnaire de montage n'a qu'une lettre. */
+static BOOL only_letter(const wchar_t *root)
+{
+    wchar_t name[MAX_PATH];
+
+    return !GetVolumeNameForVolumeMountPointW(root, name, ARRAYSIZE(name));
+}
+
+static int optimize_if_ours(wchar_t *name)
+{
+    wchar_t system[MAX_PATH + 1];
+
+    if (GetDriveTypeW(name) != DRIVE_FIXED ||
+        !GetVolumeInformationW(name, NULL, 0, NULL, NULL, NULL, system, ARRAYSIZE(system)) || wcscmp(system, L"RFSD")) return DONE;
+    name[wcslen(name) - 1] = 0;
+    say(L"%s\n", L"%s\n", name);
+    return optimize(name, 0, 0);
+}
+
 /* Lancement automatique : ce qui ne peut pas etre fait maintenant le sera la fois suivante. */
 static int optimize_all(void)
 {
-    wchar_t name[MAX_PATH], system[MAX_PATH + 1];
+    wchar_t name[MAX_PATH], root[] = L"X:\\";
     HANDLE search = FindFirstVolumeW(name, ARRAYSIZE(name));
-    int result = DONE;
+    DWORD letters = GetLogicalDrives();
+    int result = DONE, i;
 
     if (search == INVALID_HANDLE_VALUE) return FAILED;
     SetErrorMode(SEM_FAILCRITICALERRORS);
     do {
-        if (GetDriveTypeW(name) != DRIVE_FIXED ||
-            !GetVolumeInformationW(name, NULL, 0, NULL, NULL, NULL, system, ARRAYSIZE(system)) || wcscmp(system, L"RFSD")) continue;
-        name[wcslen(name) - 1] = 0;
-        say(L"%s\n", L"%s\n", name);
-        if (optimize(name, 0, 0) == FAILED) result = FAILED;
+        if (optimize_if_ours(name) == FAILED) result = FAILED;
     } while (FindNextVolumeW(search, name, ARRAYSIZE(name)));
     FindVolumeClose(search);
+
+    for (i = 0; i < 26; i++) {
+        root[0] = (wchar_t) (L'A' + i);
+        if (!(letters >> i & 1) || GetDriveTypeW(root) != DRIVE_FIXED || !only_letter(root)) continue;
+        swprintf_s(name, ARRAYSIZE(name), L"\\\\.\\%s", root);
+        if (optimize_if_ours(name) == FAILED) result = FAILED;
+    }
     return result;
 }
 
