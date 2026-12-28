@@ -21,6 +21,8 @@ using System; using System.ComponentModel; using System.IO; using System.Runtime
 public static class Options {
   [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
   [DllImport("kernel32", SetLastError=true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, IntPtr i, int ni, IntPtr o, int no, out int r, IntPtr v);
+  // Ouvre et referme, sans rien demander d'autre au fichier
+  public static int Essaie(string nom, uint acces, uint partage) { using (var h = CreateFileW(nom, acces, partage, IntPtr.Zero, 3, 0, IntPtr.Zero)) return h.IsInvalid ? Marshal.GetLastWin32Error() : 0; }
   public static string Relit() { int r; using (var h = CreateFileW(@"\\.\VeraCrypt", 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { if (h.IsInvalid) return "ouverture " + Marshal.GetLastWin32Error();
     return DeviceIoControl(h, 0x222094, IntPtr.Zero, 0, IntPtr.Zero, 0, out r, IntPtr.Zero) ? "" : "demande " + Marshal.GetLastWin32Error(); } }
 }
@@ -77,6 +79,14 @@ if ($env:ETAPE -eq 'arrachage') { foreach ($fs in 'ReiserFS', 'NTFS') { foreach 
     if ($fs -eq 'ReiserFS') { $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$cas : reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o" }
     $null = Ferme
 } } }
+if ($env:ETAPE -eq 'arrachage') {
+    # Le fichier du coffre deverrouille peut-il etre ouvert par un autre programme ? Seulement ouvert, aucun TRIM
+    Note '[chiffre] ouverture du fichier du coffre'
+    Verifie 'coffre verrouille : son fichier s''ouvre en ecriture' ([Options]::Essaie($hc, 3221225472, 7) -eq 0)
+    $c = Ouvre $hc; Verifie 'ouverture : coffre deverrouille' ($c -eq 0) $c
+    foreach ($a in @('lecture et ecriture', 3221225472), @('ecriture', 1073741824), @('lecture', 2147483648), @('attributs seulement', 128)) { Note "         $($a[0]), tout partage : erreur $([Options]::Essaie($hc, $a[1], 7))" }
+    $null = Ferme
+}
 $o = Lance 'sc.exe' @('stop', 'veracrypt'); for ($i = 0; $i -lt 15 -and (Get-Service veracrypt).Status -ne 'Stopped'; $i++) { Start-Sleep 1 }
 Verifie 'plus rien ne retient le driver de VeraCrypt' ((Get-Service veracrypt).Status -eq 'Stopped') (Get-Service veracrypt).Status
 $o = Lance 'sc.exe' @('start', 'veracrypt'); Note "         $o $(Lance 'sc.exe' @('qc', 'veracrypt'))"
