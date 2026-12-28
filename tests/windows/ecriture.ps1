@@ -80,6 +80,9 @@ function Rattache($d) { $null = Mount-DiskImage $d -StorageType VHD -Access Read
 function Essaie($quoi, $code) { try { & $code; Verifie $quoi $true } catch { Verifie $quoi $false "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })" } }
 function Refuse($quoi, $code) { $m = try { & $code | Out-Null; '' } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })" }; Verifie $quoi ($m -ne '') 'accepte'; Note "         $m" }
 
+# L'etape "abime" ne fait que les volumes abimes : les deux ensemble depassent les 15 minutes de la machine
+if ($env:ETAPE -ne 'abime') {
+
 $d = Attache "$t\ecrit.img" @('gpt')
 $r = "$(Lettre $d):\"
 Note "[ecriture] lettre $r"
@@ -290,6 +293,7 @@ Note '[ecriture] cliche instantane'
 Lance 'vssadmin.exe' @('create', 'shadow', "/for=$r")      # Windows accepte-t-il un cliche ?
 Detache $d
 Fsck $d 'a la fin'
+} else { $d = Attache "$t\ecrit.img" @('gpt'); Detache $d }
 
 # Les vrais chkdsk et defrag de Windows, par les modules communs de VolFormat (interfaces pas encore definitives).
 # uraw.dll et defrag.com ne vont que sur cette machine jetable : notre installateur ne les pose jamais.
@@ -330,4 +334,4 @@ $o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie 'chkdsk /F /X la corrige' ($L
 Detache $d
 Fsck $d 'corrige par chkdsk'
 
-. "$here\abime.ps1"
+if ($env:ETAPE -eq 'abime') { . "$here\abime.ps1" }
