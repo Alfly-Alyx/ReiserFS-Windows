@@ -454,8 +454,8 @@ RfsdReadInode (
     }
 
     // How the search in the tree failed says nothing to a program
-    if (!NT_SUCCESS(Status) && Vcb->Damaged) {
-        Status = STATUS_FILE_CORRUPT_ERROR;
+    if (Status == STATUS_INTERNAL_ERROR || (!NT_SUCCESS(Status) && Vcb->Damaged)) {
+        Status = RfsdReadError(Vcb);
     }
     return Status;
 }

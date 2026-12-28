@@ -103,7 +103,14 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
 	// Only if we're looking up *exactly* the root node, load it, and return it
     if (FullFileName->Length == 2 && FullFileName->Buffer[0] == L'\\') {		
         if (!RfsdLoadInode(Vcb, &(ParentMcb->Key), Inode))  {
-            return Status;      
+            if (!Vcb->Damaged) {
+                return Status;
+            }
+            // Windows opens the root to ask for the name of the file system, and offers no
+            // repair without it.  With this size, listing the root is tried, and fails.
+            RtlZeroMemory(Inode, sizeof(RFSD_INODE));
+            Inode->i_mode = S_IFDIR | 0555;
+            Inode->i_size = Vcb->BlockSize;
         }
 
         *RfsdMcb = Vcb->McbTree;
