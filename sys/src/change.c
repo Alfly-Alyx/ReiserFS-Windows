@@ -44,6 +44,7 @@ static KEVENT   CommitWake;     // Set when a volume has changes to commit
 static PVOID    CommitThread;   // Without it, every change is committed at once
 
 static KSTART_ROUTINE RfsdCommitThread;
+static VOID RfsdLogDamage(IN PRFSD_VCB Vcb);
 static VOID RfsdTellDamage(IN PRFSD_VCB Vcb);
 static BOOLEAN RfsdCanBeUnplugged(IN PRFSD_VCB Vcb);
 static BOOLEAN RfsdDiskSays(IN PRFSD_VCB Vcb, IN STORAGE_PROPERTY_ID Property);
@@ -73,6 +74,7 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdStopCommits)
 #pragma alloc_text(PAGE, RfsdCommitThread)
 #pragma alloc_text(PAGE, RfsdReportDamage)
+#pragma alloc_text(PAGE, RfsdLogDamage)
 #pragma alloc_text(PAGE, RfsdTellDamage)
 #pragma alloc_text(PAGE, RfsdSyncChanges)
 #pragma alloc_text(PAGE, RfsdCanBeUnplugged)
@@ -320,6 +322,45 @@ RfsdReportDamage (IN PRFSD_VCB Vcb)
 }
 
 /*
+ * Event 55 in the System log, "the file system structure on the disk is corrupt", with the name
+ * of the volume: VolFormat waits for it to offer a repair.
+ */
+static VOID
+RfsdLogDamage (IN PRFSD_VCB Vcb)
+{
+    struct {
+        OBJECT_NAME_INFORMATION Info;
+        WCHAR                   Text[64];       // \Device\HarddiskVolume5
+    } Name;
+    PIO_ERROR_LOG_PACKET    Packet;
+    ULONG                   Size;
+
+    PAGED_CODE();
+
+    if (!NT_SUCCESS(ObQueryNameString(Vcb->RealDevice, &Name.Info, sizeof(Name), &Size))) {
+        return;
+    }
+
+    Size = sizeof(IO_ERROR_LOG_PACKET) + Name.Info.Name.Length + sizeof(WCHAR);
+    if (Size > ERROR_LOG_MAXIMUM_SIZE) {
+        return;
+    }
+
+    Packet = IoAllocateErrorLogEntry(RfsdGlobal->DriverObject, (UCHAR) Size);
+    if (!Packet) {
+        return;
+    }
+    RtlZeroMemory(Packet, Size);
+    C_ASSERT((ULONG) IO_FILE_SYSTEM_CORRUPT_WITH_NAME == 0xC0040037);     // 55
+    Packet->ErrorCode = IO_FILE_SYSTEM_CORRUPT_WITH_NAME;
+    Packet->FinalStatus = STATUS_DISK_CORRUPT_ERROR;
+    Packet->NumberOfStrings = 1;
+    Packet->StringOffset = sizeof(IO_ERROR_LOG_PACKET);
+    RtlCopyMemory(Packet + 1, Name.Info.Name.Buffer, Name.Info.Name.Length);
+    IoWriteErrorLogEntry(Packet);
+}
+
+/*
  * Programs that registered for the events of the volume can offer to repair it.  They may
  * open it at once, so no lock is held.  The caller has added one to Vcb->ReferenceCount.
  */
@@ -329,6 +370,7 @@ RfsdTellDamage (IN PRFSD_VCB Vcb)
     PAGED_CODE();
 
     FsRtlNotifyVolumeEvent(Vcb->StreamObj, FSRTL_VOLUME_NEEDS_CHKDSK);
+    RfsdLogDamage(Vcb);
 
     FsRtlEnterFileSystem();
     ExAcquireResourceExclusiveLite(&RfsdGlobal->Resource, TRUE);
