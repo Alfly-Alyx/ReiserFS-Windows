@@ -1356,6 +1356,12 @@ RfsdExceptionHandler (IN PRFSD_IRP_CONTEXT IrpContext);
 // Rfsd.c
 //
 
+// FALSE: BitLocker keeps places of the volume that ReiserFS does not know
+BOOLEAN
+RfsdFveAreasReserved(
+        IN PRFSD_VCB Vcb
+        );
+
 // 1: the volume belongs to RAID, LVM, LUKS or another file system, 0: no, -1: not known
 int
 RfsdBelongsToOther(

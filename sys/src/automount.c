@@ -23,7 +23,9 @@
 #include <wdmguid.h>
 #include <mountmgr.h>
 #include <ntddstor.h>
-#include "rfsother.h"
+#include <ntddvol.h>
+#include <ntstrsafe.h>
+#include "rfsfve.h"
 
 /* GLOBALS ******************************************************************/
 
@@ -54,6 +56,7 @@ static NTSTATUS RfsdShowVolume(IN PDEVICE_OBJECT Volume);
 static NTSTATUS RfsdProbeVolume(IN PDEVICE_OBJECT Volume);
 static NTSTATUS RfsdReadAt(IN PDEVICE_OBJECT Volume, IN LONGLONG Position, IN PVOID Buffer);
 static RFSD_OTHER_READ RfsdReadOther;
+static RFSD_OTHER_READ RfsdReadPart;
 static ULONGLONG RfsdGptAttributes(IN PDEVICE_OBJECT Volume);
 
 #ifdef ALLOC_PRAGMA
@@ -66,6 +69,8 @@ static ULONGLONG RfsdGptAttributes(IN PDEVICE_OBJECT Volume);
 #pragma alloc_text(PAGE, RfsdReadAt)
 #pragma alloc_text(PAGE, RfsdReadOther)
 #pragma alloc_text(PAGE, RfsdBelongsToOther)
+#pragma alloc_text(PAGE, RfsdReadPart)
+#pragma alloc_text(PAGE, RfsdFveAreasReserved)
 #pragma alloc_text(PAGE, RfsdGptAttributes)
 #pragma alloc_text(PAGE, RfsdShowVolume)
 #endif
@@ -271,6 +276,83 @@ RfsdBelongsToOther (IN PDEVICE_OBJECT Volume)
     }
     ExFreePool(Page);
     return Other;
+}
+
+typedef struct { PDEVICE_OBJECT Disk; LONGLONG Start; } RFSD_PART;
+
+static int
+RfsdReadPart (void *Context, unsigned __int64 Offset, unsigned char *Page)
+{
+    RFSD_PART *Part = Context;
+
+    PAGED_CODE();
+
+    return NT_SUCCESS(RfsdReadAt(Part->Disk, Part->Start + (LONGLONG) Offset, Page));
+}
+
+/*
+ * An unlocked BitLocker volume refuses writes in some places.  mkreiserfs and reiserfsck mark
+ * them as used; a volume where they are not could fail in the middle of a change.
+ */
+BOOLEAN
+RfsdFveAreasReserved (IN PRFSD_VCB Vcb)
+{
+    struct { VOLUME_DISK_EXTENTS E; DISK_EXTENT More[7]; } Disks;
+    RFSD_FVE_AREA   Areas[RFSD_FVE_AREAS];
+    RFSD_PART       Part;
+    WCHAR           Text[48];
+    UNICODE_STRING  Name;
+    PFILE_OBJECT    File;
+    PUCHAR          Page;
+    ULONG           Size = sizeof(Disks);
+    ULONGLONG       Block, Map, Loaded = 0;
+    int             i, Count;
+
+    PAGED_CODE();
+
+    // Without a known disk below, as with VeraCrypt, this is not BitLocker
+    if (!NT_SUCCESS(RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &Disks, &Size)) ||
+        Disks.E.NumberOfDiskExtents == 0) {
+        return TRUE;
+    }
+    if (!NT_SUCCESS(RtlStringCbPrintfW(Text, sizeof(Text), L"\\GLOBAL??\\PhysicalDrive%lu", Disks.E.Extents[0].DiskNumber))) {
+        return FALSE;
+    }
+    RtlInitUnicodeString(&Name, Text);
+    if (!NT_SUCCESS(IoGetDeviceObjectPointer(&Name, FILE_READ_ATTRIBUTES, &File, &Part.Disk))) {
+        return TRUE;                                // A volume without a disk of its own
+    }
+    Page = ExAllocatePoolWithTag(NonPagedPool, RFSD_OTHER_PAGE, RFSD_POOL_TAG);
+    Part.Start = Disks.E.Extents[0].StartingOffset.QuadPart;
+    Count = Page ? RfsdFindFveAreas(RfsdReadPart, &Part, (ULONGLONG) Vcb->PartitionInformation.PartitionLength.QuadPart, Page, Areas) : -1;
+    ObDereferenceObject(File);
+
+    if (Count > 0 && Vcb->BlockSize != RFSD_OTHER_PAGE) {
+        Count = -1;
+    }
+    for (i = 0; i < Count; i++) {
+        for (Block = Areas[i].Start / RFSD_OTHER_PAGE;
+             Block * RFSD_OTHER_PAGE < Areas[i].End && Block < Vcb->SuperBlock->s_blocks_count; Block++) {
+
+            // One bitmap every 32768 blocks, the first one right after the super block
+            Map = Block / (RFSD_OTHER_PAGE * 8) * (RFSD_OTHER_PAGE * 8);
+            Map = Map ? Map : SUPER_BLOCK_OFFSET / RFSD_OTHER_PAGE + 1;
+
+            if (Map != Loaded && !NT_SUCCESS(RfsdReadAt(Vcb->TargetDeviceObject, (LONGLONG) (Map * RFSD_OTHER_PAGE), Page))) {
+                Count = -1;
+                break;
+            }
+            Loaded = Map;
+            if (!(Page[Block % (RFSD_OTHER_PAGE * 8) / 8] & (1 << (Block & 7)))) {
+                Count = -1;
+                break;
+            }
+        }
+    }
+    if (Page) {
+        ExFreePool(Page);
+    }
+    return Count >= 0;
 }
 
 /* STATUS_SUCCESS if the volume holds a ReiserFS super block that this driver mounts. */
