@@ -101,6 +101,7 @@ static int lock_disks(const wchar_t *volume_name, const DISKS *disks, HANDLE *lo
 
     for (i = 0; result == DONE && i < names; i++) {
         wchar_t name[MAX_PATH + 64], device[MAX_PATH], *c;
+        size_t skip;
         for (j = 0; j < i && extents->Extents[j].DiskNumber != extents->Extents[i].DiskNumber; j++);
         if (j < i) continue;
         if (extents->NumberOfDiskExtents) {
@@ -110,8 +111,9 @@ static int lock_disks(const wchar_t *volume_name, const DISKS *disks, HANDLE *lo
                 result = FAILED;
                 break;
             }
+            skip = wcsncmp(device, L"\\Device\\", 8) ? 0 : 8;
             for (c = device; *c; c++) if (*c == L'\\') *c = L'_';
-            swprintf_s(name, ARRAYSIZE(name), VOLOPT_MUTEX L"%s", device);
+            swprintf_s(name, ARRAYSIZE(name), VOLOPT_MUTEX L"%s", device + skip);
         }
         locks[*count] = CreateMutexW(&access, FALSE, name);
         if (!locks[*count] && GetLastError() == ERROR_ACCESS_DENIED) locks[*count] = OpenMutexW(SYNCHRONIZE, FALSE, name);
