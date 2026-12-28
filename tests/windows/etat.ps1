@@ -42,9 +42,13 @@ public static class Etat {
   public static string Etranges = "";
   // 30 dossiers de 60 fichiers : ce qui manque doit etre refuse par une erreur, jamais passe sous silence
   public static int Refus, Muets; public static string Detail = "";
-  public static void Lit(string plein) { Refus = Muets = 0; Detail = ""; Etranges = "";
+  static void Bords(string d) { string[] F; try { F = Directory.GetFiles(d); } catch (IOException e) { Refus++; Detail += Erreur(e, d); return; }
+    if (F.Length != 300) { Muets++; Detail += " bords : " + F.Length + " fichiers"; }
+    foreach (var f in F) try { if (File.ReadAllText(f).Length != int.Parse(Path.GetFileName(f))) { Muets++; Detail += " " + f + " : contenu"; } }
+      catch (FileNotFoundException) { Muets++; Detail += " " + f + " : introuvable"; } catch (IOException e) { Refus++; var t = Erreur(e, f); if (Refus < 4) Detail += t; } }
+  public static void Lit(string plein) { Refus = Muets = 0; Detail = ""; Etranges = ""; Bords(plein.Replace("plein", "bords"));
     string[] D; try { D = Directory.GetDirectories(plein); } catch (IOException e) { Refus++; Detail += Erreur(e, plein); D = new string[0]; }
-    if (Refus == 0 && D.Length != 30) { if (Directory.GetFiles(plein).Length + D.Length == 30) Refus += 30 - D.Length; else { Muets++; Detail += " " + D.Length + " dossiers"; } }
+    if (D.Length > 0 && D.Length != 30) { if (Directory.GetFiles(plein).Length + D.Length == 30) Refus += 30 - D.Length; else { Muets++; Detail += " " + D.Length + " dossiers"; } }
     foreach (var d in D) { string[] F; try { F = Directory.GetFiles(d); } catch (IOException e) { Refus++; var t = Erreur(e, d); if (Refus < 4) Detail += t; continue; }
       if (F.Length != 60) { Muets++; Detail += " " + d + " : " + F.Length + " fichiers"; }
       foreach (var f in F) try { if (File.ReadAllText(f).Length != 400) { Muets++; Detail += " " + f + " : contenu"; } }

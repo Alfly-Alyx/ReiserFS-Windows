@@ -16,6 +16,8 @@ $r = Rattache $d; $x = $r.Substring(0, 2)
 $null = New-Item -ItemType Directory "${r}plein"
 foreach ($i in 1..30) { $null = New-Item -ItemType Directory "${r}plein\d$i"; foreach ($j in 1..60) { [IO.File]::WriteAllText("${r}plein\d$i\fichier$j", ('contenu ' * 50)) } }
 [IO.File]::WriteAllText("${r}bon", 'bon')
+$null = New-Item -ItemType Directory "${r}bords"      # tailles inegales (le nom) : la description et le contenu tombent parfois dans deux feuilles
+foreach ($j in 1..300) { $n = 150 + $j * 7; [IO.File]::WriteAllText("${r}bords\$n", ('c' * $n)) }
 [Etat]::Lit("${r}plein"); Verifie 'sain : rien a lire ne manque' ([Etat]::Refus -eq 0 -and [Etat]::Muets -eq 0) ([Etat]::Detail)
 Start-Sleep 2
 $e = [Etat]::Volume($x); Verifie 'sain : FSCTL_IS_VOLUME_DIRTY repond 0' ($e -eq '0') $e
