@@ -283,6 +283,7 @@ RfsdUnlockVolume (
     NTSTATUS        Status;
     PRFSD_VCB       Vcb = 0;
     BOOLEAN         VcbResourceAcquired = FALSE;
+    BOOLEAN         Dismount = FALSE;
 
     PAGED_CODE();
 
@@ -322,6 +323,9 @@ RfsdUnlockVolume (
 
         Status = RfsdUnlockVcb(Vcb, IrpSp->FileObject);
 
+        Dismount = NT_SUCCESS(Status) && IsFlagOn(Vcb->Flags, VCB_RAW_WRITTEN) &&
+            !IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING);
+
     } __finally {
 
         if (VcbResourceAcquired) {
@@ -329,6 +333,11 @@ RfsdUnlockVolume (
                 &Vcb->MainResource,
                 ExGetCurrentResourceThread()
                 );
+        }
+
+        // What is mounted no longer matches the disk
+        if (Dismount) {
+            RfsdCheckDismount(IrpContext, Vcb, TRUE);
         }
         
         if (!IrpContext->ExceptionInProgress) {
@@ -1092,6 +1101,17 @@ RfsdDismountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
 #if RFSD_JOURNAL_WRITE
         RfsdSuspendWriting(Vcb, TRUE);
 #endif
+        //
+        // A tool locks the volume, dismounts it, then writes on the disk through the
+        // same handle.  Nobody may mount the volume before it has finished: it is
+        // dismounted when it is unlocked, or when the handle is closed.
+        //
+        if (IsFlagOn(Vcb->Flags, VCB_VOLUME_LOCKED) && Vcb->LockFile == IrpContext->FileObject) {
+            InterlockedOr((LONG *) &Vcb->Flags, VCB_RAW_WRITTEN);
+            Status = STATUS_SUCCESS;
+            __leave;
+        }
+
         ExReleaseResourceForThreadLite(
                 &Vcb->MainResource,
                 ExGetCurrentResourceThread() );

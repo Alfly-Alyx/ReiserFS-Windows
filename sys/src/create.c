@@ -1208,6 +1208,7 @@ RfsdCreateVolume(PRFSD_IRP_CONTEXT IrpContext, PRFSD_VCB Vcb)
         IrpSp->FileObject->Flags |= FO_NO_INTERMEDIATE_BUFFERING;
         IrpSp->FileObject->FsContext  = Vcb;
         IrpSp->FileObject->FsContext2 = Ccb;
+        IrpSp->FileObject->Vpb = Vcb->Vpb;      // Its requests come here, even once the volume is dismounted
 
         Vcb->ReferenceCount++;
         Vcb->OpenHandleCount++;
