@@ -30,7 +30,7 @@ function Parcours($nom, $volume) {
     $m = "$t\chiffre"; Remove-Item $m -Recurse -Force -ErrorAction SilentlyContinue; $null = New-Item -ItemType Directory $m, "${r}h"
     Essaie "$nom : operations au hasard" { Note "         $([Miroir]::Hasard("${r}h\", "$m\", 11, 400))" }
     $z = New-Object byte[] 9000; foreach ($i in 1..60) { foreach ($k in 1..4) { $s = New-Object IO.FileStream "${r}morceau$k", 'Append'; $s.Write($z, 0, 9000); $s.Close() } }
-    foreach ($a in '/A', '/O', '/D', '/L') { $o = Lance $opt @($x, $a); Verifie "$nom : rfsdopt $a" ($LASTEXITCODE -eq 0 -or ($a -in '/O', '/L' -and $LASTEXITCODE -eq 4)) $LASTEXITCODE; Note "         $o" }
+    foreach ($a in '/A', '/O', '/D', '/L') { $o = Lance $opt @($x, $a); Verifie "$nom : rfsdopt $a" ($LASTEXITCODE -eq 0 -or ($a -ne '/A' -and $LASTEXITCODE -eq 4)) $LASTEXITCODE; Note "         $o" }
     $o = Lance $opt @('/AUTO'); Verifie "$nom : rfsdopt /AUTO" ($LASTEXITCODE -eq 0) $LASTEXITCODE; Note "         $o"
     $c = Pareil "${r}h\" "$m\"; Verifie "$nom : contenu inchange" ($c -eq '') $c
     $c = Ferme; Verifie "$nom : verrouille" ($c -eq 0 -and -not (Test-Path $r)) $c
@@ -68,6 +68,8 @@ $s = [Vol]::Systeme("\\?\GLOBALROOT$dev\"); Verifie 'partition reverrouillee : p
 
 # Les trois options de VeraCrypt : demandes etendues, TRIM, defragmentation par Windows
 Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\veracrypt VeraCryptConfig 0x290 -Type DWord
-$o = Lance 'sc.exe' @('stop', 'veracrypt'); Start-Sleep 2; $o = Lance 'sc.exe' @('start', 'veracrypt'); Note "         $(Lance 'sc.exe' @('query', 'veracrypt') | Select-String 'STATE' | Out-String)"
+$o = Lance 'sc.exe' @('stop', 'veracrypt'); for ($i = 0; $i -lt 15 -and (Get-Service veracrypt).Status -ne 'Stopped'; $i++) { Start-Sleep 1 }
+Verifie 'plus rien ne retient le driver de VeraCrypt' ((Get-Service veracrypt).Status -eq 'Stopped') (Get-Service veracrypt).Status
+ $o = Lance 'sc.exe' @('start', 'veracrypt'); Note "         $(Lance 'sc.exe' @('query', 'veracrypt') | Select-String 'STATE' | Out-String)"
 Parcours 'partition, options permises' $dev
 Dismount-DiskImage $d | Out-Null

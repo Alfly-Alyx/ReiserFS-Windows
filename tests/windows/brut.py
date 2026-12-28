@@ -9,3 +9,5 @@ for code in (0x90018, 0x90020):     # FSCTL_LOCK_VOLUME, FSCTL_DISMOUNT_VOLUME
 with open(sys.argv[2], 'rb') as image:
     while data := image.read(1 << 20):
         assert f.write(data) == len(data)
+f.seek(65536)
+assert b'ReIsEr' in f.read(4096), 'ecrit au mauvais endroit'
