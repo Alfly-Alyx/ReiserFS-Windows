@@ -1,7 +1,7 @@
 /*
  * unlock.c : « Déverrouiller avec ReiserFS » / "Unlock with ReiserFS".
  *
- * Le menu du clic droit lance « rundll32 urfsd.dll,UnlockW X:\ » sur un disque, sans rien derriere sur « Ce PC ».
+ * Le menu du clic droit lance « rundll32 urfsd.dll,Unlock X:\ » sur un disque, sans rien derriere sur « Ce PC ».
  * Cette partie de urfsd.dll montre les volumes LUKS, demande le mot de passe avec la fenetre de Windows, trouve la
  * cle (luks.c), regarde si le volume contient du ReiserFS, puis donne la cle au driver (sys/src/luks.c).
  *
@@ -628,7 +628,7 @@ static void elevate(HWND owner, WCHAR letter)
 	if (!n || n > MAX_PATH - 16 || !GetModuleFileNameW(module, path, _countof(path)))
 		return;
 	wcscat_s(program, _countof(program), L"\\rundll32.exe");
-	swprintf_s(arguments, _countof(arguments), letter ? L"\"%s\",UnlockW %c:\\" : L"\"%s\",UnlockW", path, letter);
+	swprintf_s(arguments, _countof(arguments), letter ? L"\"%s\",Unlock %c:\\" : L"\"%s\",Unlock", path, letter);
 	s.hwnd = owner;
 	s.lpVerb = L"runas";
 	s.lpFile = program;
