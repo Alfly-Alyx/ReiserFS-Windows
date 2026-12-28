@@ -30,7 +30,8 @@ function Parcours($nom, $volume) {
     foreach ($a in '/A', '/O', '/D', '/L') { $o = Lance $opt @($x, $a); Verifie "$nom : rfsdopt $a" ($LASTEXITCODE -eq 0 -or ($a -ne '/A' -and $LASTEXITCODE -eq 4)) $LASTEXITCODE; Note "         $o" }
     $o = Lance $opt @('/AUTO'); Verifie "$nom : rfsdopt /AUTO" ($LASTEXITCODE -eq 0) $LASTEXITCODE; Note "         $o"
     if ($nom -like 'coffre*') {
-        $cree = $false; $mutex = New-Object Threading.Mutex $true, 'Global\VolFormatOptimize-NoDisk', ([ref]$cree)
+        $disque = (Get-Partition -DriveLetter $t.Substring(0, 1)).DiskNumber; Note "         coffre sur le disque $disque, $((Get-PhysicalDisk | Where-Object DeviceId -eq $disque).MediaType)"
+        $cree = $false; $mutex = New-Object Threading.Mutex $true, "Global\VolFormatOptimize-Disk$disque", ([ref]$cree)
         $o = Lance $opt @($x, '/D'); Verifie "$nom : rfsdopt attend son tour" ($cree -and $LASTEXITCODE -eq 3) "$cree $LASTEXITCODE"; $mutex.ReleaseMutex(); $mutex.Dispose()
     }
     $c = Pareil "${r}h\" "$m\"; Verifie "$nom : contenu inchange" ($c -eq '') $c
