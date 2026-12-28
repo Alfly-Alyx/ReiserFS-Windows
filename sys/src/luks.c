@@ -75,7 +75,7 @@ typedef struct _LUKS_ENTRY {
     CHAR                Id[56];             // "RfsdLuks", the UUID of the header and a number
     USHORT              IdLength;
 
-    HANDLE              LowerHandle;        // Kernel handle, holds the lock of the encrypted volume
+    HANDLE              LowerHandle;        // Kernel handle, keeps everybody else out of the encrypted volume
     PFILE_OBJECT        LowerFile;
     PDEVICE_OBJECT      Lower;
     PVOID               Notification;       // Plug and play: the disk goes away
@@ -270,7 +270,7 @@ RfsdLuksDisk (IN PLUKS_WORKER Worker, IN UCHAR Function, IN ULONGLONG Position, 
     Next->FileObject = Worker->Entry->LowerFile;
     Next->Flags = Flags | SL_OVERRIDE_VERIFY_VOLUME;
     if (Function == IRP_MJ_WRITE) {
-        // This driver has locked the encrypted volume: nobody else writes there
+        // The encrypted volume is open here without sharing: nobody else writes there
         Next->Flags |= SL_FORCE_DIRECT_WRITE;
         Next->Parameters.Write.Length = Length;
         Next->Parameters.Write.ByteOffset.QuadPart = (LONGLONG) Position;
@@ -848,7 +848,7 @@ RfsdLuksShut (IN PDEVICE_OBJECT Device, IN BOOLEAN Force, IN BOOLEAN Notified)
         Entry->LowerFile = NULL;
     }
     if (Entry->LowerHandle) {
-        ZwClose(Entry->LowerHandle);                // Unlocks the encrypted volume
+        ZwClose(Entry->LowerHandle);                // Others may open the encrypted volume again
         Entry->LowerHandle = NULL;
     }
 
@@ -951,7 +951,7 @@ RfsdLuksKeyIsValid (IN PRFSD_LUKS_KEY Key, IN ULONGLONG Size)
            Key->Length && !(Key->Length % LUKS_SECTOR) && Key->Length <= Size - Key->Offset;
 }
 
-/* Locks the encrypted volume, checks that it is one, and reads what the decrypted one must know. */
+/* Takes the encrypted volume for itself, checks that it is one, and reads what the decrypted one must know. */
 static NTSTATUS
 RfsdLuksOpenLower (IN PLUKS_ENTRY Entry)
 {
@@ -963,17 +963,16 @@ RfsdLuksOpenLower (IN PLUKS_ENTRY Entry)
     PUCHAR                  Page;
     ULONG                   Size;
 
-    // Nobody else may have it open: not even for reading, since the disk must not change under us
+    // Nobody else may have it open: not even for reading, since the disk must not change under us.
+    // No FSCTL_LOCK_VOLUME: when a locked handle closes, the raw file system waits for plug and play,
+    // and RfsdLuksDiskChange closes this one while plug and play waits for it.
     Status = RfsdLuksOpenDevice(Entry->Source, FILE_READ_DATA | (Entry->ReadOnly ? 0 : FILE_WRITE_DATA),
-                                FILE_SHARE_READ | FILE_SHARE_WRITE, &Entry->LowerHandle);
+                                0, &Entry->LowerHandle);
     if (!NT_SUCCESS(Status)) {
         Entry->LowerHandle = NULL;
         return Status;
     }
-    Status = RfsdLuksFsctl(Entry->LowerHandle, FSCTL_LOCK_VOLUME);
-    if (NT_SUCCESS(Status)) {
-        Status = ObReferenceObjectByHandle(Entry->LowerHandle, 0, *IoFileObjectType, KernelMode, &Entry->LowerFile, NULL);
-    }
+    Status = ObReferenceObjectByHandle(Entry->LowerHandle, 0, *IoFileObjectType, KernelMode, &Entry->LowerFile, NULL);
     if (!NT_SUCCESS(Status)) {
         Entry->LowerFile = NULL;
         return Status;
