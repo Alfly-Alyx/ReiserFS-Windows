@@ -797,6 +797,7 @@ int main(int argc, char **argv)
 	make_super_block(fs);
 	make_bitmap(fs);
 	make_root_block(fs);
+	allocate_from_bitmap(fs);
 	add_badblock_list(fs, 1);
 
 	report(fs, jdevice_name);

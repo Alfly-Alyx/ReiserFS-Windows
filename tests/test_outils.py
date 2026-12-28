@@ -109,6 +109,27 @@ def pending(image):
             block(start + (offset + i) % size, data)
         block(root, random.Random(2).randbytes(4096))
 
+print('[longues listes de blocs reserves]')
+# Une cle USB BitLocker en reserve plus de 1300 : trop pour une seule feuille de l'arbre
+def marked(image, blocks):
+    with open(image, 'rb') as f:
+        n = 0
+        for b in blocks:
+            f.seek((b // 32768 * 32768 or 17) * 4096 + b % 32768 // 8)
+            n += f.read(1)[0] >> b % 8 & 1
+        return n
+for blocks in ([*range(16368, 17702), *range(24560, 24576), *range(32752, 32768)], [*range(20000, 32000)]):
+    open('blocs.txt', 'w').write('\n'.join(map(str, blocks)) + '\n')
+    for name, before in (('mkreiserfs', None), ('--fix-fixable', '--fix-fixable'), ('--rebuild-tree', '--rebuild-tree')):
+        blank('blocs.img', 256 << 20)
+        code = run('mkreiserfs', '-f', '-f', '-q', *([] if before else ['-B', 'blocs.txt']), 'blocs.img')[0]
+        if before:
+            code = run('reiserfsck', before, '--quiet', *(['--yes'] if before == '--fix-fixable' else []), '-B', 'blocs.txt', 'blocs.img')[0]
+        check('%d blocs, %s' % (len(blocks), name), code in (0, 1) and marked('blocs.img', blocks) == len(blocks), 'code %d, %d marques' % (code, marked('blocs.img', blocks)))
+        check('%d blocs, %s : --check' % (len(blocks), name), run('reiserfsck', '--check', 'blocs.img')[0] == 0)
+for n in ('blocs.img', 'blocs.txt'):
+    os.remove(n)
+
 print('[cibles refusees]')
 # Une lettre libre, et aucune autre : ces essais ne doivent jamais viser un vrai volume.
 used = ctypes.windll.kernel32.GetLogicalDrives()

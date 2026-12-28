@@ -158,6 +158,7 @@ void mark_badblock(reiserfs_filsys_t fs, struct reiserfs_path *badblock_path,
 		   void *data);
 int create_badblock_bitmap(reiserfs_filsys_t fs, const char *badblocks_file);
 int reserve_fve_areas(reiserfs_filsys_t fs);
+void allocate_from_bitmap(reiserfs_filsys_t fs);
 void add_badblock_list(reiserfs_filsys_t fs, int no_badblock_in_tree_yet);
 void badblock_list(reiserfs_filsys_t fs, badblock_func_t action, void *data);
 #define reiserfs_fs_bmap_nr(fs) reiserfs_bmap_nr(get_sb_block_count(fs->fs_ondisk_sb), fs->fs_blocksize)
