@@ -45,8 +45,11 @@ if ($env:ETAPE -eq 'arrachage') {
         $null = Ouvre $hc; if ($fs -eq 'ReiserFS') { $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x) }; $null = Ferme
         $avant = [Objets]::Etiquettes(); foreach ($i in 1..4) { $null = Ouvre $hc; if ($i -eq 1) { Note "         $([Vol]::Systeme($r))" }; $null = Ferme }
         $apres = [Objets]::Etiquettes(); $reste = foreach ($k in $apres.Keys) { $n = $apres[$k] - $avant[$k]; if ($n -ge 4 -and $n -le 12) { "$k $n" } }
+        $script:garde = [Math]::Max(0, $apres['Devi'] - $avant['Devi'])
         Note "         $fs, reste apres 4 fois : $($reste -join ', ')"
     }
+    Verifie 'rien ne reste apres un volume ferme' ($script:garde -eq 0) $script:garde
+    if ($script:garde) {
     # Ce que le noyau sait des objets restes : les Vpb que notre driver a donnes, et leur volume
     . "$here\noyau.ps1"; Note "         image du noyau : $([Noyau]::Image("$t\noyau.dmp"))"
     # Qui prend et rend le volume de VeraCrypt : suivi des references par Windows, sur un volume ouvert puis ferme
@@ -56,7 +59,7 @@ if ($env:ETAPE -eq 'arrachage') {
     $a = $l | Where-Object { $_ -match '^(0: kd> .*)?Object: ([0-9a-f`]+)' } | ForEach-Object { $Matches[2] } | Select-Object -First 1
     $null = Ferme; Note "         volume $a, image $([Noyau]::Image("$t\noyau.dmp"))"
     if ($a) { Kd @('.reload /f rfsd.sys', '.echo DEBUT', "!object $a", "!devobj $a", "!obtrace $a") 100 | Resume | ForEach-Object { Note "           $_" } }
-    return      # le temps du diagnostic
+    }
 }
 if ($env:ETAPE -eq 'chiffre') { Parcours 'coffre en fichier' $hc }
 
