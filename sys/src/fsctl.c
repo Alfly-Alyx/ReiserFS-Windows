@@ -1169,6 +1169,16 @@ RfsdCheckDismount (
     ExAcquireResourceExclusiveLite(
         &Vcb->MainResource, TRUE );
 
+    if (bForce) {
+
+        //
+        // What the cache keeps of closed files would hold the volume, and the disk
+        // below, long after the dismount.
+        //
+
+        RfsdPurgeVolume(Vcb, FALSE);
+    }
+
     if (bForce || Vcb->ReferenceCount == 0) {
 
         //
