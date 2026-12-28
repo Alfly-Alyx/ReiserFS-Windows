@@ -110,6 +110,7 @@ Note '[luks] retrait propre du disque : Windows attend la reponse du driver'
 # La question que pose "Retirer le peripherique en toute securite"
 $id = (Get-CimInstance Win32_DiskDrive -Filter "Index=$n").PNPDeviceID; $c = $cas | Where-Object P -eq 2; $r = OuvreLuks 2 $c.Mdp $true
 $f = [IO.File]::OpenRead("${r}gros"); $null = $f.ReadByte()
+$k = [Luks]::Brut($n, 2, 0, 1MB); Verifie 'ouvert : personne d''autre n''ouvre la partition chiffree' ($k -eq 'erreur 32') $k
 $k = [Luks]::Retire($id); Verifie 'fichier ouvert : le disque reste' ($k -like '23 *') $k; Note "         $k"
 Verifie 'fichier ouvert : il se lit encore' ([Luks]::Liste() -eq '1' -and $(try { $f.Position = 5MB; $f.ReadByte() -ge 0 } catch { $false })) ([Luks]::Liste()); $f.Close()
 $k = [Luks]::Retire($id); Note "         $k"; Start-Sleep 1
