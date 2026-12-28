@@ -698,7 +698,11 @@ int main(int argc, char **argv)
 	print_banner(program_name);
 
 	if (mode & QUIET_MODE)
+#ifdef _WIN32	/* printf on a closed stream ends the program */
+		freopen("NUL", "w", stdout);
+#else
 		fclose(stdout);
+#endif
 
 	if (mode == DO_NOTHING)
 		exit(0);
