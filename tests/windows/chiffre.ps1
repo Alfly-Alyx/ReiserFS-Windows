@@ -28,6 +28,18 @@ public static class Objets {
       if (nom == "Device") return (uint)Marshal.ReadInt32(q, 16); p = Marshal.ReadIntPtr(q, 8).ToInt64() + max; p = (p + 7) & ~7L; } return 0; } finally { Marshal.FreeHGlobal(b); } }
 }
 '@
+# Relit les options de VeraCrypt dans le registre, comme sa fenetre de reglages
+Add-Type -TypeDefinition @'
+using System; using System.ComponentModel; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class Options {
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  [DllImport("kernel32", SetLastError=true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, IntPtr i, int ni, IntPtr o, int no, out int r, IntPtr v);
+  public static string Relit() { int r; using (var h = CreateFileW(@"\\.\VeraCrypt", 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { if (h.IsInvalid) return "ouverture " + Marshal.GetLastWin32Error();
+    return DeviceIoControl(h, 0x222094, IntPtr.Zero, 0, IntPtr.Zero, 0, out r, IntPtr.Zero) ? "" : "demande " + Marshal.GetLastWin32Error(); } }
+}
+'@
+$verifie = ${function:Verifie}
+function Verifie { & $verifie @args; Note "         objets : $([Objets]::Devices())" }
 function Ouvre($volume) { $c = Programme $vc "/volume `"$volume`" /letter V /password $mdp /pim 1 /nowaitdlg y /quit /silent"; for ($i = 0; $i -lt 20 -and -not (Test-Path '\\.\V:'); $i++) { Start-Sleep -Milliseconds 500 }; Start-Sleep 2; $c }
 function Ferme { $c = Programme $vc '/unmount V /force /quit /silent'; Start-Sleep 1; Note "         objets Device : $([Objets]::Devices())"; $c }
 
@@ -72,6 +84,8 @@ $c = Programme $vf "/create $hc /size 180M /password $mdp /pim 1 /hash sha512 /e
 Verifie 'coffre cree' ($c -eq 0 -and (Test-Path $hc)) $c
 Copy-Item $hc "$t\vide.hc"
 foreach ($i in 1, 2) { $null = Ouvre $hc; $null = Ferme }     # temoin, sans ReiserFS
+$null = Ouvre $hc; $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); $null = Ferme
+foreach ($i in 1, 2, 3) { $null = Ouvre $hc; Note "         $([Vol]::Systeme($r)), objets : $([Objets]::Devices())"; $null = Ferme }     # monte, rien d'autre
 Parcours 'coffre en fichier' $hc
 
 # Une partition chiffree a le meme contenu qu'un coffre en fichier de la meme taille
@@ -84,8 +98,29 @@ $s = [Vol]::Systeme("\\?\GLOBALROOT$dev\"); Verifie 'partition reverrouillee : p
 
 # Les trois options de VeraCrypt : demandes etendues, TRIM, defragmentation par Windows
 Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\veracrypt VeraCryptConfig 0x290 -Type DWord
+$c = [Options]::Relit(); Verifie 'VeraCrypt relit ses options' ($c -eq '') $c
+Parcours 'partition, options permises' $dev
+
+# Disque arrache pendant l'ecriture, volume deverrouille : ReiserFS et NTFS, avec et sans demande d'enregistrement
+foreach ($fs in 'ReiserFS', 'NTFS') { foreach ($force in $true, $false) {
+    $cas = "arrachage, $fs, $(if ($force) { 'enregistrement demande' } else { 'ecriture simple' })"; Note "[chiffre] $cas"
+    $c = Ouvre $dev; if ($c) { Verifie "$cas : deverrouille" $false $c; continue }
+    if ($force) {
+        if ($fs -eq 'NTFS') { $null = Lance 'format.com' @($x, '/FS:NTFS', '/Q', '/Y', '/V:essai') } else { $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x) }
+        for ($i = 0; $i -lt 10 -and [Vol]::Systeme($r) -notlike "*$(if ($fs -eq 'NTFS') { 'NTFS' } else { 'RFSD' })*"; $i++) { Start-Sleep 1 }
+    }
+    Note "         $([Vol]::Systeme($r))"
+    $m = "${r}arrache$force\"; $null = New-Item -ItemType Directory $m; Start-Sleep 6
+    [Miroir]::Demarre($m, $force); Start-Sleep 3; Dismount-DiskImage $d | Out-Null
+    $c = [Miroir]::Arrete(); $n = [Miroir]::Finis; Verifie "$cas : le programme s'arrete" $c
+    $null = Ferme; $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite -NoDriveLetter; Start-Sleep 5
+    $p = Partition1 $d; $dev = "\Device\Harddisk$($p.DiskNumber)\Partition$($p.PartitionNumber)"
+    $c = Ouvre $dev; $e = [Etat]::Volume($x); $c = [Miroir]::Perdus($m, $n); Note "         $n fichiers annonces ecrits : $c ; signale abime : $e"
+    if ($force) { Verifie "$cas : rien de perdu" ($n -gt 0 -and $c -like '0 absents et 0 faux*') $c }
+    if ($fs -eq 'ReiserFS') { $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$cas : reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o" }
+    $null = Ferme
+} }
 $o = Lance 'sc.exe' @('stop', 'veracrypt'); for ($i = 0; $i -lt 15 -and (Get-Service veracrypt).Status -ne 'Stopped'; $i++) { Start-Sleep 1 }
 Verifie 'plus rien ne retient le driver de VeraCrypt' ((Get-Service veracrypt).Status -eq 'Stopped') (Get-Service veracrypt).Status
- $o = Lance 'sc.exe' @('start', 'veracrypt'); Note "         $(Lance 'sc.exe' @('query', 'veracrypt') | Select-String 'STATE' | Out-String)"
-Parcours 'partition, options permises' $dev
+$o = Lance 'sc.exe' @('start', 'veracrypt'); Note "         $o $(Lance 'sc.exe' @('qc', 'veracrypt'))"
 Dismount-DiskImage $d | Out-Null

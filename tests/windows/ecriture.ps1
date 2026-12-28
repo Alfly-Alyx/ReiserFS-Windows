@@ -56,8 +56,9 @@ public static class Miroir {
   }
   // Ecrit des fichiers jusqu'a ce que le disque parte ; rend le nombre de fichiers finis
   public static int Finis; static System.Threading.Thread fil;
-  public static void Demarre(string d) { Finis = 0; fil = new System.Threading.Thread(() => { try { for (int i = 0; i < 100000; i++) { File.WriteAllBytes(d + "a" + i, Contenu(i)); Finis = i + 1; if (i > 40) File.Delete(d + "a" + (i - 40)); } } catch { } }); fil.Start(); }
+  public static void Demarre(string d, bool force = false) { Finis = 0; fil = new System.Threading.Thread(() => { try { for (int i = 0; i < 100000; i++) { using (var f = File.Create(d + "a" + i)) { var x = Contenu(i); f.Write(x, 0, x.Length); if (force) f.Flush(true); } Finis = i + 1; if (i > 40) File.Delete(d + "a" + (i - 40)); } } catch { } }); fil.Start(); }
   public static bool Arrete() { return fil.Join(30000); }
+  public static string Perdus(string d, int finis) { int absents = 0, faux = 0, debut = Math.Max(0, finis - 39); for (int i = debut; i < finis; i++) { try { if (Convert.ToBase64String(File.ReadAllBytes(d + "a" + i)) != Convert.ToBase64String(Contenu(i))) faux++; } catch { absents++; } } return absents + " absents et " + faux + " faux sur " + (finis - debut); }
   public static byte[] Contenu(int i) { return Octets(new Random(i), 100 + i * 977 % 60000); }
   public static string Relit(string d, int finis) { for (int i = Math.Max(0, finis - 39); i < finis; i++) { var x = File.ReadAllBytes(d + "a" + i); var y = Contenu(i); if (Convert.ToBase64String(x) != Convert.ToBase64String(y)) return "a" + i + " : " + x.Length + " octets, attendu " + y.Length; } return ""; }
 }
