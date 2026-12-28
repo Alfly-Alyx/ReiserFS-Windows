@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include "../volformat/volume.h"
 #include "../volformat/volchk.h"
+#include "../../sys/inc/rfsother.h"
 
 /* Chaine de ulib.dll : seul le texte, a l'octet 16, nous interesse. */
 typedef struct { void *table; void *reserved; WCHAR *text; } ULIB_STRING;
@@ -108,20 +109,14 @@ static int run(const WCHAR *tool, const WCHAR *arguments, BOOL protect)
 	return (int)code;
 }
 
-/* Marques d'un autre systeme de fichiers. Une ancienne marque ReiserFS peut rester apres un formatage en NTFS. */
-static BOOL other_filesystem(const BYTE *b)
+static int read_other(void *context, unsigned __int64 offset, unsigned char *page)
 {
-	static const struct { USHORT offset; const char *text; } marks[] = {
-		{ 3, "NTFS    " }, { 3, "EXFAT   " }, { 3, "ReFS" }, { 3, "-FVE-FS-" }, { 54, "FAT1" }, { 82, "FAT32" },
-		{ 0, "XFSB" }, { 1080, "\x53\xEF" }, { 1024, "H+" }, { 1024, "HX" }, { 32769, "CD001" },
-		{ 0, "LUKS\xBA\xBE" }, { 512, "LABELONE" }, { 4086, "SWAPSPACE2" },
-	};
-	size_t i;
+	OVERLAPPED o = { 0 };
+	DWORD n;
 
-	for (i = 0; i < _countof(marks); i++)
-		if (!memcmp(b + marks[i].offset, marks[i].text, strlen(marks[i].text)))
-			return TRUE;
-	return FALSE;
+	o.Offset = (DWORD)offset;
+	o.OffsetHigh = (DWORD)(offset >> 32);
+	return ReadFile((HANDLE)context, page, RFSD_OTHER_PAGE, &n, &o) && n == RFSD_OTHER_PAGE;
 }
 
 /* Chemin NT (\??\X: ou \Device\...) ou nom ordinaire, ouvert avec tous les partages. */
@@ -172,13 +167,16 @@ static DWORD check_reiserfs(const WCHAR *name)
 		;	/* trop petit pour du ReiserFS */
 	} else if (!ReadFile(volume, b, LENGTH, &n, NULL)) {
 		rc = GetLastError();
-	} else if (n == LENGTH && !other_filesystem(b)) {
+	} else if (n == LENGTH) {
 		memcpy(&blocks, b + SUPER, 4);
 		memcpy(&block, b + SUPER + 44, 2);
 		if ((!memcmp(b + SUPER + 52, "ReIsErFs", 8) || !memcmp(b + SUPER + 52, "ReIsEr2Fs", 9) ||
 		      !memcmp(b + SUPER + 52, "ReIsEr3Fs", 9)) &&
-		    block >= 512 && !(block & (block - 1)) && blocks && (ULONGLONG)blocks * block <= (ULONGLONG)size.QuadPart)
-			rc = ERROR_SUCCESS;
+		    block >= 512 && !(block & (block - 1)) && blocks && (ULONGLONG)blocks * block <= (ULONGLONG)size.QuadPart) {
+			int other = RfsdHoldsOther(read_other, volume, size.QuadPart, b);
+
+			rc = !other ? ERROR_SUCCESS : other > 0 ? ERROR_UNRECOGNIZED_VOLUME : ERROR_READ_FAULT;
+		}
 	}
 	if (b)
 		VirtualFree(b, 0, MEM_RELEASE);

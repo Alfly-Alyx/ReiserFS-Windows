@@ -23,6 +23,7 @@
 #include <wdmguid.h>
 #include <mountmgr.h>
 #include <ntddstor.h>
+#include "rfsother.h"
 
 /* GLOBALS ******************************************************************/
 
@@ -51,6 +52,8 @@ IO_WORKITEM_ROUTINE RfsdAutoMountWorker;
 static NTSTATUS RfsdAssignDriveLetter(IN PUNICODE_STRING VolumeName, IN BOOLEAN Hidden);
 static NTSTATUS RfsdShowVolume(IN PDEVICE_OBJECT Volume);
 static NTSTATUS RfsdProbeVolume(IN PDEVICE_OBJECT Volume);
+static NTSTATUS RfsdReadAt(IN PDEVICE_OBJECT Volume, IN LONGLONG Position, IN PVOID Buffer);
+static RFSD_OTHER_READ RfsdReadOther;
 static ULONGLONG RfsdGptAttributes(IN PDEVICE_OBJECT Volume);
 
 #ifdef ALLOC_PRAGMA
@@ -60,6 +63,9 @@ static ULONGLONG RfsdGptAttributes(IN PDEVICE_OBJECT Volume);
 #pragma alloc_text(PAGE, RfsdAutoMountWorker)
 #pragma alloc_text(PAGE, RfsdAssignDriveLetter)
 #pragma alloc_text(PAGE, RfsdProbeVolume)
+#pragma alloc_text(PAGE, RfsdReadAt)
+#pragma alloc_text(PAGE, RfsdReadOther)
+#pragma alloc_text(PAGE, RfsdBelongsToOther)
 #pragma alloc_text(PAGE, RfsdGptAttributes)
 #pragma alloc_text(PAGE, RfsdShowVolume)
 #endif
@@ -202,31 +208,24 @@ RfsdAutoMountWorker (PDEVICE_OBJECT DeviceObject, PVOID Context)
     RfsdAutoMountDone();
 }
 
-/* STATUS_SUCCESS if the volume holds a ReiserFS super block that this driver mounts. */
+/* Reads AUTOMOUNT_READ_SIZE bytes, whether the volume is mounted or not.  Buffer is not paged. */
 static NTSTATUS
-RfsdProbeVolume (IN PDEVICE_OBJECT Volume)
+RfsdReadAt (IN PDEVICE_OBJECT Volume, IN LONGLONG Position, IN PVOID Buffer)
 {
     KEVENT          Event;
     IO_STATUS_BLOCK IoStatus;
     LARGE_INTEGER   Offset;
     NTSTATUS        Status;
-    PVOID           Buffer;
     PIRP            Irp;
 
     PAGED_CODE();
 
-    Buffer = ExAllocatePoolWithTag(NonPagedPool, AUTOMOUNT_READ_SIZE, RFSD_POOL_TAG);
-    if (!Buffer) {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
-    Offset.QuadPart = SUPER_BLOCK_OFFSET;
+    Offset.QuadPart = Position;
     IoStatus.Information = 0;
 
     Irp = IoBuildSynchronousFsdRequest(IRP_MJ_READ, Volume, Buffer, AUTOMOUNT_READ_SIZE, &Offset, &Event, &IoStatus);
     if (!Irp) {
-        ExFreePool(Buffer);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
     SetFlag(IoGetNextIrpStackLocation(Irp)->Flags, SL_OVERRIDE_VERIFY_VOLUME);
@@ -236,12 +235,64 @@ RfsdProbeVolume (IN PDEVICE_OBJECT Volume)
         KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
         Status = IoStatus.Status;
     }
+    return NT_SUCCESS(Status) && IoStatus.Information < AUTOMOUNT_READ_SIZE ? STATUS_END_OF_FILE : Status;
+}
+
+static int
+RfsdReadOther (void *Context, unsigned __int64 Offset, unsigned char *Page)
+{
+    PAGED_CODE();
+
+    return NT_SUCCESS(RfsdReadAt((PDEVICE_OBJECT) Context, (LONGLONG) Offset, Page));
+}
+
+int
+RfsdBelongsToOther (IN PDEVICE_OBJECT Volume)
+{
+    GET_LENGTH_INFORMATION  Length = { 0 };
+    ULONG                   Size = sizeof(Length);
+    PUCHAR                  Page;
+    int                     Other;
+
+    C_ASSERT(AUTOMOUNT_READ_SIZE == RFSD_OTHER_PAGE);
+
+    PAGED_CODE();
+
+    Page = ExAllocatePoolWithTag(NonPagedPool, RFSD_OTHER_PAGE, RFSD_POOL_TAG);
+    if (!Page) {
+        return -1;
+    }
+    if (!NT_SUCCESS(RfsdDiskIoControl(Volume, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &Length, &Size))) {
+        Length.Length.QuadPart = 0;
+    }
+    Other = RfsdHoldsOther(RfsdReadOther, Volume, (ULONGLONG) Length.Length.QuadPart, Page);
+    if (Other == 0 && Length.Length.QuadPart == 0) {
+        Other = -1;                                 // The end, where some RAID arrays have their mark, was not seen
+    }
+    ExFreePool(Page);
+    return Other;
+}
+
+/* STATUS_SUCCESS if the volume holds a ReiserFS super block that this driver mounts. */
+static NTSTATUS
+RfsdProbeVolume (IN PDEVICE_OBJECT Volume)
+{
+    NTSTATUS        Status;
+    PVOID           Buffer;
+
+    PAGED_CODE();
+
+    Buffer = ExAllocatePoolWithTag(NonPagedPool, AUTOMOUNT_READ_SIZE, RFSD_POOL_TAG);
+    if (!Buffer) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Status = RfsdReadAt(Volume, SUPER_BLOCK_OFFSET, Buffer);
 
     if (Status == STATUS_END_OF_FILE || Status == STATUS_INVALID_PARAMETER) {
         Status = STATUS_UNRECOGNIZED_VOLUME;        // Too small to hold a super block
     } else if (NT_SUCCESS(Status) &&
-               (IoStatus.Information < sizeof(RFSD_SUPER_BLOCK) ||
-                !SuperblockContainsMagicKey((PRFSD_SUPER_BLOCK) Buffer))) {
+               (!SuperblockContainsMagicKey((PRFSD_SUPER_BLOCK) Buffer) || RfsdBelongsToOther(Volume) > 0)) {
         Status = STATUS_UNRECOGNIZED_VOLUME;
     }
 

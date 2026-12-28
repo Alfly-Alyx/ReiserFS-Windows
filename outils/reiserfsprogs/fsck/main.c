@@ -1263,6 +1263,10 @@ static int open_devices_for_rollback(char *file_name, struct fsck_data *data)
 
 		return -1;
 	}
+#ifdef _WIN32
+	if (win_holds_other(fd))
+		return -1;
+#endif
 
 	fs = getmem(sizeof(*fs));
 	fs->fs_dev = fd;

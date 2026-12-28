@@ -664,6 +664,7 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
     ULONG                       dwBytes;
     DISK_GEOMETRY               DiskGeometry;
     PLIST_ENTRY                 ListEntry;
+    int                         Other = 0;
 
     __try {
 
@@ -787,6 +788,14 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             Status = STATUS_UNRECOGNIZED_VOLUME;
         }
 
+        if (NT_SUCCESS(Status)) {
+            // An old super block, on what is now a part of a RAID array, for instance: not ours any more
+            Other = RfsdBelongsToOther(TargetDeviceObject);
+            if (Other > 0) {
+                Status = STATUS_UNRECOGNIZED_VOLUME;
+            }
+        }
+
         if (!NT_SUCCESS(Status)) {
             __leave;
         }
@@ -831,7 +840,10 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             }
 
 #if RFSD_JOURNAL_WRITE
-            RfsdAllowWriting(Vcb);
+            // Never on a volume that may belong to something else
+            if (Other == 0) {
+                RfsdAllowWriting(Vcb);
+            }
 #endif
 
             ClearFlag(VolumeDeviceObject->Flags, DO_DEVICE_INITIALIZING);
