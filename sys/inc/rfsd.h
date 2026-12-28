@@ -647,6 +647,10 @@ typedef struct _RFSD_VCB {
 #define VCB_REMOVABLE_MEDIA     0x80000000
 
 
+// The tree could not be read: a program must not take it for a file that does not exist
+#define RfsdReadError(Vcb)      ((Vcb)->Damaged ? STATUS_FILE_CORRUPT_ERROR : STATUS_IO_DEVICE_ERROR)
+#define RfsdIsReadError(Status) ((Status) == STATUS_FILE_CORRUPT_ERROR || (Status) == STATUS_IO_DEVICE_ERROR)
+
 #define IsMounted(Vcb)    (IsFlagOn(Vcb->Flags, VCB_MOUNTED))
 
 //
@@ -1379,6 +1383,11 @@ RfsdGetInodeLba (IN PRFSD_VCB   Vcb,
          IN __u32 DirectoryID,
 		 IN __u32 ParentID,
          OUT PLONGLONG offset);
+
+NTSTATUS
+RfsdLoadStatData (IN PRFSD_VCB Vcb,
+            IN PRFSD_KEY_IN_MEMORY Key,
+            IN OUT PRFSD_INODE Inode);
 
 BOOLEAN
 RfsdLoadInode (IN PRFSD_VCB Vcb,
