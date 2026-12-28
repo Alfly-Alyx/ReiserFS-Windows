@@ -25,6 +25,7 @@ struct target {
 	char name[MAX_PATH];
 	int volume;
 	HANDLE locked;		/* volume verrouille, garde jusqu'a la fin du programme */
+	int replaced;		/* l'ancien systeme de fichiers est demonte : win_replace */
 	struct page *pages[4096];	/* ecritures retenues en memoire */
 };
 static struct target *targets[MAX_TARGET];
@@ -116,6 +117,8 @@ static void set_errno(void)
 	}
 }
 
+static BOOL flush_volume(struct target *t);
+
 static HANDLE open_handle(struct target *t, int writable)
 {
 	HANDLE h = CreateFileA(t->name, GENERIC_READ | (writable ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -145,8 +148,22 @@ static void release_volumes(void)
 
 		if (!h)
 			continue;
-		if (!FlushFileBuffers(h))
+		if (!flush_volume(targets[i]))
 			fprintf(stderr, "%s : vidage du cache impossible, erreur %lu / flush failed.\n", targets[i]->name, GetLastError());
+		h = targets[i]->locked;
+		if (targets[i]->replaced) {
+			/* Un programme a pu ouvrir le volume pendant le formatage : on oublie ce que Windows y a vu */
+			DeviceIoControl(h, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0, &n, NULL);
+			CloseHandle(h);
+			targets[i]->locked = NULL;
+			h = open_handle(targets[i], 1);
+			if (h == INVALID_HANDLE_VALUE)
+				continue;
+			if (DeviceIoControl(h, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &n, NULL))
+				DeviceIoControl(h, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &n, NULL);
+			CloseHandle(h);
+			continue;
+		}
 		/* Demonter oblige Windows a relire le volume modifie. */
 		if (!DeviceIoControl(h, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &n, NULL))
 			fprintf(stderr, "%s : demontage impossible, erreur %lu / dismount failed.\n", targets[i]->name, GetLastError());
@@ -180,6 +197,57 @@ static HANDLE lock_volume(struct target *t)
 	if (!registered++)
 		atexit(release_volumes);
 	return t->locked = h;
+}
+
+/*
+ * L'ancien systeme de fichiers va etre remplace : il doit partir avant la premiere ecriture. Celui d'exFAT, demonte
+ * apres, remet son premier secteur sur le nouveau, qui n'est alors plus reconnu.
+ */
+int win_replace(int fd)
+{
+	struct target *t = files[fd - FIRST_FD].target;
+	DWORD n;
+
+	if (!t->volume || !t->locked || t->replaced)
+		return 0;
+	if (!DeviceIoControl(t->locked, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, &n, NULL)) {
+		fprintf(stderr, "%s : demontage impossible, erreur %lu ; rien n'a ete ecrit / dismount failed, nothing was written.\n",
+			t->name, GetLastError());
+		return -1;
+	}
+	t->replaced = 1;
+	return 0;
+}
+
+/* Une fois demontes, les drivers de FAT et d'exFAT ne vident plus le cache du disque : il faut rouvrir le volume. */
+static BOOL flush_volume(struct target *t)
+{
+	HANDLE h;
+	DWORD n;
+	int i;
+
+	if (FlushFileBuffers(t->locked))
+		return TRUE;
+	if (!t->replaced || GetLastError() != ERROR_NOT_READY)
+		return FALSE;
+	DeviceIoControl(t->locked, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0, &n, NULL);
+	h = open_handle(t, 1);
+	if (h == INVALID_HANDLE_VALUE)
+		return FALSE;
+	for (i = 0; !DeviceIoControl(h, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &n, NULL); i++) {
+		if (i == 10) {
+			CloseHandle(h);
+			SetLastError(ERROR_BUSY);
+			return FALSE;
+		}
+		Sleep(300);
+	}
+	for (i = 0; i < MAX_FD; i++)
+		if (files[i].target == t && files[i].handle == t->locked)
+			files[i].handle = h;
+	CloseHandle(t->locked);
+	t->locked = h;
+	return FlushFileBuffers(h);
 }
 
 int win_open(const char *name, int flags, ...)
@@ -378,7 +446,10 @@ int win_fsync(int fd)
 
 	if (i < 0)
 		return -1;
-	if (!files[i].writable || win_never_write || FlushFileBuffers(files[i].handle))
+	if (!files[i].writable || win_never_write)
+		return 0;
+	if (files[i].target->locked && files[i].handle == files[i].target->locked ? flush_volume(files[i].target) :
+	    FlushFileBuffers(files[i].handle))
 		return 0;
 	set_errno();
 	return -1;

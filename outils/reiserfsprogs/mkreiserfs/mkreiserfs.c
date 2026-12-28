@@ -813,6 +813,10 @@ int main(int argc, char **argv)
 			return 1;
 	}
 
+#ifdef _WIN32
+	if (win_replace(fs->fs_dev))
+		return 1;
+#endif
 	invalidate_other_formats(fs->fs_dev);
 #ifdef _WIN32
 	win_clear_raid(fs->fs_dev);
