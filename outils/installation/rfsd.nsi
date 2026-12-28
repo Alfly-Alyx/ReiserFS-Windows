@@ -34,6 +34,10 @@ Unicode true
 !define SERVICE "SYSTEM\CurrentControlSet\Services\${NOM}"
 !define JOURNAL "SYSTEM\CurrentControlSet\Services\EventLog\System\rfsd"
 !define TACHE "ReiserFS for Windows\Optimize"
+; Menu du clic droit, volumes LUKS. Sur les disques, pour tout le monde. Sur "Ce PC", Windows reserve sa cle machine a
+; TrustedInstaller : on ne force rien, l'entree va dans la cle de chaque utilisateur qui a une session ouverte.
+!define MENU_DISQUE "Software\Classes\Drive\shell\ReiserFS.Unlock"
+!define MENU_PC "CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\ReiserFS.Unlock"
 
 Name "${AFFICHE}"
 OutFile "${SORTIE}"
@@ -64,6 +68,8 @@ LangString REDEMARRER ${LANG_ENGLISH} "Everything is installed. Restart Windows 
 LangString REDEMARRER ${LANG_FRENCH} "Tout est installé. Redémarrer Windows pour finir."
 LangString A_FINIR ${LANG_ENGLISH} "${AFFICHE} was removed, but Windows has not restarted since. Restart Windows, then run this installation again."
 LangString A_FINIR ${LANG_FRENCH} "${AFFICHE} a été désinstallé, mais Windows n'a pas redémarré depuis. Redémarrer Windows, puis relancer cette installation."
+LangString MENU ${LANG_ENGLISH} "Unlock with ReiserFS"
+LangString MENU ${LANG_FRENCH} "Déverrouiller avec ReiserFS"
 LangString RETIRE ${LANG_ENGLISH} "${AFFICHE} is removed. The driver stays in memory until Windows restarts."
 LangString RETIRE ${LANG_FRENCH} "${AFFICHE} est désinstallé. Le driver reste en mémoire jusqu'au redémarrage de Windows."
 LangString TACHE_ECHEC ${LANG_ENGLISH} "The automatic optimization task could not be created (code $0). The rest is installed."
@@ -124,6 +130,43 @@ FunctionEnd
     ${EndIf}
 !macroend
 
+; rundll32 cherche de lui-meme UnlockW, en Unicode, a partir de "Unlock".
+!macro Menu RACINE CLE SUITE
+    WriteRegStr ${RACINE} "${CLE}" "MUIVerb" "$(MENU)"
+    WriteRegStr ${RACINE} "${CLE}" "Icon" "$INSTDIR\Uninstall.exe,0"
+    WriteRegStr ${RACINE} "${CLE}" "HasLUAShield" ""
+    WriteRegStr ${RACINE} "${CLE}\command" "" '"$WINDIR\System32\rundll32.exe" "$WINDIR\System32\urfsd.dll",Unlock${SUITE}'
+!macroend
+
+; ACTION pour chaque utilisateur dont la session est ouverte ; $R6 : sa partie du registre
+!macro PourChacun ACTION
+    StrCpy $R5 0
+    ${Do}
+        EnumRegKey $R6 HKU "" $R5
+        ${If} $R6 == ""
+            ${Break}
+        ${EndIf}
+        IntOp $R5 $R5 + 1
+        StrCpy $R7 $R6 6
+        StrCpy $R8 $R6 "" -8
+        ${If} $R8 == "_Classes"
+            ${If} $R7 == "S-1-5-"
+            ${OrIf} $R7 == "S-1-12"
+                !insertmacro ${ACTION}
+            ${EndIf}
+        ${EndIf}
+    ${Loop}
+!macroend
+!macro PoserMenu
+    !insertmacro Menu HKU "$R6\${MENU_PC}" ""
+!macroend
+; Les cles au-dessus partent si elles sont vides : c'est nous qui les avions faites.
+!macro RetirerMenu
+    DeleteRegKey HKU "$R6\${MENU_PC}"
+    DeleteRegKey /ifempty HKU "$R6\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell"
+    DeleteRegKey /ifempty HKU "$R6\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}"
+!macroend
+
 !macro RetirerFormat
     DeleteRegKey HKLM "${FORMATS}\ReiserFS"
     DeleteRegKey /ifempty HKLM "${FORMATS}"
@@ -150,6 +193,7 @@ Section
     File /oname=LICENSE-VolFormat.txt "..\volformat\LICENSE.txt"
     File /oname=README-reiserfsprogs.txt "..\reiserfsprogs\README"     ; licence des outils
     File /oname=CREDITS-reiserfsprogs.txt "..\reiserfsprogs\CREDITS"
+    File /oname=LICENSE-Argon2.txt "..\argon2\LICENSE"
     File /oname=$WINDIR\System32\urfsd.dll "${OUTILS}\urfsd.dll"
     ${If} $R1 != 0
         File /oname=$WINDIR\System32\drivers\rfsd.sys "${SYS}"
@@ -181,6 +225,9 @@ Section
     WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeAnalyze" "%1 /A"
     WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeDefrag" "%1 /D"
     WriteRegStr HKLM "${VERIFS}\ReiserFS" "OptimizeTrim" "%1 /L"
+
+    !insertmacro Menu HKLM "${MENU_DISQUE}" " %1"
+    !insertmacro PourChacun PoserMenu
 
     ; ReiserFS n'est ajoute a VolFormat que si VolFormat est la.
     Call VolFormat
@@ -323,6 +370,7 @@ Section "Uninstall"
     Delete "$INSTDIR\rfsdopt.exe"
     Delete "$INSTDIR\COPYING.txt"
     Delete "$INSTDIR\LICENSE-VolFormat.txt"
+    Delete "$INSTDIR\LICENSE-Argon2.txt"
     Delete "$INSTDIR\README-reiserfsprogs.txt"
     Delete "$INSTDIR\CREDITS-reiserfsprogs.txt"
     Delete "$INSTDIR\Uninstall.exe"
@@ -335,6 +383,8 @@ Section "Uninstall"
     DeleteRegKey HKLM "${VERIFS}\ReiserFS"
     DeleteRegKey /ifempty HKLM "${VERIFS}"
     !insertmacro RetirerFormat
+    DeleteRegKey HKLM "${MENU_DISQUE}"
+    !insertmacro PourChacun RetirerMenu
     DeleteRegKey HKLM "Software\${NOM}"
     DeleteRegKey HKLM "${DESINST}"
     DeleteRegKey HKLM "${JOURNAL}"

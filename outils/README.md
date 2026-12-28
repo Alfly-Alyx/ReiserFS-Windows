@@ -70,3 +70,5 @@ Three are fixed: undo block list offsets counted in bytes instead of elements an
 ## License
 
 GPL v2, with the authors' clause that their credits must be kept: see `reiserfsprogs/README`.
+
+`argon2/` is the Argon2 reference code, unmodified, by Daniel Dinu, Dmitry Khovratovich, Jean-Philippe Aumasson and Samuel Neves. Its authors offer it under CC0 1.0 or Apache 2.0; this project uses it under CC0 1.0. See `argon2/LICENSE`.

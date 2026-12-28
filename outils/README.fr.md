@@ -101,3 +101,5 @@ Ils formatent des images de 40 Mio, 200 Mio et 5 Gio, vérifient les cibles refu
 ## Licence
 
 GPL v2, avec la clause des auteurs qui demande de garder leurs crédits : voir `reiserfsprogs/README`.
+
+`argon2/` est le code de référence d'Argon2, non modifié, de Daniel Dinu, Dmitry Khovratovich, Jean-Philippe Aumasson et Samuel Neves. Ses auteurs le proposent sous CC0 1.0 ou Apache 2.0 ; ce projet l'utilise sous CC0 1.0. Voir `argon2/LICENSE`.
