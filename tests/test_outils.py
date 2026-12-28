@@ -3,7 +3,7 @@ Usage : python -I test_outils.py DOSSIER_DES_OUTILS DOSSIER_DE_TRAVAIL [IMAGE_RE
 Chaque resultat est relu par lire_image.py, qui ne partage aucun code avec les outils."""
 import ctypes, os, random, re, shutil, struct, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from marques import marques
+from marques import anciens_raid, marques
 
 tools, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 real = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else None
@@ -72,6 +72,21 @@ for name, offset, mark in marques(len(good)):
     check(name + ' : reiserfsck refuse, image identique', codes == [8] * 4 and open('autre.img', 'rb').read() == data, str(codes))
     code, _ = run('mkreiserfs', '-f', '-f', 'autre.img')
     check(name + ' : formater expres reste possible', code == 0 and run('reiserfsck', '--check', '--yes', 'autre.img')[0] == 0)
+date = int.from_bytes(good[65536 + 120:65536 + 124], 'little')
+taille = int.from_bytes(good[65536:65536 + 4], 'little') * 4096
+check('le ReiserFS couvre tout le volume, et est date', taille == len(good) and date > 1700000000, '%d %d %d' % (taille, len(good), date))
+for name, offset, mark, refused in anciens_raid(len(good), date):
+    open('autre.img', 'wb').write(good[:offset] + mark + good[offset + len(mark):])
+    code, _ = run('reiserfsck', '--check', '--yes', 'autre.img')
+    check('ancien RAID ' + name + (' : refuse' if refused else ' : accepte'), code == (8 if refused else 0), str(code))
+    # Le ReiserFS d'un miroir s'arrete avant la marque, celui de plusieurs disques depasse le volume
+    for cas, blocs in (('miroir', offset // 4096), ('agregat', len(good) // 4096 * 2 - 64)):
+        petit = bytearray(good)
+        petit[65536:65536 + 4] = blocs.to_bytes(4, 'little')
+        petit[offset:offset + len(mark)] = mark
+        open('autre.img', 'wb').write(petit)
+        code, _ = run('reiserfsck', '--check', '--yes', 'autre.img')
+        check('ancien RAID %s, %s : refuse' % (name, cas), code == 8, str(code))
 os.remove('autre.img')
 
 def pending(image):

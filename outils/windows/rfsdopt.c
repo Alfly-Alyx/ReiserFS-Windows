@@ -81,12 +81,47 @@ static int usage(void)      /* /MOUNT n'est que pour l'installateur */
 
 typedef union { VOLUME_DISK_EXTENTS e; BYTE bytes[sizeof(VOLUME_DISK_EXTENTS) + MAX_DISKS * sizeof(DISK_EXTENT)]; } DISKS;
 
-/* Un volume chiffre ouvert par VeraCrypt ne dit pas toujours sur quel disque il est : aucun disque, alors. */
-static void find_disks(HANDLE volume, DISKS *disks)
+static BOOL disks_of(HANDLE volume, DISKS *disks)
 {
     DWORD size;
 
-    if (!DeviceIoControl(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, disks, sizeof(*disks), &size, NULL)) disks->e.NumberOfDiskExtents = 0;
+    if (DeviceIoControl(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, disks, sizeof(*disks), &size, NULL)) return TRUE;
+    disks->e.NumberOfDiskExtents = 0;
+    return FALSE;
+}
+
+/*
+ * Les disques du volume. Un coffre de VeraCrypt garde dans un fichier n'en a pas : on prend ceux du volume ou est ce
+ * fichier, et on rend TRUE. Le numero de la demande et la place du nom viennent de Common/Apidrvr.h, de VeraCrypt.
+ */
+static BOOL find_disks(const wchar_t *name, HANDLE volume, DISKS *disks)
+{
+    static const wchar_t device[] = L"\\Device\\VeraCryptVolume";
+    union { int drive; BYTE bytes[8192]; } properties = { 0 };
+    wchar_t *path = (wchar_t *) (properties.bytes + 2 * sizeof(int)), target[MAX_PATH], root[MAX_PATH];
+    HANDLE h;
+    DWORD size;
+    BOOL ok;
+
+    if (disks_of(volume, disks)) return FALSE;
+    if (!QueryDosDeviceW(name + 4, target, ARRAYSIZE(target)) || wcsncmp(target, device, ARRAYSIZE(device) - 1)) return FALSE;
+    properties.drive = target[ARRAYSIZE(device) - 1] - L'A';
+
+    h = CreateFileW(L"\\\\.\\VeraCrypt", 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    ok = DeviceIoControl(h, CTL_CODE(FILE_DEVICE_UNKNOWN, 0x807, METHOD_BUFFERED, FILE_ANY_ACCESS),
+                         &properties, sizeof(properties), &properties, sizeof(properties), &size, NULL);
+    CloseHandle(h);
+    path[MAX_PATH - 1] = 0;
+    if (!ok || wcsncmp(path, L"\\??\\", 4)) return FALSE;
+
+    if (!GetVolumePathNameW(path + 4, root, ARRAYSIZE(root)) || !GetVolumeNameForVolumeMountPointW(root, target, ARRAYSIZE(target))) return FALSE;
+    target[wcslen(target) - 1] = 0;
+    h = CreateFileW(target, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    ok = disks_of(h, disks);
+    CloseHandle(h);
+    return ok;
 }
 
 /* Un seul programme a la fois par disque, avec le meme nom que VolFormat et son defrag ; un seul nom pour tous les disques inconnus. */
@@ -139,10 +174,10 @@ static int disk_says(HANDLE volume, STORAGE_PROPERTY_ID property)
            size >= sizeof(answer) ? answer.TrimEnabled ? YES : NO : UNKNOWN;
 }
 
-/* Le volume le dit ; sinon, un volume chiffre par exemple, les disques sur lesquels il est. */
-static int is_hard_disk(HANDLE volume, const DISKS *disks)
+/* Le volume le dit ; sinon, ou si c'est un fichier, les disques sur lesquels il est. */
+static int is_hard_disk(HANDLE volume, const DISKS *disks, BOOL in_file)
 {
-    int says = disk_says(volume, StorageDeviceSeekPenaltyProperty);
+    int says = in_file ? UNKNOWN : disk_says(volume, StorageDeviceSeekPenaltyProperty);
     DWORD i;
 
     if (says != UNKNOWN || !disks->e.NumberOfDiskExtents) return says;
@@ -196,6 +231,7 @@ static int optimize(const wchar_t *name, ULONG action, ULONG flags)
     RFSD_OPTIMIZE o = { 0 };
     DISKS disks;
     int result, hard;
+    BOOL in_file;
 
     swprintf_s(root, ARRAYSIZE(root), L"%s\\", name);
     if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, system, ARRAYSIZE(system)) || wcscmp(system, L"RFSD")) {
@@ -210,12 +246,12 @@ static int optimize(const wchar_t *name, ULONG action, ULONG flags)
         return error == ERROR_WRITE_PROTECT ? NOT_WRITABLE : FAILED;
     }
 
-    find_disks(volume, &disks);
+    in_file = find_disks(name, volume, &disks);
     result = action == ANALYZE ? DONE : lock_disks(&disks, locks, &count);
     if (result == BUSY) {
         say(L"This disk is already being optimized.\n", L"Ce disque est déjà en cours d'optimisation.\n");
     } else if (result == DONE) {
-        hard = is_hard_disk(volume, &disks);
+        hard = is_hard_disk(volume, &disks, in_file);
         if (action == 0) {
             action = disk_says(volume, StorageDeviceTrimProperty) == YES ? TRIM : hard == YES ? DEFRAG : 0;
         } else if (action == DEFRAG && hard == UNKNOWN && disk_says(volume, StorageDeviceTrimProperty) != YES) {
@@ -228,6 +264,9 @@ static int optimize(const wchar_t *name, ULONG action, ULONG flags)
             say(L"Nothing to do: this disk has no TRIM, and is not known to be a hard disk.\n",
                 L"Rien à faire : ce disque n'a pas de TRIM, et n'est pas connu comme disque dur.\n");
             /* Rien n'etait demande de precis : c'est fait. defrag.com attend 0 ici. */
+        } else if (action == DEFRAG && in_file && hard == NO) {     /* Le volume, lui, peut se dire disque dur */
+            say(L"This operation does not suit this disk.\n", L"Cette opération ne convient pas à ce disque.\n");
+            result = NOT_FOR_THIS_DISK;
         } else {
             result = run(volume, action, flags, &o);
         }

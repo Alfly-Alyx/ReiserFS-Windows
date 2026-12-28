@@ -2,10 +2,10 @@
 import struct
 
 
-def raid(offset, version):
+def raid(offset, version, cree=0, utilise=0):
     if version == 0:
-        return struct.pack('<4I', 0xa92b4efc, 0, 90, 0)
-    return struct.pack('<2I', 0xa92b4efc, 1) + bytes(136) + struct.pack('<Q', offset // 512)
+        return struct.pack('<4I8xI', 0xa92b4efc, 0, 90, 0, cree) + bytes(100) + struct.pack('<I', utilise)
+    return struct.pack('<2I64xQ64xQ40xQ', 0xa92b4efc, 1, cree, offset // 512, utilise)
 
 
 def marques(size):
@@ -20,6 +20,16 @@ def marques(size):
             ('NTFS', 3, b'NTFS    '), ('exFAT', 3, b'EXFAT   '), ('ReFS', 3, b'ReFS'), ('BitLocker', 3, b'-FVE-FS-'), ('FAT16', 54, b'FAT16   '),
             ('FAT32', 82, b'FAT32   '), ('XFS', 0, b'XFSB'), ('ext', 1080, b'\x53\xef'), ('HFS+', 1024, b'H+'), ('F2FS', 1024, b'\x10\x20\xf5\xf2'),
             ('JFS', 32768, b'JFS1'), ('ISO', 32769, b'CD001'), ('swap', 4086, b'SWAPSPACE2')]
+
+
+def anciens_raid(size, date):
+    """Marques laissees a la fin du disque, `date` etant celle du formatage en ReiserFS : nom, position, octets, refuse."""
+    fin = (size // 512 - 16 & ~7) * 512
+    ancien = (size & ~0xffff) - 0x10000
+    return [(nom + ', ' + cas, offset, raid(offset, version, cree, utilise), refuse)
+            for nom, offset, version in (('1.0', fin, 1), ('0.90', ancien, 0))
+            for cas, cree, utilise, refuse in (('plus ancien', date - 9000, date - 5000, False), ('cree apres', date + 5000, date + 9000, True),
+                                               ('utilise apres', date - 9000, date + 5000, True), ('sans horloge', 5, 9, True))]
 
 
 if __name__ == '__main__':      # marques.py IMAGE DEBUT TAILLE NOM

@@ -58,6 +58,33 @@ static unsigned __int64 RfsdRaidOffset(unsigned __int64 Size, int i)
 }
 
 /*
+ * A disk that left its RAID array and was formatted since may keep the mark at its end.  Page:
+ * the page with the mark, lost here.  Only certain when ReiserFS covers the mark without going
+ * past the volume, which neither a ReiserFS inside a mirror nor one spread over several disks
+ * does, and was made after the array was last used.  A date before 2000 means no clock.
+ */
+static int RfsdIsRaidStale(RFSD_OTHER_READ *Read, void *Context, unsigned __int64 Offset, unsigned __int64 Size, unsigned char *Page)
+{
+    unsigned __int64 Made, Used, End;
+
+    if (!RfsdOtherSame(Page, "\xfc\x4e\x2b\xa9", 4)) {
+        return 0;
+    }
+    if (RfsdOtherNumber(Page + 4, 4) == 1) {
+        Made = RfsdOtherNumber(Page + 72, 5);                /* Seconds; the rest is microseconds */
+        Used = RfsdOtherNumber(Page + 192, 5);
+    } else {
+        Made = RfsdOtherNumber(Page + 24, 4);
+        Used = RfsdOtherNumber(Page + 128, 4);
+    }
+    if (Made < 946684800 || Used < Made || !Read(Context, 0x10000, Page) || !RfsdOtherSame(Page + 52, "ReIsEr2Fs", 9)) {
+        return 0;
+    }
+    End = RfsdOtherNumber(Page, 4) * RfsdOtherNumber(Page + 44, 2);
+    return Offset < End && End <= Size && RfsdOtherNumber(Page + 120, 4) > Used;
+}
+
+/*
  * 1: the volume holds something else.  0: no mark of anything else.  -1: a part could not be
  * read, so it is not known.  Size may be 0 when unknown: the end is then not looked at.
  */
@@ -98,7 +125,7 @@ static int RfsdHoldsOther(RFSD_OTHER_READ *Read, void *Context, unsigned __int64
         }
         if (!Read(Context, Offset, Page)) {
             Unknown = -1;
-        } else if (RfsdIsRaid(Page, Offset)) {
+        } else if (RfsdIsRaid(Page, Offset) && !RfsdIsRaidStale(Read, Context, Offset, Size, Page)) {
             return 1;
         }
     }
