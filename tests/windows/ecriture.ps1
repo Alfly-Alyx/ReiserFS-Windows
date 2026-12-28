@@ -82,7 +82,7 @@ function Essaie($quoi, $code) { try { & $code; Verifie $quoi $true } catch { Ver
 function Refuse($quoi, $code) { $m = try { & $code | Out-Null; '' } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })" }; Verifie $quoi ($m -ne '') 'accepte'; Note "         $m" }
 
 # Les etapes "abime", "autres", "chiffre" et "bitlocker" ne font que cela : tout ensemble depassent les 15 minutes de la machine
-if ($env:ETAPE -notin 'abime', 'autres', 'chiffre', 'arrachage', 'bitlocker', 'plein') {
+if ($env:ETAPE -notin 'abime', 'autres', 'chiffre', 'arrachage', 'bitlocker', 'plein', 'luks') {
 
 $d = Attache "$t\ecrit.img" @('gpt')
 $r = "$(Lettre $d):\"
@@ -319,7 +319,7 @@ $n = 0
 foreach ($v in [regex]::Matches($nsi, '"\$\{VERIFS\}\\ReiserFS" "(Optimize\w+)" "([^"]*)"')) { Set-ItemProperty $cle $v.Groups[1].Value $v.Groups[2].Value.Replace('$INSTDIR', $prog); $n++ }
 Verifie 'inscription lue dans l''installateur' ($n -eq 5 -and $marques -like '65588:*') "$n $marques"
 
-if ($env:ETAPE -notin 'chiffre', 'arrachage', 'bitlocker', 'plein') {
+if ($env:ETAPE -notin 'chiffre', 'arrachage', 'bitlocker', 'plein', 'luks') {
 $r = Rattache $d; $x = $r.Substring(0, 2)
 $o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
 $o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie 'chkdsk /F /X : volume sain' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
@@ -341,3 +341,4 @@ if ($env:ETAPE -eq 'abime') { . "$here\abime.ps1" }
 if ($env:ETAPE -eq 'autres') { . "$here\autres.ps1" }
 if ($env:ETAPE -in 'chiffre', 'arrachage') { . "$here\chiffre.ps1" }
 if ($env:ETAPE -in 'bitlocker', 'plein') { . "$here\bitlocker.ps1" }
+if ($env:ETAPE -eq 'luks') { . "$here\luks.ps1" }
