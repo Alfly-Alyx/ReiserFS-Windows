@@ -216,7 +216,7 @@ RfsdReadWriteBlocks(
     PIO_STACK_LOCATION  IrpSp;
     NTSTATUS            Status = STATUS_SUCCESS;
     PRFSD_RW_CONTEXT    pContext = NULL;
-    ULONG               i;
+    ULONG               i = 0;
     BOOLEAN             bBugCheck = FALSE;
 
     PAGED_CODE();
@@ -264,6 +264,7 @@ RfsdReadWriteBlocks(
                     Irp );
 
             if (!Mdl)  {
+                IoFreeIrp(Irp);
                 ExFreePool(pContext);
                 pContext = NULL;
                 Status = STATUS_INSUFFICIENT_RESOURCES;
@@ -330,7 +331,16 @@ RfsdReadWriteBlocks(
 
     } __finally {
 
-        if (IrpContext->IsSynchronous) {
+        if (!bBugCheck && !AbnormalTermination()) {
+
+            // Nothing was sent to the disk: Status says why, and the caller completes the request
+            while (i-- > 0) {
+                IoFreeMdl( RfsdBDL[i].Irp->MdlAddress );
+                IoFreeIrp( RfsdBDL[i].Irp );
+                RfsdBDL[i].Irp = NULL;
+            }
+
+        } else if (IrpContext->IsSynchronous) {
             if (MasterIrp)
                 Status = MasterIrp->IoStatus.Status;
 
@@ -374,7 +384,7 @@ RfsdReadSync(
     PKEVENT         Event = NULL;
     PIRP            Irp;
     IO_STATUS_BLOCK IoStatus;
-    NTSTATUS        Status;
+    NTSTATUS        Status = STATUS_INSUFFICIENT_RESOURCES;
 
     PAGED_CODE();
 

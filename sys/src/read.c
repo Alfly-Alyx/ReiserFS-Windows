@@ -970,12 +970,12 @@ __drv_mustHoldCriticalRegion
 NTSTATUS
 RfsdRead (IN PRFSD_IRP_CONTEXT IrpContext)
 {
-    NTSTATUS            Status;
+    NTSTATUS            Status = STATUS_UNSUCCESSFUL;
     PRFSD_VCB           Vcb;
     PRFSD_FCBVCB        FcbOrVcb;
     PDEVICE_OBJECT      DeviceObject;
     PFILE_OBJECT        FileObject;
-    BOOLEAN             bCompleteRequest;
+    BOOLEAN             bCompleteRequest = FALSE;       // After an exception, RfsdExceptionHandler does it
 
     PAGED_CODE();
 
