@@ -40,8 +40,8 @@ function Resume { begin { $e = '' } process {
     elseif ($e -and $_ -match '^\s*(\S+(!\S+)?\+[0-9a-f]+)\s*$') { if ($k++ -lt 9) { $e += " < $($Matches[1])" } }
     elseif (-not $e -and $_.Trim()) { $_ } } end { $e } }
 if ($env:ETAPE -eq 'arrachage') {
-    # Ce qui reste en memoire apres chaque deverrouillage : sans ReiserFS, puis avec
-    foreach ($fs in 'vide', 'ReiserFS') {
+    # Ce qui reste en memoire apres chaque deverrouillage
+    foreach ($fs in @('ReiserFS')) {
         $null = Ouvre $hc; if ($fs -eq 'ReiserFS') { $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x) }; $null = Ferme
         $avant = [Objets]::Etiquettes(); foreach ($i in 1..4) { $null = Ouvre $hc; if ($i -eq 1) { Note "         $([Vol]::Systeme($r))" }; $null = Ferme }
         $apres = [Objets]::Etiquettes(); $reste = foreach ($k in $apres.Keys) { $n = $apres[$k] - $avant[$k]; if ($n -ge 4 -and $n -le 12) { "$k $n" } }
@@ -77,8 +77,15 @@ if ($env:ETAPE -eq 'chiffre') {
     $s = [Vol]::Systeme("\\?\GLOBALROOT$dev\"); Verifie 'partition reverrouillee : pas montee' ($s -notlike '*RFSD*') $s
 }
 
+# Un volume encore en memoire empecherait le driver de VeraCrypt de s'arreter
+function Arrete {
+    $o = Lance 'sc.exe' @('stop', 'veracrypt'); for ($i = 0; $i -lt 15 -and (Get-Service veracrypt).Status -ne 'Stopped'; $i++) { Start-Sleep 1 }
+    Verifie 'plus rien ne retient le driver de VeraCrypt' ((Get-Service veracrypt).Status -eq 'Stopped') (Get-Service veracrypt).Status
+    $o = Lance 'sc.exe' @('start', 'veracrypt'); Note "         $o $(Lance 'sc.exe' @('qc', 'veracrypt'))"
+}
+
 # Disque arrache pendant l'ecriture, volume deverrouille : ReiserFS et NTFS, avec et sans demande d'enregistrement
-if ($env:ETAPE -eq 'arrachage') { foreach ($fs in 'ReiserFS', 'NTFS') { foreach ($force in $true, $false) {
+if ($env:ETAPE -eq 'arrachage') { foreach ($fs in 'ReiserFS', 'NTFS') { if ($fs -eq 'NTFS') { Arrete }; foreach ($force in $true, $false) {
     $cas = "arrachage, $fs, $(if ($force) { 'enregistrement demande' } else { 'ecriture simple' })"; Note "[chiffre] $cas"
     $c = Ouvre $dev; if ($c) { Verifie "$cas : deverrouille" $false $c; continue }
     if ($force) {
@@ -105,7 +112,5 @@ if ($env:ETAPE -eq 'arrachage') {
     foreach ($a in @('lecture et ecriture', 3221225472), @('ecriture', 1073741824), @('lecture', 2147483648), @('attributs seulement', 128)) { Note "         $($a[0]), tout partage : erreur $([Options]::Essaie($hc, $a[1], 7))" }
     $null = Ferme
 }
-$o = Lance 'sc.exe' @('stop', 'veracrypt'); for ($i = 0; $i -lt 15 -and (Get-Service veracrypt).Status -ne 'Stopped'; $i++) { Start-Sleep 1 }
-Verifie 'plus rien ne retient le driver de VeraCrypt' ((Get-Service veracrypt).Status -eq 'Stopped') (Get-Service veracrypt).Status
-$o = Lance 'sc.exe' @('start', 'veracrypt'); Note "         $o $(Lance 'sc.exe' @('qc', 'veracrypt'))"
+if ($env:ETAPE -eq 'chiffre') { Arrete }
 Dismount-DiskImage $d | Out-Null

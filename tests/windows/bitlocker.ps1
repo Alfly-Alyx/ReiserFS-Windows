@@ -15,7 +15,7 @@ function Trace($nom) {
     "bp ntdll!NtFsControlFile+0x14 `".printf \`"FSCTL %x : %x\\n\`", poi(@rsp+30)&0xffffffff, @eax; gc`"", "bp ntdll!NtDeviceIoControlFile+0x14 `".printf \`"IOCTL %x : %x\\n\`", poi(@rsp+30)&0xffffffff, @eax; gc`"", 'g' | Set-Content "$t\trace.cmd" -Encoding ASCII
     $k = Start-Process "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" -PassThru -WindowStyle Hidden -ArgumentList "-G -logo $t\trace.txt -p $($p.Id) -cf $t\trace.cmd"
     Start-Sleep 6; $c = Ferme; Start-Sleep 1; Stop-Process -Id $p.Id -Force; if (-not $k.WaitForExit(5000)) { $k.Kill() }
-    Note "         trace, $nom : $c"; Get-Content "$t\trace.txt" | Where-Object { $_ -match '^(FSCTL|IOCTL)' -and $_ -notmatch ' (2d148c|2d1480|45561088|45561083|455610d4|4d0008|6d0008|390400) ' } | Select-Object -First 60 | ForEach-Object { Note "           $_" }
+    Note "         trace, $nom : $c"; Get-Content "$t\trace.txt" | Where-Object { $_ -match '^(FSCTL|IOCTL)' -and $_ -notmatch ' (2d148c|2d1480|45561088|45561083|455610d4|4d0008|6d0008|390400|6d0034|45565093|70048|560048|700f0) ' } | Select-Object -Last 40 | ForEach-Object { Note "           $_" }
     $c
 }
 function Lit($n, $position, $longueur) { $h = [IO.File]::Open("\\.\PhysicalDrive$n", 'Open', 'Read', 'ReadWrite'); $b = New-Object byte[] $longueur; $null = $h.Seek($position, 'Begin'); $null = $h.Read($b, 0, $longueur); $h.Dispose(); , $b }
@@ -29,20 +29,26 @@ function Remplit($quoi) {
     Remove-Item "${r}plein" -Recurse -Force
 }
 
+# Ou BitLocker range ses copies maintenant : dans $zones
+function Zones($d) {
+    $script:numero = (Get-DiskImage $d).Number; $script:debut = (Get-Partition -DiskNumber $numero | Select-Object -First 1).Offset
+    $b = Lit $numero $debut 4096; $z = 176, 184, 192 | ForEach-Object { [BitConverter]::ToInt64($b, $_) }
+    foreach ($p in $z) { $c = Lit $numero ($debut + $p) 4096; Note "         copie a $p (bloc $($p / 4096)) : version $($c[10]), $(32, 40, 48, 56 | ForEach-Object { [BitConverter]::ToInt64($c, $_) }), $([BitConverter]::ToInt32($c, 28)) secteurs" }
+    $script:zones = @($z | ForEach-Object { "${_}:65536" }) + "$([BitConverter]::ToInt64($c, 56)):$(512 * [BitConverter]::ToInt32($c, 28))"; Note "         $([Text.Encoding]::ASCII.GetString($b, 3, 8)), zones : $zones"
+}
+# Les fichiers que BitLocker pose sur le volume, avec leur taille
+function Fve { @(Get-ChildItem "${r}System Volume Information" -Force -ErrorAction SilentlyContinue | Where-Object Name -like 'FVE*' | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', ' }
+
 # Chiffre V:, note les quatre zones dans $zones, et rend l'etat
 function Chiffre($d, $mo) {
     $null = Diskpart "create vdisk file=$d maximum=$mo type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'
     Enable-BitLocker $x -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly -ErrorAction Continue | Out-Null
     for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ("$($s.VolumeStatus)" -like 'FullyEncrypted*' -and "$($s.ProtectionStatus)" -eq 'On') { break }; Start-Sleep 2 }
     if ("$($s.VolumeStatus)" -like 'FullyEncrypted*') {
-        $script:numero = (Get-DiskImage $d).Number; $script:debut = (Get-Partition -DiskNumber $numero | Select-Object -First 1).Offset
-        $b = Lit $numero $debut 4096; $z = 176, 184, 192 | ForEach-Object { [BitConverter]::ToInt64($b, $_) }
-        foreach ($p in $z) { $c = Lit $numero ($debut + $p) 4096; Note "         copie a $p (bloc $($p / 4096)) : version $($c[10]), $(32, 40, 48, 56 | ForEach-Object { [BitConverter]::ToInt64($c, $_) }), $([BitConverter]::ToInt32($c, 28)) secteurs" }
-        $script:zones = @($z | ForEach-Object { "${_}:65536" }) + "$([BitConverter]::ToInt64($c, 56)):$(512 * [BitConverter]::ToInt32($c, 28))"; Note "         $([Text.Encoding]::ASCII.GetString($b, 3, 8)), zones : $zones"
+        Zones $d
     }
     "$($s.VolumeStatus)"
 }
-
 $d = "$t\bit.vhdx"; $dp = "$t\dp.txt"
 $s = Chiffre $d 400; Verifie 'volume chiffre par BitLocker' ($s -like 'FullyEncrypted*') $s
 if ($s -like 'FullyEncrypted*') {
@@ -66,11 +72,22 @@ if ($s -like 'FullyEncrypted*') {
     Remplit 'apres --rebuild-tree'
     $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie 'reiserfsck a la fin' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
 
+    # Les zones changent-elles de place ? Trois verrouillages, puis le disque debranche et rebranche
+    $depart = "$zones"; $f = Fve; Note "         fichiers de BitLocker sur ReiserFS : '$f'"
+    foreach ($i in 1..3) { $null = Ferme; $null = Ouvre $x; $null = [Vol]::Systeme($r) }
+    $null = Ferme; Dismount-DiskImage $d | Out-Null; Start-Sleep 2; $null = Diskpart "select vdisk file=$d", 'attach vdisk'; Start-Sleep 4; $null = Ouvre $x; $s = [Vol]::Systeme($r)
+    Zones $d; Verifie 'les zones ne bougent pas' ("$zones" -eq $depart) "$zones, avant $depart"
+    $c = Reserves; Verifie 'zones toujours reservees' ($c -like '50 sur 50*') $c
+    Essaie 'apres rebranchement : s''ecrit' { [IO.File]::WriteAllText("${r}rebranche", 'x') }
+    $f = Fve; Note "         $s, fichiers de BitLocker : '$f'"; Verifie 'BitLocker ne pose aucun fichier sur ReiserFS' ($f -eq '') $f
+
     # Un ReiserFS qui ne connait pas ces zones : lecture seule, sans etre dit abime
     $o = Lance 'python' @('-I', "$here\brut.py", '\\.\V:', "$t\ecrit.img"); Start-Sleep 2
     $s = [Vol]::Systeme($r); Verifie 'zones non reservees : monte' ($s -like '*RFSD*') "$s $o"
     Refuse 'zones non reservees : lecture seule' { [IO.File]::WriteAllText("${r}nouveau", 'x') }
     $e = [Etat]::Volume($x); Verifie 'zones non reservees : pas dit abime' ($e -eq '0') $e
+    # La reference : un FAT32 a la meme place
+    $null = Lance 'format.com' @($x, '/FS:FAT32', '/Q', '/Y'); Start-Sleep 3; $null = Ferme; $null = Ouvre $x; Note "         reference : $([Vol]::Systeme($r)), fichiers de BitLocker : '$(Fve)'"; Zones $d
     $null = Ferme
 }
 Dismount-DiskImage $d | Out-Null
