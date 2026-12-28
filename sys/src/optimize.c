@@ -51,6 +51,7 @@ static NTSTATUS RfsdCountPieces(IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_O
 static NTSTATUS RfsdChooseTarget(IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize);
 static NTSTATUS RfsdCopyBlocks(IN PRFSD_VCB Vcb, IN PULONG From, IN PULONG To, IN ULONG Count);
 static NTSTATUS RfsdMoveBlocks(IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize);
+static NTSTATUS RfsdCountFveBlocks(IN PRFSD_TRANSACTION Transaction, IN PRFSD_OPTIMIZE Object, IN OUT PULONG Count);
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, RfsdStartWalk)
@@ -62,6 +63,8 @@ static NTSTATUS RfsdMoveBlocks(IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OP
 #pragma alloc_text(PAGE, RfsdCopyBlocks)
 #pragma alloc_text(PAGE, RfsdMoveBlocks)
 #pragma alloc_text(PAGE, RfsdOptimizeFiles)
+#pragma alloc_text(PAGE, RfsdCountFveBlocks)
+#pragma alloc_text(PAGE, RfsdFveBlocksAreOwned)
 #endif
 
 /* POINTERS *****************************************************************/
@@ -409,6 +412,85 @@ RfsdMoveBlocks (IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize
     return Status;
 }
 
+/* BITLOCKER ****************************************************************/
+
+/* How many blocks of the places of BitLocker belong to this object. */
+static NTSTATUS
+RfsdCountFveBlocks (IN PRFSD_TRANSACTION Transaction, IN PRFSD_OPTIMIZE Object, IN OUT PULONG Count)
+{
+    PRFSD_VCB   Vcb = Transaction->Vcb;
+    RFSD_WALK   Walk;
+    ULONG       Block, i;
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    Status = RfsdStartWalk(&Walk, Transaction, Object, 0);
+    while (NT_SUCCESS(Status)) {
+        Status = RfsdWalk(&Walk, &Block);
+        if (!NT_SUCCESS(Status) || Block == 0) {
+            break;
+        }
+        for (i = 0; i < Vcb->FveCount; i++) {
+            if (Block >= Vcb->FveFirst[i] && Block <= Vcb->FveLast[i]) {
+                (*Count)++;
+                break;                                      // Two places may share a block
+            }
+        }
+    }
+    return Status;
+}
+
+/*
+ * The driver never writes in a block of the reservation, nor lets a program change the FVE2 files.
+ * A block in any other file, or in the tree, would lose its contents: BitLocker reads it as zeros.
+ */
+BOOLEAN
+RfsdFveBlocksAreOwned (IN PRFSD_VCB Vcb)
+{
+    RFSD_TRANSACTION    Transaction;
+    RFSD_OPTIMIZE       Object;
+    ULONG               Folder, Block, Count = 0, Wanted = 0, i, j;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    for (i = 0; i < Vcb->FveCount; i++) {
+        for (Block = Vcb->FveFirst[i]; Block <= Vcb->FveLast[i] && Block < Vcb->SuperBlock->s_blocks_count; Block++) {
+            for (j = 0; j < i && !(Block >= Vcb->FveFirst[j] && Block <= Vcb->FveLast[j]); j++);
+            Wanted += j == i;
+        }
+    }
+    Folder = RfsdFveFolder(Vcb);
+
+    Status = RfsdBeginTransaction(Vcb, &Transaction);
+    if (!NT_SUCCESS(Status)) {
+        return FALSE;
+    }
+
+    // The list of bad blocks, where mkreiserfs and reiserfsck put them.  Not there: nothing is counted.
+    RtlZeroMemory(&Object, sizeof(Object));
+    Object.DirId = 1;
+    Object.ObjectId = 0xFFFFFFFF;
+    Status = RfsdCountFveBlocks(&Transaction, &Object, &Count);
+    if (Status == STATUS_FILE_CORRUPT_ERROR) {
+        Status = STATUS_SUCCESS;
+    }
+
+    // An object keeps the number of the folder where it was made
+    Object.DirId = Folder;
+    Object.ObjectId = 0;
+    while (NT_SUCCESS(Status) && Folder && Count < Wanted) {
+        Status = RfsdNextFile(&Transaction, &Object);
+        if (!NT_SUCCESS(Status) || Object.Done || Object.DirId != Folder) {
+            break;
+        }
+        Status = RfsdCountFveBlocks(&Transaction, &Object, &Count);
+    }
+    RfsdEndTransaction(&Transaction);
+    return NT_SUCCESS(Status) && Count == Wanted;
+}
+
 /* One step: some files are examined, or some blocks of a file are moved. */
 NTSTATUS
 RfsdOptimizeFiles (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
@@ -416,7 +498,7 @@ RfsdOptimizeFiles (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
     RFSD_TRANSACTION    Transaction;
     RFSD_OPTIMIZE       Next;
     BOOLEAN             Fragmented;
-    ULONG               Files, Try;
+    ULONG               Files, Try, Folder = RfsdFveFolder(Vcb);
     NTSTATUS            Status = STATUS_SUCCESS;
 
     PAGED_CODE();
@@ -432,6 +514,9 @@ RfsdOptimizeFiles (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
             Status = RfsdNextFile(&Transaction, &Next);
             if (!NT_SUCCESS(Status) || Next.Done) {
                 break;
+            }
+            if (Folder && Next.DirId == Folder) {
+                continue;                   // BitLocker may keep its keys there: never moved
             }
             Status = RfsdCountPieces(&Transaction, &Next, &Fragmented);
             if (NT_SUCCESS(Status) && Fragmented && Next.Action == RFSD_OPTIMIZE_DEFRAG) {

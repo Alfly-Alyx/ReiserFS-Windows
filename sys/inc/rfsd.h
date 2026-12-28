@@ -625,6 +625,12 @@ typedef struct _RFSD_VCB {
     BOOLEAN                     TrimFreed;              // At once, as Windows does by default
     BOOLEAN                     IsHardDisk;             // Known to be slow to go from one place to another
 
+    // Unlocked BitLocker volume: the blocks where it keeps its keys, as they were at the mount.
+    // They are in the reservation of mkreiserfs, or in the FVE2 files that Windows makes.
+    ULONG                       FveCount;               // 0: not BitLocker
+    ULONG                       FveFirst[4];
+    ULONG                       FveLast[4];
+
     LONG                        Damaged;                // Read-only until it is repaired and mounted again
     BOOLEAN                     DamageHandled;          // Writing has stopped, and Windows knows why
     
@@ -1380,6 +1386,15 @@ RfsdExceptionHandler (IN PRFSD_IRP_CONTEXT IrpContext);
 //
 // Rfsd.c
 //
+
+// A file of BitLocker on an unlocked volume, or the folder that holds them.  Only the kernel changes them:
+// BitLocker may have its keys there.  Name: in Directory, or NULL for Directory itself.
+BOOLEAN
+RfsdIsOfBitLocker(
+        IN PRFSD_VCB        Vcb,
+        IN PRFSD_MCB        Directory,
+        IN PUNICODE_STRING  Name OPTIONAL
+        );
 
 // FALSE: BitLocker keeps places of the volume that ReiserFS does not know
 BOOLEAN
@@ -2257,9 +2272,17 @@ RfsdFindFreeBlocks (
 NTSTATUS
 RfsdOptimizeFiles (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize);
 
+// Every block in Vcb->FveFirst..FveLast is reserved, or in a file of BitLocker
+BOOLEAN
+RfsdFveBlocksAreOwned (IN PRFSD_VCB Vcb);
+
 //
 // Object.c
 //
+
+// Of the folder of Windows where BitLocker puts its files, or 0
+ULONG
+RfsdFveFolder (IN PRFSD_VCB Vcb);
 
 NTSTATUS
 RfsdLookupName (

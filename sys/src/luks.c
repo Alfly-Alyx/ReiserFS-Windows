@@ -12,6 +12,8 @@
  *  - Nothing is opened unless urfsd.dll asks for it, and a volume without ReiserFS inside is
  *    given back at once, without a write.
  *  - The LUKS header is never written: every position is checked to be inside the data.
+ *  - With LVM, urfsd.dll says where the pieces of a logical volume are.  Two open volumes never
+ *    share a sector, and nothing outside the pieces is read or written.
  *  - The encrypted volume stays locked by this driver as long as the decrypted one exists.
  *  - The key only lives in Entry->Key and in the key objects of the threads.  All are erased
  *    when the volume is closed, when its disk goes away, and before the computer sleeps.
@@ -20,7 +22,10 @@
  * device object, and with it the entry, goes when the last file on it is closed: until then
  * every request gets STATUS_DEVICE_DOES_NOT_EXIST.
  *
- * Locks: LuksMutex protects the table of entries and is never held while calling another
+ * Several entries can be on one encrypted volume (LVM).  They share a LUKS_DISK, which goes with
+ * the last of them.
+ *
+ * Locks: LuksMutex protects the table of entries and the LUKS_DISK, and is never held while calling another
  * driver.  Entry->Guard counts the requests in progress, and is what RfsdLuksShut waits for.
  */
 
@@ -50,6 +55,13 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 typedef struct _LUKS_ENTRY *PLUKS_ENTRY;
 
+// The encrypted volume, or the one that holds it
+typedef struct _LUKS_DISK {
+    LONG                Users;              // Entries, under LuksMutex
+    HANDLE              Handle;             // Kernel handle, keeps everybody else out
+    PFILE_OBJECT        File;
+} LUKS_DISK, *PLUKS_DISK;
+
 // One of the threads that read, write and decrypt.  All it needs is allocated once and for all,
 // so that a write never fails for lack of memory.
 typedef struct _LUKS_WORKER {
@@ -75,9 +87,9 @@ typedef struct _LUKS_ENTRY {
     CHAR                Id[56];             // "RfsdLuks", the UUID of the header and a number
     USHORT              IdLength;
 
-    HANDLE              LowerHandle;        // Kernel handle, keeps everybody else out of the encrypted volume
-    PFILE_OBJECT        LowerFile;
-    PDEVICE_OBJECT      Lower;
+    PLUKS_DISK          Disk;
+    PDEVICE_OBJECT      Lower;              // Its device
+    ULONGLONG           Length;             // Of the decrypted volume, in bytes
     PVOID               Notification;       // Plug and play: the disk goes away
 
     IO_REMOVE_LOCK      Guard;              // One count for each request in progress
@@ -86,6 +98,11 @@ typedef struct _LUKS_ENTRY {
     KSPIN_LOCK          QueueLock;
     KSEMAPHORE          Work;
     LUKS_WORKER         Worker[LUKS_THREADS];
+
+    CHAR                Volume[RFSD_LUKS_ID];   // Which logical volume, for LIST
+    BOOLEAN             InLvm;              // The pieces are on the disk, and hold the LUKS volume
+    ULONG               ExtentCount;        // 0: all the data of the LUKS volume
+    RFSD_LUKS_EXTENT    Extent[RFSD_LUKS_EXTENTS];
 
     RFSD_LUKS_KEY       Key;
 } LUKS_ENTRY;
@@ -203,7 +220,7 @@ RfsdLuksMakeCiphers (IN PLUKS_WORKER Worker)
     return Status;
 }
 
-/* Position: in the decrypted volume, in bytes.  Works in place in the buffer of the thread. */
+/* Position: in the decrypted data, in bytes.  Works in place in the buffer of the thread. */
 static NTSTATUS
 RfsdLuksCrypt (IN PLUKS_WORKER Worker, IN ULONGLONG Position, IN ULONG Length, IN BOOLEAN Encrypt)
 {
@@ -267,7 +284,7 @@ RfsdLuksDisk (IN PLUKS_WORKER Worker, IN UCHAR Function, IN ULONGLONG Position, 
 
     Next = IoGetNextIrpStackLocation(Irp);
     Next->MajorFunction = Function;
-    Next->FileObject = Worker->Entry->LowerFile;
+    Next->FileObject = Worker->Entry->Disk->File;
     Next->Flags = Flags | SL_OVERRIDE_VERIFY_VOLUME;
     if (Function == IRP_MJ_WRITE) {
         // The encrypted volume is open here without sharing: nobody else writes there
@@ -290,6 +307,32 @@ RfsdLuksDisk (IN PLUKS_WORKER Worker, IN UCHAR Function, IN ULONGLONG Position, 
     return Irp->IoStatus.Status;
 }
 
+/*
+ * Where a position of the decrypted volume is: in the decrypted data, which the cipher counts from,
+ * and on the disk.  Gives back how much of Length is there in one piece, 0 if nothing is.
+ */
+static ULONG
+RfsdLuksWhere (IN PLUKS_ENTRY Entry, IN ULONGLONG Position, IN ULONG Length, OUT PULONGLONG Data, OUT PULONGLONG Disk)
+{
+    ULONGLONG   At = Entry->InLvm ? Entry->Key.Offset + Position : Position;
+    ULONG       i;
+
+    if (!Entry->ExtentCount) {
+        *Data = Position;
+        *Disk = Entry->Key.Offset + Position;
+        return Length;
+    }
+    for (i = 0; i < Entry->ExtentCount; i++) {
+        if (At < Entry->Extent[i].Length) {
+            *Data = Entry->InLvm ? Position : Entry->Extent[i].Start + At;
+            *Disk = Entry->Extent[i].Start + At + (Entry->InLvm ? 0 : Entry->Key.Offset);
+            return (ULONG) min(Length, Entry->Extent[i].Length - At);
+        }
+        At -= Entry->Extent[i].Length;
+    }
+    return 0;
+}
+
 /* Reads or writes for a request already checked by RfsdLuksQueue. */
 static NTSTATUS
 RfsdLuksTransfer (IN PLUKS_WORKER Worker, IN PIRP Irp)
@@ -299,6 +342,7 @@ RfsdLuksTransfer (IN PLUKS_WORKER Worker, IN PIRP Irp)
     BOOLEAN             Write = IrpSp->MajorFunction == IRP_MJ_WRITE;
     ULONG               Length = IrpSp->Parameters.Read.Length;
     ULONGLONG           Position = (ULONGLONG) IrpSp->Parameters.Read.ByteOffset.QuadPart;
+    ULONGLONG           Inside, Disk;
     ULONG               At, Size;
     PUCHAR              Data;
     NTSTATUS            Status = STATUS_SUCCESS;
@@ -310,20 +354,23 @@ RfsdLuksTransfer (IN PLUKS_WORKER Worker, IN PIRP Irp)
 
     for (At = 0; At < Length && NT_SUCCESS(Status); At += Size) {
 
-        Size = min(Length - At, LUKS_BUFFER);
+        Size = RfsdLuksWhere(Entry, Position + At, min(Length - At, LUKS_BUFFER), &Inside, &Disk);
+        if (!Size) {
+            return STATUS_INVALID_PARAMETER;
+        }
 
         if (Write) {
             // What the caller gave is never changed: it is encrypted in the buffer of the thread
             RtlCopyMemory(Worker->Buffer, Data + At, Size);
-            Status = RfsdLuksCrypt(Worker, Position + At, Size, TRUE);
+            Status = RfsdLuksCrypt(Worker, Inside, Size, TRUE);
             if (NT_SUCCESS(Status)) {
-                Status = RfsdLuksDisk(Worker, IRP_MJ_WRITE, Entry->Key.Offset + Position + At, Size,
+                Status = RfsdLuksDisk(Worker, IRP_MJ_WRITE, Disk, Size,
                                       IrpSp->Flags & SL_WRITE_THROUGH);
             }
         } else {
-            Status = RfsdLuksDisk(Worker, IRP_MJ_READ, Entry->Key.Offset + Position + At, Size, 0);
+            Status = RfsdLuksDisk(Worker, IRP_MJ_READ, Disk, Size, 0);
             if (NT_SUCCESS(Status)) {
-                Status = RfsdLuksCrypt(Worker, Position + At, Size, FALSE);
+                Status = RfsdLuksCrypt(Worker, Inside, Size, FALSE);
             }
             if (NT_SUCCESS(Status)) {
                 RtlCopyMemory(Data + At, Worker->Buffer, Size);
@@ -395,9 +442,9 @@ RfsdLuksQueue (IN PLUKS_ENTRY Entry, IN PIRP Irp)
         Status = STATUS_MEDIA_WRITE_PROTECTED;
     } else if (Position < 0 || ((ULONG) Position | Length) & (Entry->SectorSize - 1)) {
         Status = STATUS_INVALID_PARAMETER;
-    } else if ((ULONGLONG) Position >= Entry->Key.Length) {
+    } else if ((ULONGLONG) Position >= Entry->Length) {
         Status = STATUS_END_OF_FILE;
-    } else if (Length > Entry->Key.Length - (ULONGLONG) Position) {
+    } else if (Length > Entry->Length - (ULONGLONG) Position) {
         Status = STATUS_INVALID_PARAMETER;          // Never past the data, nor in the header
     } else if (Length == 0) {
         Status = STATUS_SUCCESS;
@@ -517,12 +564,13 @@ RfsdLuksIoctl (IN PLUKS_ENTRY Entry, IN ULONG Code, IN PVOID Buffer, IN ULONG In
             return STATUS_SUCCESS;
 
         case IOCTL_DISK_IS_WRITABLE:
-            return Entry->ReadOnly ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_SUCCESS;
+            return Entry->ReadOnly ? STATUS_MEDIA_WRITE_PROTECTED :
+                   RfsdDiskIoControl(Entry->Lower, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, NULL);
 
         case IOCTL_DISK_GET_LENGTH_INFO:
         {
             ANSWER(GET_LENGTH_INFORMATION);
-            ((PGET_LENGTH_INFORMATION) Buffer)->Length.QuadPart = (LONGLONG) Entry->Key.Length;
+            ((PGET_LENGTH_INFORMATION) Buffer)->Length.QuadPart = (LONGLONG) Entry->Length;
             return STATUS_SUCCESS;
         }
 
@@ -539,14 +587,14 @@ RfsdLuksIoctl (IN PLUKS_ENTRY Entry, IN ULONG Code, IN PVOID Buffer, IN ULONG In
                     *Out = 0;
                     return STATUS_BUFFER_TOO_SMALL;
                 }
-                ((PDISK_GEOMETRY_EX) Buffer)->DiskSize.QuadPart = (LONGLONG) Entry->Key.Length;
+                ((PDISK_GEOMETRY_EX) Buffer)->DiskSize.QuadPart = (LONGLONG) Entry->Length;
                 *Out = FIELD_OFFSET(DISK_GEOMETRY_EX, Data);
             }
             Geometry->MediaType = FixedMedia;
             Geometry->BytesPerSector = Entry->SectorSize;
             Geometry->SectorsPerTrack = 63;
             Geometry->TracksPerCylinder = 255;
-            Geometry->Cylinders.QuadPart = (LONGLONG) (Entry->Key.Length / Entry->SectorSize / (63 * 255));
+            Geometry->Cylinders.QuadPart = (LONGLONG) (Entry->Length / Entry->SectorSize / (63 * 255));
             return STATUS_SUCCESS;
         }
 
@@ -555,7 +603,7 @@ RfsdLuksIoctl (IN PLUKS_ENTRY Entry, IN ULONG Code, IN PVOID Buffer, IN ULONG In
             PPARTITION_INFORMATION  Partition = Buffer;
 
             ANSWER(PARTITION_INFORMATION);
-            Partition->PartitionLength.QuadPart = (LONGLONG) Entry->Key.Length;
+            Partition->PartitionLength.QuadPart = (LONGLONG) Entry->Length;
             Partition->PartitionType = PARTITION_IFS;
             Partition->RecognizedPartition = TRUE;
             return STATUS_SUCCESS;
@@ -567,7 +615,7 @@ RfsdLuksIoctl (IN PLUKS_ENTRY Entry, IN ULONG Code, IN PVOID Buffer, IN ULONG In
 
             ANSWER(PARTITION_INFORMATION_EX);
             Partition->PartitionStyle = PARTITION_STYLE_MBR;
-            Partition->PartitionLength.QuadPart = (LONGLONG) Entry->Key.Length;
+            Partition->PartitionLength.QuadPart = (LONGLONG) Entry->Length;
             Partition->Mbr.PartitionType = PARTITION_IFS;
             Partition->Mbr.RecognizedPartition = TRUE;
             return STATUS_SUCCESS;
@@ -581,8 +629,8 @@ RfsdLuksIoctl (IN PLUKS_ENTRY Entry, IN ULONG Code, IN PVOID Buffer, IN ULONG In
                 return STATUS_INVALID_PARAMETER;
             }
             return Verify->StartingOffset.QuadPart >= 0 &&
-                   (ULONGLONG) Verify->StartingOffset.QuadPart <= Entry->Key.Length &&
-                   Verify->Length <= Entry->Key.Length - (ULONGLONG) Verify->StartingOffset.QuadPart ?
+                   (ULONGLONG) Verify->StartingOffset.QuadPart <= Entry->Length &&
+                   Verify->Length <= Entry->Length - (ULONGLONG) Verify->StartingOffset.QuadPart ?
                    STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
         }
 
@@ -787,6 +835,28 @@ RfsdLuksDoLater (IN PDEVICE_OBJECT Device, IN PVOID Notification OPTIONAL)
     return STATUS_SUCCESS;
 }
 
+/* The entry does without the disk.  The last one gives it back: others may open it again. */
+static VOID
+RfsdLuksDropDisk (IN PLUKS_ENTRY Entry)
+{
+    PLUKS_DISK  Disk;
+
+    ExAcquireFastMutex(&LuksMutex);
+    Disk = Entry->Disk;
+    Entry->Disk = NULL;
+    if (Disk && --Disk->Users) {
+        Disk = NULL;
+    }
+    ExReleaseFastMutex(&LuksMutex);
+    if (Disk) {
+        if (Disk->File) {
+            ObDereferenceObject(Disk->File);
+        }
+        ZwClose(Disk->Handle);
+        ExFreePool(Disk);
+    }
+}
+
 /*
  * Closes a volume.  Without Force, only if no file is open there; then nothing is lost.  With it,
  * what Windows still kept in memory is written if the disk is there, and open files become invalid.
@@ -843,14 +913,7 @@ RfsdLuksShut (IN PDEVICE_OBJECT Device, IN BOOLEAN Force, IN BOOLEAN Notified)
             IoUnregisterPlugPlayNotificationEx(Notification);
         }
     }
-    if (Entry->LowerFile) {
-        ObDereferenceObject(Entry->LowerFile);
-        Entry->LowerFile = NULL;
-    }
-    if (Entry->LowerHandle) {
-        ZwClose(Entry->LowerHandle);                // Others may open the encrypted volume again
-        Entry->LowerHandle = NULL;
-    }
+    RfsdLuksDropDisk(Entry);
 
     ExAcquireFastMutex(&LuksMutex);
     if (LuksTable[Entry->Slot] == Device) {
@@ -892,6 +955,7 @@ RfsdLuksDiskChange (PVOID NotificationStructure, PVOID Context)
 
     if (IsEqualGUID(&Change->Event, &GUID_TARGET_DEVICE_QUERY_REMOVE)) {
         // "Safely remove": Windows waits for the answer.  With files in use the disk stays, as with NTFS.
+        // Each logical volume is asked in turn: one without files in use may be closed before another refuses.
         Status = RfsdLuksShut(Device, FALSE, TRUE);
         return NT_SUCCESS(Status) || Status == STATUS_DEVICE_DOES_NOT_EXIST ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
     }
@@ -951,7 +1015,115 @@ RfsdLuksKeyIsValid (IN PRFSD_LUKS_KEY Key, IN ULONGLONG Size)
            Key->Length && !(Key->Length % LUKS_SECTOR) && Key->Length <= Size - Key->Offset;
 }
 
-/* Takes the encrypted volume for itself, checks that it is one, and reads what the decrypted one must know. */
+/* Every piece is in the volume, where nothing but data can be, and no sector belongs to two of them. */
+static BOOLEAN
+RfsdLuksExtentsAreValid (IN PLUKS_ENTRY Entry, IN ULONGLONG Size, OUT PULONGLONG Total)
+{
+    PRFSD_LUKS_EXTENT   Extent = Entry->Extent;
+    ULONG               i, j;
+
+    *Total = 0;
+    for (i = 0; i < Entry->ExtentCount; i++) {
+        // The first page holds the label of LVM
+        if (Extent[i].Start < 4096 || Extent[i].Start % 4096 || !Extent[i].Length || Extent[i].Length % 4096 ||
+            Extent[i].Start >= Size || Extent[i].Length > Size - Extent[i].Start) {
+            return FALSE;
+        }
+        for (j = 0; j < i; j++) {
+            if (Extent[i].Start < Extent[j].Start + Extent[j].Length && Extent[j].Start < Extent[i].Start + Extent[i].Length) {
+                return FALSE;
+            }
+        }
+        *Total += Extent[i].Length;                 // Cannot overflow: the pieces are apart, inside Size
+    }
+    return TRUE;
+}
+
+/* Another open volume of the same disk: both must be logical volumes, of the same kind, and apart. */
+static BOOLEAN
+RfsdLuksMayShare (IN PLUKS_ENTRY Entry, IN PLUKS_ENTRY Other)
+{
+    ULONG   i, j;
+
+    if (!Entry->ExtentCount || !Other->ExtentCount || Entry->InLvm != Other->InLvm) {
+        return FALSE;
+    }
+    if (!Entry->InLvm && RtlCompareMemory(&Entry->Key, &Other->Key, sizeof(RFSD_LUKS_KEY)) != sizeof(RFSD_LUKS_KEY)) {
+        return FALSE;
+    }
+    for (i = 0; i < Entry->ExtentCount; i++) {
+        for (j = 0; j < Other->ExtentCount; j++) {
+            if (Entry->Extent[i].Start < Other->Extent[j].Start + Other->Extent[j].Length &&
+                Other->Extent[j].Start < Entry->Extent[i].Start + Entry->Extent[i].Length) {
+                return FALSE;
+            }
+        }
+    }
+    return TRUE;
+}
+
+/* The disk that another entry already has, or a new one.  Entry->Extent has been checked, except its end. */
+static NTSTATUS
+RfsdLuksTakeDisk (IN PLUKS_ENTRY Entry)
+{
+    PLUKS_DISK  Disk = NULL;
+    PLUKS_ENTRY Other;
+    BOOLEAN     Refused = FALSE;
+    NTSTATUS    Status;
+    ULONG       i;
+
+    ExAcquireFastMutex(&LuksMutex);
+    for (i = 0; i < RFSD_LUKS_MAX; i++) {
+        Other = LuksTable[i] ? LuksTable[i]->DeviceExtension : NULL;
+        if (!Other || Other == Entry || !Other->Disk || _wcsicmp(Other->Source, Entry->Source)) {
+            continue;
+        }
+        if (Other->Closing || !RfsdLuksMayShare(Entry, Other)) {
+            Refused = TRUE;
+        } else {
+            Disk = Other->Disk;
+        }
+    }
+    if (Disk && !Refused) {
+        Disk->Users++;
+        Entry->Disk = Disk;
+    }
+    ExReleaseFastMutex(&LuksMutex);
+    if (Refused) {
+        return STATUS_SHARING_VIOLATION;
+    }
+    if (Disk) {
+        return STATUS_SUCCESS;
+    }
+
+    Disk = ExAllocatePoolWithTag(NonPagedPool, sizeof(LUKS_DISK), RFSD_POOL_TAG);
+    if (!Disk) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Disk->Users = 1;
+    Disk->File = NULL;
+
+    // Nobody else may have it open: not even for reading, since the disk must not change under us.
+    // Other logical volumes are the exception: urfsd.dll must read them to find their own LUKS volumes.
+    // No FSCTL_LOCK_VOLUME: when a locked handle closes, the raw file system waits for plug and play,
+    // and RfsdLuksDiskChange closes this one while plug and play waits for it.
+    Status = RfsdLuksOpenDevice(Entry->Source, FILE_READ_DATA | (Entry->ReadOnly ? 0 : FILE_WRITE_DATA),
+                                Entry->InLvm ? FILE_SHARE_READ : 0, &Disk->Handle);
+    if (!NT_SUCCESS(Status)) {
+        ExFreePool(Disk);
+        return Status;
+    }
+    Status = ObReferenceObjectByHandle(Disk->Handle, 0, *IoFileObjectType, KernelMode, &Disk->File, NULL);
+    if (!NT_SUCCESS(Status)) {
+        Disk->File = NULL;
+    }
+    ExAcquireFastMutex(&LuksMutex);
+    Entry->Disk = Disk;                             // On failure, RfsdLuksShut gives it back
+    ExReleaseFastMutex(&LuksMutex);
+    return Status;
+}
+
+/* Takes the encrypted volume, checks that it is one, and reads what the decrypted one must know. */
 static NTSTATUS
 RfsdLuksOpenLower (IN PLUKS_ENTRY Entry)
 {
@@ -959,35 +1131,32 @@ RfsdLuksOpenLower (IN PLUKS_ENTRY Entry)
     DISK_GEOMETRY           Geometry;
     IO_STATUS_BLOCK         IoStatus;
     LARGE_INTEGER           Start = { 0 };
+    ULONGLONG               Total = 0;
     NTSTATUS                Status;
     PUCHAR                  Page;
     ULONG                   Size;
 
-    // Nobody else may have it open: not even for reading, since the disk must not change under us.
-    // No FSCTL_LOCK_VOLUME: when a locked handle closes, the raw file system waits for plug and play,
-    // and RfsdLuksDiskChange closes this one while plug and play waits for it.
-    Status = RfsdLuksOpenDevice(Entry->Source, FILE_READ_DATA | (Entry->ReadOnly ? 0 : FILE_WRITE_DATA),
-                                0, &Entry->LowerHandle);
+    if (!RfsdLuksExtentsAreValid(Entry, MAXLONGLONG, &Total) || (Entry->InLvm && !Entry->ExtentCount)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    Status = RfsdLuksTakeDisk(Entry);
     if (!NT_SUCCESS(Status)) {
-        Entry->LowerHandle = NULL;
         return Status;
     }
-    Status = ObReferenceObjectByHandle(Entry->LowerHandle, 0, *IoFileObjectType, KernelMode, &Entry->LowerFile, NULL);
-    if (!NT_SUCCESS(Status)) {
-        Entry->LowerFile = NULL;
-        return Status;
-    }
-    Entry->Lower = Entry->LowerFile->DeviceObject;      // The volume itself, below the raw file system
+    Entry->Lower = Entry->Disk->File->DeviceObject;     // The volume itself, below the raw file system
     if (Entry->Lower->DeviceType != FILE_DEVICE_DISK || Entry->Lower->DriverObject == RfsdGlobal->DriverObject) {
         return STATUS_UNRECOGNIZED_VOLUME;              // A volume in a volume would only use up the stack
     }
     Entry->Lower = IoGetAttachedDevice(Entry->Lower);
 
+    if (Entry->InLvm) {
+        Start.QuadPart = (LONGLONG) Entry->Extent[0].Start;     // The LUKS header is at the start of the logical volume
+    }
     Page = ExAllocatePoolWithTag(NonPagedPool, PAGE_SIZE, RFSD_POOL_TAG);
     if (!Page) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    Status = ZwReadFile(Entry->LowerHandle, NULL, NULL, NULL, &IoStatus, Page, PAGE_SIZE, &Start, NULL);
+    Status = ZwReadFile(Entry->Disk->Handle, NULL, NULL, NULL, &IoStatus, Page, PAGE_SIZE, &Start, NULL);
     if (NT_SUCCESS(Status) && RtlCompareMemory(Page, "LUKS\xBA\xBE", 6) != 6) {
         Status = STATUS_UNRECOGNIZED_VOLUME;
     }
@@ -1012,15 +1181,21 @@ RfsdLuksOpenLower (IN PLUKS_ENTRY Entry)
     if (!NT_SUCCESS(Status)) {
         return Status;
     }
-    if (!RfsdLuksKeyIsValid(&Entry->Key, (ULONGLONG) Length.Length.QuadPart)) {
+    // What the pieces are in: the disk, or the data of the LUKS volume
+    if (!RfsdLuksKeyIsValid(&Entry->Key, Entry->InLvm ? Total : (ULONGLONG) Length.Length.QuadPart) ||
+        !RfsdLuksExtentsAreValid(Entry, Entry->InLvm ? (ULONGLONG) Length.Length.QuadPart : Entry->Key.Length, &Total)) {
         return STATUS_INVALID_PARAMETER;
     }
     Entry->SectorSize = max(Entry->Key.SectorSize, Geometry.BytesPerSector);
     if (Entry->SectorSize > PAGE_SIZE || Entry->SectorSize & (Entry->SectorSize - 1) || Entry->Key.Offset % Geometry.BytesPerSector) {
         return STATUS_NOT_SUPPORTED;
     }
-    Entry->Key.Length -= Entry->Key.Length % Entry->SectorSize;
-    return Entry->Key.Length ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+    if (Entry->InLvm && Entry->Key.Offset % Entry->SectorSize) {
+        return STATUS_NOT_SUPPORTED;                // A sector could be in two pieces
+    }
+    Entry->Length = Entry->ExtentCount && !Entry->InLvm ? Total : Entry->Key.Length;
+    Entry->Length -= Entry->Length % Entry->SectorSize;
+    return Entry->Length ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
 }
 
 static NTSTATUS
@@ -1057,6 +1232,15 @@ RfsdLuksStartThreads (IN PLUKS_ENTRY Entry)
     return Status;
 }
 
+static VOID
+RfsdLuksDescribe (IN PLUKS_ENTRY Entry, OUT PRFSD_LUKS_ENTRY Answer)
+{
+    Answer->Flags = (Entry->ReadOnly ? RFSD_LUKS_READ_ONLY : 0) | (Entry->InLvm ? RFSD_LUKS_IN_LVM : 0);
+    RtlCopyMemory(Answer->Source, Entry->Source, sizeof(Answer->Source));
+    RtlCopyMemory(Answer->Name, Entry->Name, sizeof(Answer->Name));
+    RtlCopyMemory(Answer->Id, Entry->Volume, sizeof(Answer->Id));
+}
+
 static NTSTATUS
 RfsdLuksOpen (IN PRFSD_LUKS_OPEN Request, OUT PRFSD_LUKS_ENTRY Answer)
 {
@@ -1090,6 +1274,10 @@ RfsdLuksOpen (IN PRFSD_LUKS_OPEN Request, OUT PRFSD_LUKS_ENTRY Answer)
     RtlCopyMemory(Entry->Name, Text, sizeof(Text));
     RtlCopyMemory(Entry->Source, Request->Source, sizeof(Entry->Source));
     Entry->Key = Request->Key;
+    RtlCopyMemory(Entry->Volume, Request->Id, sizeof(Entry->Volume));
+    Entry->InLvm = (Request->Flags & RFSD_LUKS_IN_LVM) != 0;
+    Entry->ExtentCount = Request->ExtentCount;
+    RtlCopyMemory(Entry->Extent, Request->Extent, sizeof(Entry->Extent));
     IoInitializeRemoveLock(&Entry->Guard, RFSD_POOL_TAG, 0, 0);
     InitializeListHead(&Entry->Queue);
     KeInitializeSpinLock(&Entry->QueueLock);
@@ -1125,7 +1313,7 @@ RfsdLuksOpen (IN PRFSD_LUKS_OPEN Request, OUT PRFSD_LUKS_ENTRY Answer)
         Status = RfsdProbeVolume(Device);
     }
     if (NT_SUCCESS(Status)) {
-        Status = IoRegisterPlugPlayNotification(EventCategoryTargetDeviceChange, 0, Entry->LowerFile,
+        Status = IoRegisterPlugPlayNotification(EventCategoryTargetDeviceChange, 0, Entry->Disk->File,
                                                 RfsdGlobal->DriverObject, RfsdLuksDiskChange, Device, &Entry->Notification);
     }
     if (NT_SUCCESS(Status)) {
@@ -1139,9 +1327,7 @@ RfsdLuksOpen (IN PRFSD_LUKS_OPEN Request, OUT PRFSD_LUKS_ENTRY Answer)
     }
 
     if (NT_SUCCESS(Status)) {
-        Answer->Flags = Entry->ReadOnly ? RFSD_LUKS_READ_ONLY : 0;
-        RtlCopyMemory(Answer->Source, Entry->Source, sizeof(Answer->Source));
-        RtlCopyMemory(Answer->Name, Entry->Name, sizeof(Answer->Name));
+        RfsdLuksDescribe(Entry, Answer);
     } else {
         RfsdLuksShut(Device, TRUE, FALSE);
     }
@@ -1186,7 +1372,7 @@ RfsdLuksControl (IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp, OUT PNTSTATUS Resu
     PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
     PVOID               Buffer = Irp->AssociatedIrp.SystemBuffer;
     ULONG               Code, In, Out, Count = 0, i;
-    RFSD_LUKS_OPEN      Request;
+    PRFSD_LUKS_OPEN     Request;
     PRFSD_LUKS_ENTRY    Answer = Buffer;
     PLUKS_ENTRY         Entry;
     NTSTATUS            Status;
@@ -1208,16 +1394,24 @@ RfsdLuksControl (IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp, OUT PNTSTATUS Resu
     } else if (Code == IOCTL_RFSD_LUKS_OPEN) {
 
         Status = STATUS_INVALID_PARAMETER;
-        if (In == sizeof(Request) && Out >= sizeof(RFSD_LUKS_ENTRY)) {
-            RtlCopyMemory(&Request, Buffer, sizeof(Request));
-            if (Request.Size == sizeof(Request) && !(Request.Flags & ~RFSD_LUKS_READ_ONLY)) {
-                Request.Source[RFSD_LUKS_NAME - 1] = 0;
-                RtlSecureZeroMemory(Buffer, In);
-                RtlZeroMemory(Answer, sizeof(RFSD_LUKS_ENTRY));
-                Status = RfsdLuksOpen(&Request, Answer);
-                Count = 1;
+        if (In == sizeof(RFSD_LUKS_OPEN) && Out >= sizeof(RFSD_LUKS_ENTRY)) {
+            Request = ExAllocatePoolWithTag(NonPagedPool, sizeof(RFSD_LUKS_OPEN), RFSD_POOL_TAG);
+            if (Request) {
+                RtlCopyMemory(Request, Buffer, sizeof(RFSD_LUKS_OPEN));
+                if (Request->Size == sizeof(RFSD_LUKS_OPEN) && !(Request->Flags & ~(RFSD_LUKS_READ_ONLY | RFSD_LUKS_IN_LVM)) &&
+                    Request->ExtentCount <= RFSD_LUKS_EXTENTS) {
+                    Request->Source[RFSD_LUKS_NAME - 1] = 0;
+                    Request->Id[RFSD_LUKS_ID - 1] = 0;
+                    RtlSecureZeroMemory(Buffer, In);
+                    RtlZeroMemory(Answer, sizeof(RFSD_LUKS_ENTRY));
+                    Status = RfsdLuksOpen(Request, Answer);
+                    Count = 1;
+                }
+                RtlSecureZeroMemory(Request, sizeof(RFSD_LUKS_OPEN));
+                ExFreePool(Request);
+            } else {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
             }
-            RtlSecureZeroMemory(&Request, sizeof(Request));
         }
 
     } else if (Code == IOCTL_RFSD_LUKS_CLOSE) {
@@ -1244,9 +1438,7 @@ RfsdLuksControl (IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp, OUT PNTSTATUS Resu
                 Status = STATUS_BUFFER_OVERFLOW;
                 break;
             }
-            Answer[Count].Flags = Entry->ReadOnly ? RFSD_LUKS_READ_ONLY : 0;
-            RtlCopyMemory(Answer[Count].Source, Entry->Source, sizeof(Entry->Source));
-            RtlCopyMemory(Answer[Count].Name, Entry->Name, sizeof(Entry->Name));
+            RfsdLuksDescribe(Entry, &Answer[Count]);
             Count++;
         }
         ExReleaseFastMutex(&LuksMutex);

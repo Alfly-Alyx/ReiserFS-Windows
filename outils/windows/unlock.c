@@ -5,6 +5,10 @@
  * Cette partie de urfsd.dll montre les volumes LUKS, demande le mot de passe avec la fenetre de Windows, trouve la
  * cle (luks.c), regarde si le volume contient du ReiserFS, puis donne la cle au driver (sys/src/luks.c).
  *
+ * Avec LVM, les deux sens sont pris en charge : des volumes logiques dans le volume LUKS, ou un volume LUKS dans un
+ * volume logique. lvm.c dit ou ils sont, le driver ne fait que suivre. Un volume logique que lvm.c ne sait pas lire en
+ * entier n'est jamais donne au driver : rien ne peut donc y etre ecrit.
+ *
  * Un volume qui contient autre chose est laisse tel quel : la cle est effacee, rien n'est ecrit.
  * Le mot de passe et la cle ne vont ni dans un fichier, ni dans un journal, ni sur une ligne de commande.
  * Licence : GPL v2.
@@ -20,6 +24,7 @@
 #include <wincred.h>
 #include <stdio.h>
 #include "luks.h"
+#include "lvm.h"
 #include "unlock.h"
 #include "../../sys/inc/rfsother.h"
 
@@ -38,8 +43,9 @@ DEFINE_GUID(VOLUMES_OF_WINDOWS, 0x53f5630dL, 0xb6bf, 0x11d0, 0x94, 0xf2, 0x00, 0
 
 struct volume {
 	WCHAR device[RFSD_LUKS_NAME];	/* \Device\HarddiskVolume3 */
-	WCHAR open[RFSD_LUKS_NAME];	/* nom du volume dechiffre, ou vide */
-	WCHAR text[160];		/* pour l'utilisateur */
+	char lv[RFSD_LUKS_ID];		/* volume logique de ce disque qui contient le volume LUKS, ou vide */
+	WCHAR open[RFSD_LUKS_NAME];	/* nom du volume dechiffre, le premier s'il y en a plusieurs, ou vide */
+	WCHAR text[240];		/* pour l'utilisateur */
 };
 
 static HMODULE module;
@@ -87,6 +93,18 @@ static const WCHAR *reason(DWORD rc)
 			 L"Pas assez de mémoire libre pour vérifier le mot de passe. Ce volume en demande beaucoup. Fermez des programmes et recommencez.");
 	case LUKS_READ_ERROR:
 		return T(L"The disk cannot be read.", L"Le disque ne peut pas être lu.");
+	case LVM_DAMAGED:
+		return T(L"The description of the LVM volumes is damaged or not known to this driver. Nothing was changed.",
+			 L"La description des volumes LVM est abîmée, ou inconnue de ce driver. Rien n'a été changé.");
+	case LVM_UNFINISHED:
+		return T(L"A change of the LVM volumes was started and is not finished. Start Linux once with this disk, then try again.",
+			 L"Un changement des volumes LVM a commencé et n'est pas fini. Démarrez une fois Linux avec ce disque, puis recommencez.");
+	case LVM_OTHER_DISK:
+		return T(L"A part of this logical volume is on another disk, which this driver does not support.",
+			 L"Une partie de ce volume logique est sur un autre disque, ce que ce driver ne prend pas en charge.");
+	case LVM_KIND:
+		return T(L"This driver only opens simple logical volumes, not those with RAID, a cache or thin provisioning, nor snapshots.",
+			 L"Ce driver n'ouvre que les volumes logiques simples, pas ceux avec du RAID, un cache ou une allocation à la demande, ni les instantanés.");
 	case UNLOCK_NOT_REISERFS:
 		return T(L"The password is right, but this volume does not contain ReiserFS. Nothing was changed on it.",
 			 L"Le mot de passe est bon, mais ce volume ne contient pas de ReiserFS. Rien n'y a été changé.");
@@ -188,12 +206,12 @@ static DWORD open_volumes(RFSD_LUKS_ENTRY *list, DWORD count)
 	return n / sizeof(*list);
 }
 
-/* Le texte montre a l'utilisateur : disque, partition, taille, nom donne sous Linux. */
-static void describe(HANDLE volume, const BYTE *header, struct volume *v)
+/* Le texte montre a l'utilisateur : disque, partition, volume logique, taille, nom donne sous Linux. */
+static void describe(HANDLE volume, const BYTE *header, const struct lvm_volume *lv, struct volume *v)
 {
 	STORAGE_DEVICE_NUMBER number;
 	WCHAR where[64] = L"", label[52] = L"";
-	double size = (double)volume_size(volume) / (1024.0 * 1024 * 1024);
+	double size = (double)(lv ? lv->length : volume_size(volume)) / (1024.0 * 1024 * 1024);
 	char name[49];
 	DWORD n;
 
@@ -208,49 +226,86 @@ static void describe(HANDLE volume, const BYTE *header, struct volume *v)
 		label[0] = L' ';
 		MultiByteToWideChar(CP_UTF8, 0, name, -1, label + 1, _countof(label) - 1);
 	}
-	swprintf_s(v->text, _countof(v->text), T(L"%s, %.1f GB%s", L"%s, %.1f Go%s"), where, size, label);
+	swprintf_s(v->text, _countof(v->text), T(L"%s%s%.60hs, %.1f GB%s", L"%s%s%.60hs, %.1f Go%s"), where, lv ? L", " : L"",
+		   lv ? lv->name : "", size, label);
 }
 
-/* Ajoute un volume s'il est chiffre par LUKS, ou deja ouvert par le driver. */
+/* Ce volume du driver vient-il de ce volume chiffre ? */
+static BOOL is_from(const RFSD_LUKS_ENTRY *entry, const struct volume *v)
+{
+	return !_wcsicmp(entry->Source, v->device) &&
+	    (v->lv[0] ? (entry->Flags & RFSD_LUKS_IN_LVM) && !strcmp(entry->Id, v->lv) : !(entry->Flags & RFSD_LUKS_IN_LVM));
+}
+
+static BOOL is_luks(const BYTE *header)
+{
+	return !memcmp(header, "LUKS\xBA\xBE", 6);
+}
+
+/*
+ * Ajoute un volume s'il est chiffre par LUKS, ou deja ouvert par le driver. Un disque de LVM peut en avoir plusieurs, un
+ * par volume logique.
+ */
 static int add_volume(const WCHAR *path, struct volume *list, int count, const RFSD_LUKS_ENTRY *opened, DWORD opened_count)
 {
-	struct volume *v = &list[count];
+	struct volume *v = &list[count], first = { 0 };
+	struct lvm_volume *lvs = NULL;
+	struct lvm_map map;
 	BYTE header[4096];
+	int lv_count = 0, k;
 	HANDLE h;
 	DWORD i;
-	int k;
 
 	if (count >= VOLUMES)
 		return count;
-	memset(v, 0, sizeof(*v));
 	h = open_path(path, 0);
 	if (h == INVALID_HANDLE_VALUE)
 		return count;
-	if (!device_name(h, v->device)) {
-		CloseHandle(h);
-		return count;
-	}
+	if (!device_name(h, first.device))
+		goto end;
 	for (k = 0; k < count; k++)
-		if (!wcscmp(list[k].device, v->device)) {
-			CloseHandle(h);
-			return count;
-		}
+		if (!wcscmp(list[k].device, first.device))
+			goto end;
 	for (i = 0; i < opened_count; i++)
-		if (!_wcsicmp(opened[i].Source, v->device)) {
+		if (is_from(&opened[i], &first)) {
 			/* Le driver le garde verrouille : on ne peut plus le lire */
+			*v = first;
 			wcscpy_s(v->open, _countof(v->open), opened[i].Name);
-			describe(h, NULL, v);
-			CloseHandle(h);
-			return count + 1;
+			describe(h, NULL, NULL, v);
+			count++;
+			goto end;
 		}
 	CloseHandle(h);
 	h = open_path(path, GENERIC_READ);
 	if (h == INVALID_HANDLE_VALUE)
 		return count;
-	if (read_volume(h, 0, header, sizeof(header)) && !memcmp(header, "LUKS\xBA\xBE", 6)) {
-		describe(h, header, v);
+	if (!read_volume(h, 0, header, sizeof(header)))
+		goto end;
+	if (is_luks(header)) {
+		*v = first;
+		describe(h, header, NULL, v);
 		count++;
+		goto end;
 	}
+	if (lvm_scan(read_volume, h, volume_size(h), &lvs, &lv_count))
+		goto end;
+	for (k = 0; k < lv_count && count < VOLUMES; k++) {
+		map.read = read_volume;
+		map.context = h;
+		map.extent = lvs[k].extent;
+		map.count = lvs[k].count;
+		if (lvs[k].reason || !lvm_read(&map, 0, header, sizeof(header)) || !is_luks(header))
+			continue;
+		v = &list[count++];
+		*v = first;
+		strcpy_s(v->lv, sizeof(v->lv), lvs[k].id);
+		for (i = 0; i < opened_count; i++)
+			if (is_from(&opened[i], v))
+				wcscpy_s(v->open, _countof(v->open), opened[i].Name);
+		describe(h, header, &lvs[k], v);
+	}
+	free(lvs);
+end:
 	CloseHandle(h);
 	return count;
 }
@@ -279,20 +334,33 @@ static int find_volumes(struct volume *list)
 
 /* ------------------------------------------------------------------ ouvrir et fermer */
 
-struct inside {
-	HANDLE volume;
+/* Des donnees, dechiffrees ou pas, et comment les lire */
+struct view {
+	LUKS_READ *read;
+	void *context;
+	ULONGLONG length;
+};
+struct decrypted {
+	struct view from;
 	const RFSD_LUKS_KEY *key;
 };
 
+static BOOL read_decrypted(void *context, ULONGLONG offset, void *data, DWORD size)
+{
+	struct decrypted *d = context;
+
+	return luks_read(d->from.read, d->from.context, d->key, offset, data, size);
+}
+
 static int read_inside(void *context, unsigned __int64 offset, unsigned char *page)
 {
-	struct inside *in = context;
+	struct view *in = context;
 
-	return luks_read(read_volume, in->volume, in->key, offset, page, RFSD_OTHER_PAGE);
+	return in->read(in->context, offset, page, RFSD_OTHER_PAGE);
 }
 
 /* Le systeme de fichiers vu dans le volume dechiffre ; "" : inconnu. TRUE : c'est du ReiserFS. */
-static BOOL look_inside(HANDLE volume, const RFSD_LUKS_KEY *key, WCHAR *found, DWORD chars)
+static BOOL look_inside(struct view *in, WCHAR *found, DWORD chars)
 {
 	static const struct { ULONG page, at; const char *text; ULONG length; const WCHAR *name; } known[] = {
 		{ 0, 1080, "\x53\xEF", 2, L"ext2/ext3/ext4" }, { 0, 0, "XFSB", 4, L"XFS" }, { 16, 64, "_BHRfS_M", 8, L"Btrfs" },
@@ -300,16 +368,15 @@ static BOOL look_inside(HANDLE volume, const RFSD_LUKS_KEY *key, WCHAR *found, D
 		{ 0, 3, "EXFAT   ", 8, L"exFAT" }, { 0, 82, "FAT32", 5, L"FAT32" }, { 0, 54, "FAT1", 4, L"FAT" },
 		{ 0, 1024, "\x10\x20\xF5\xF2", 4, L"F2FS" }, { 0, 4086, "SWAPSPACE2", 10, L"swap" }, { 8, 0, "JFS1", 4, L"JFS" },
 	};
-	struct inside in = { volume, key };
 	BYTE page[RFSD_OTHER_PAGE];
 	BOOL reiserfs = FALSE;
 	int i;
 
 	wcscpy_s(found, chars, L"");
-	if (read_inside(&in, 65536, page) && (!memcmp(page + 52, "ReIsErFs", 8) || !memcmp(page + 52, "ReIsEr2Fs", 9) || !memcmp(page + 52, "ReIsEr3Fs", 9)))
-		reiserfs = RfsdHoldsOther(read_inside, &in, key->Length, page) == 0;
+	if (read_inside(in, 65536, page) && (!memcmp(page + 52, "ReIsErFs", 8) || !memcmp(page + 52, "ReIsEr2Fs", 9) || !memcmp(page + 52, "ReIsEr3Fs", 9)))
+		reiserfs = RfsdHoldsOther(read_inside, in, in->length, page) == 0;
 	for (i = 0; !reiserfs && i < _countof(known); i++)
-		if (read_inside(&in, (ULONGLONG)known[i].page * RFSD_OTHER_PAGE, page) && !memcmp(page + known[i].at, known[i].text, known[i].length)) {
+		if (read_inside(in, (ULONGLONG)known[i].page * RFSD_OTHER_PAGE, page) && !memcmp(page + known[i].at, known[i].text, known[i].length)) {
 			wcscpy_s(found, chars, known[i].name);
 			break;
 		}
@@ -333,16 +400,61 @@ static BOOL enable_privilege(void)
 	return ok;
 }
 
-DWORD WINAPI LuksOpen(const WCHAR *device, const void *password, DWORD length, DWORD flags, WCHAR *name, DWORD chars)
+/* Donne au driver un volume, ou un volume logique. name : celui du volume dechiffre. */
+static DWORD give(HANDLE d, RFSD_LUKS_OPEN *request, WCHAR name[RFSD_LUKS_NAME])
+{
+	RFSD_LUKS_ENTRY entry;
+	DWORD n;
+
+	if (DeviceIoControl(d, IOCTL_RFSD_LUKS_OPEN, request, sizeof(*request), &entry, sizeof(entry), &n, NULL)) {
+		wcscpy_s(name, RFSD_LUKS_NAME, entry.Name);
+		return 0;
+	}
+	switch (GetLastError()) {
+	case ERROR_ACCESS_DENIED:
+	case ERROR_SHARING_VIOLATION:
+		return UNLOCK_BUSY;
+	case ERROR_PRIVILEGE_NOT_HELD:
+		return UNLOCK_DENIED;
+	case ERROR_UNRECOGNIZED_VOLUME:
+		return UNLOCK_NOT_REISERFS;
+	case ERROR_INVALID_FUNCTION:
+		return UNLOCK_NO_DRIVER;
+	}
+	return LUKS_SYSTEM;
+}
+
+/* Ajoute une ligne « nom : raison » au texte des volumes logiques qui restent fermes. */
+static void note_closed(WCHAR *closed, DWORD chars, const char *name, DWORD rc)
+{
+	WCHAR line[400];
+
+	swprintf_s(line, _countof(line), T(L"\n%.60hs: %s", L"\n%.60hs : %s"), name, reason(rc));
+	if (closed && wcslen(closed) + wcslen(line) < chars)
+		wcscat_s(closed, chars, line);
+}
+
+/*
+ * Ouvre un volume LUKS, ou celui du volume logique lv, et tout ce qu'il contient de ReiserFS. name : le premier volume
+ * ouvert, ou ce qui a ete vu a la place. closed : les volumes logiques qui restent fermes, et pourquoi.
+ */
+static DWORD open_all(const WCHAR *device, const char *lv, const void *password, DWORD length, DWORD flags,
+		      WCHAR *name, DWORD chars, WCHAR *closed, DWORD closed_chars)
 {
 	RFSD_LUKS_OPEN request;
-	RFSD_LUKS_ENTRY entry;
+	WCHAR one[RFSD_LUKS_NAME], seen[RFSD_LUKS_NAME];
+	struct lvm_volume *outer = NULL, *lvs = NULL;
+	struct lvm_map outer_map, map;
+	struct decrypted decrypted;
+	struct view base, inside, part;
 	HANDLE volume, d;
-	DWORD rc, n;
+	DWORD rc, first = 0;
+	BOOL whole = FALSE, opened = FALSE;
+	int count = 0, i;
 
-	if (!device || !password || !name || !chars || wcslen(device) >= RFSD_LUKS_NAME)
-		return LUKS_SYSTEM;
 	*name = 0;
+	if (closed)
+		*closed = 0;
 	if (!enable_privilege())
 		return UNLOCK_DENIED;
 	volume = open_device(device, GENERIC_READ);
@@ -352,34 +464,124 @@ DWORD WINAPI LuksOpen(const WCHAR *device, const void *password, DWORD length, D
 	/* La cle ne doit pas partir dans le fichier d'echange */
 	VirtualLock(&request, sizeof(request));
 	memset(&request, 0, sizeof(request));
-	rc = luks_unlock(read_volume, volume, volume_size(volume), password, length, &request.Key);
-	if (!rc && !look_inside(volume, &request.Key, name, chars))
-		rc = UNLOCK_NOT_REISERFS;
-	CloseHandle(volume);		/* le driver le veut pour lui seul */
+	request.Size = sizeof(request);
+	request.Flags = flags & RFSD_LUKS_READ_ONLY;
+	wcscpy_s(request.Source, _countof(request.Source), device);
+	base.read = read_volume;
+	base.context = volume;
+	base.length = volume_size(volume);
 
-	if (!rc) {
-		request.Size = sizeof(request);
-		request.Flags = flags & RFSD_LUKS_READ_ONLY;
-		wcscpy_s(request.Source, _countof(request.Source), device);
-		d = driver();
-		if (d == INVALID_HANDLE_VALUE) {
-			rc = UNLOCK_NO_DRIVER;
-		} else {
-			if (DeviceIoControl(d, IOCTL_RFSD_LUKS_OPEN, &request, sizeof(request), &entry, sizeof(entry), &n, NULL)) {
-				wcscpy_s(name, chars, entry.Name);
+	/* Le volume LUKS est dans un volume logique */
+	if (lv) {
+		rc = lvm_scan(read_volume, volume, base.length, &outer, &count);
+		for (i = 0; !rc && i < count && strcmp(outer[i].id, lv); i++)
+			;
+		if (!rc)
+			rc = i == count ? LUKS_NOT_LUKS : outer[i].reason;
+		if (rc)
+			goto end;
+		outer_map.read = read_volume;
+		outer_map.context = volume;
+		outer_map.extent = outer[i].extent;
+		outer_map.count = outer[i].count;
+		base.read = lvm_read;
+		base.context = &outer_map;
+		base.length = outer[i].length;
+		request.Flags |= RFSD_LUKS_IN_LVM | (outer[i].read_only ? RFSD_LUKS_READ_ONLY : 0);
+		request.ExtentCount = outer[i].count;
+		memcpy(request.Extent, outer[i].extent, sizeof(request.Extent));
+		strcpy_s(request.Id, sizeof(request.Id), lv);
+		count = 0;
+	}
+	rc = luks_unlock(base.read, base.context, base.length, password, length, &request.Key);
+	if (rc)
+		goto end;
+	decrypted.from = base;
+	decrypted.key = &request.Key;
+	inside.read = read_decrypted;
+	inside.context = &decrypted;
+	inside.length = request.Key.Length;
+	whole = look_inside(&inside, name, chars);
+	if (!whole) {
+		/* Des volumes logiques dans le volume LUKS ; pas de LVM dans du LUKS dans du LVM */
+		rc = lv ? LVM_NONE : lvm_scan(read_decrypted, &decrypted, inside.length, &lvs, &count);
+		if (rc == LVM_NONE || (!rc && !count))
+			rc = UNLOCK_NOT_REISERFS;
+		if (rc)
+			goto end;
+		for (i = 0; i < count; i++) {
+			if (!lvs[i].reason) {
+				map.read = read_decrypted;
+				map.context = &decrypted;
+				map.extent = lvs[i].extent;
+				map.count = lvs[i].count;
+				part.read = lvm_read;
+				part.context = &map;
+				part.length = lvs[i].length;
+				if (!look_inside(&part, seen, _countof(seen)))
+					lvs[i].reason = UNLOCK_NOT_REISERFS;
 			} else {
-				n = GetLastError();
-				rc = n == ERROR_ACCESS_DENIED || n == ERROR_SHARING_VIOLATION ? UNLOCK_BUSY :
-				    n == ERROR_PRIVILEGE_NOT_HELD ? UNLOCK_DENIED : n == ERROR_UNRECOGNIZED_VOLUME ? UNLOCK_NOT_REISERFS :
-				    n == ERROR_INVALID_FUNCTION ? UNLOCK_NO_DRIVER : LUKS_SYSTEM;
-				SetLastError(n);
+				note_closed(closed, closed_chars, lvs[i].name, lvs[i].reason);
+				first = first ? first : lvs[i].reason;
 			}
-			CloseHandle(d);
 		}
 	}
+	CloseHandle(volume);		/* le driver le veut pour lui seul */
+	volume = INVALID_HANDLE_VALUE;
+
+	d = driver();
+	if (d == INVALID_HANDLE_VALUE) {
+		rc = UNLOCK_NO_DRIVER;
+		goto end;
+	}
+	if (whole) {
+		rc = give(d, &request, one);
+		opened = !rc;
+		if (opened)
+			wcscpy_s(name, chars, one);
+	}
+	for (i = 0; i < count; i++) {
+		if (lvs[i].reason)
+			continue;
+		request.Flags = (flags & RFSD_LUKS_READ_ONLY) | (lvs[i].read_only ? RFSD_LUKS_READ_ONLY : 0);
+		request.ExtentCount = lvs[i].count;
+		memcpy(request.Extent, lvs[i].extent, sizeof(request.Extent));
+		strcpy_s(request.Id, sizeof(request.Id), lvs[i].id);
+		rc = give(d, &request, one);
+		if (rc) {
+			note_closed(closed, closed_chars, lvs[i].name, rc);
+			first = first ? first : rc;
+		} else if (!opened) {
+			opened = TRUE;
+			wcscpy_s(name, chars, one);
+		}
+	}
+	CloseHandle(d);
+	if (!whole)
+		rc = opened ? 0 : first ? first : UNLOCK_NOT_REISERFS;
+end:
 	SecureZeroMemory(&request, sizeof(request));
 	VirtualUnlock(&request, sizeof(request));
+	if (volume != INVALID_HANDLE_VALUE)
+		CloseHandle(volume);
+	free(outer);
+	free(lvs);
 	return rc;
+}
+
+/* device : « \Device\HarddiskVolume3 », suivi de « | » et du numero LVM si le volume LUKS est dans un volume logique. */
+DWORD WINAPI LuksOpen(const WCHAR *device, const void *password, DWORD length, DWORD flags, WCHAR *name, DWORD chars)
+{
+	WCHAR source[RFSD_LUKS_NAME];
+	char lv[RFSD_LUKS_ID];
+	const WCHAR *bar = device ? wcschr(device, L'|') : NULL;
+	size_t n = !device ? 0 : bar ? (size_t)(bar - device) : wcslen(device);
+
+	if (!n || n >= RFSD_LUKS_NAME || !password || !name || !chars ||
+	    (bar && !WideCharToMultiByte(CP_ACP, 0, bar + 1, -1, lv, sizeof(lv), NULL, NULL)))
+		return LUKS_SYSTEM;
+	wcsncpy_s(source, _countof(source), device, n);
+	return open_all(source, bar ? lv : NULL, password, length, flags, name, chars, NULL, 0);
 }
 
 DWORD WINAPI LuksClose(const WCHAR *name, BOOL force)
@@ -448,31 +650,62 @@ static void tell_explorer(LONG event, WCHAR letter)
 		SHChangeNotify(event, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, root, NULL);
 }
 
+/* Les lettres des volumes ouverts depuis ce volume LUKS : « E: F: ». */
+static void letters_of(const struct volume *v, WCHAR *text, DWORD chars)
+{
+	RFSD_LUKS_ENTRY list[RFSD_LUKS_MAX];
+	DWORD n = open_volumes(list, RFSD_LUKS_MAX), i;
+	WCHAR one[] = L"?: ", letter;
+
+	*text = 0;
+	for (i = 0; i < n; i++)
+		if (is_from(&list[i], v) && (letter = letter_of(list[i].Name)) != 0 && wcslen(text) + 4 < chars) {
+			one[0] = letter;
+			wcscat_s(text, chars, one);
+		}
+	n = (DWORD)wcslen(text);
+	if (n)
+		text[n - 1] = 0;
+}
+
+/* Verrouille tout ce que le driver a ouvert dans ce volume LUKS. */
 static void close_volume(HWND owner, const struct volume *v)
 {
-	WCHAR letter = letter_of(v->open);
-	DWORD rc = LuksClose(v->open, FALSE);
+	RFSD_LUKS_ENTRY list[RFSD_LUKS_MAX];
+	DWORD n = open_volumes(list, RFSD_LUKS_MAX), i, one, rc = 0;
+	BOOL force = FALSE;
+	WCHAR letter;
 
-	if (rc == UNLOCK_BUSY) {
-		if (ask(owner, T(L"Files are open on this volume. Lock it anyway?", L"Des fichiers sont ouverts sur ce volume. Le verrouiller quand même ?"),
-			T(L"What was not saved in the programs that use it will be lost.",
-			  L"Ce qui n'est pas enregistré dans les programmes qui l'utilisent sera perdu."),
-			TD_WARNING_ICON, NULL, 0, TDCBF_YES_BUTTON | TDCBF_NO_BUTTON, IDNO) != IDYES)
-			return;
-		rc = LuksClose(v->open, TRUE);
+	for (i = 0; i < n; i++) {
+		if (!is_from(&list[i], v))
+			continue;
+		letter = letter_of(list[i].Name);
+		one = LuksClose(list[i].Name, force);
+		if (one == UNLOCK_BUSY && !force) {
+			if (ask(owner, T(L"Files are open on this volume. Lock it anyway?", L"Des fichiers sont ouverts sur ce volume. Le verrouiller quand même ?"),
+				T(L"What was not saved in the programs that use it will be lost.",
+				  L"Ce qui n'est pas enregistré dans les programmes qui l'utilisent sera perdu."),
+				TD_WARNING_ICON, NULL, 0, TDCBF_YES_BUTTON | TDCBF_NO_BUTTON, IDNO) != IDYES)
+				return;
+			force = TRUE;
+			one = LuksClose(list[i].Name, TRUE);
+		}
+		if (one)
+			rc = one;
+		else
+			tell_explorer(SHCNE_DRIVEREMOVED, letter);
 	}
-	if (rc) {
+	if (rc)
 		ask(owner, reason(rc), NULL, TD_ERROR_ICON, NULL, 0, TDCBF_CLOSE_BUTTON, 0);
-		return;
-	}
-	tell_explorer(SHCNE_DRIVEREMOVED, letter);
-	ask(owner, T(L"The volume is locked.", L"Le volume est verrouillé."), v->text, TD_INFORMATION_ICON, NULL, 0, TDCBF_CLOSE_BUTTON, 0);
+	else
+		ask(owner, T(L"The volume is locked.", L"Le volume est verrouillé."), v->text, TD_INFORMATION_ICON, NULL, 0, TDCBF_CLOSE_BUTTON, 0);
 }
 
 static void open_volume(HWND owner, const struct volume *v)
 {
 	CREDUI_INFOW ui = { sizeof(ui) };
-	WCHAR user[CREDUI_MAX_USERNAME_LENGTH + 1], secret[MOTS_MAX], message[400], name[RFSD_LUKS_NAME], letter;
+	WCHAR user[CREDUI_MAX_USERNAME_LENGTH + 1], secret[MOTS_MAX], message[400], name[RFSD_LUKS_NAME], letters[RFSD_LUKS_MAX * 3 + 1];
+	WCHAR closed[1200], after[1600], *p;
 	char bytes[MOTS_MAX * 3];
 	HCURSOR wait = LoadCursorW(NULL, (LPCWSTR)IDC_WAIT), before;
 	DWORD rc, length;
@@ -496,7 +729,7 @@ static void open_volume(HWND owner, const struct volume *v)
 		length = (DWORD)WideCharToMultiByte(CP_UTF8, 0, secret, -1, bytes, sizeof(bytes), NULL, NULL);
 		SecureZeroMemory(secret, sizeof(secret));
 		before = SetCursor(wait);
-		rc = length ? LuksOpen(v->device, bytes, length - 1, UNLOCK_FLAGS, name, _countof(name)) : LUKS_SYSTEM;
+		rc = length ? open_all(v->device, v->lv[0] ? v->lv : NULL, bytes, length - 1, UNLOCK_FLAGS, name, _countof(name), closed, _countof(closed)) : LUKS_SYSTEM;
 		SetCursor(before);
 		SecureZeroMemory(bytes, sizeof(bytes));
 		if (rc != LUKS_BAD_PASSWORD)
@@ -513,33 +746,39 @@ static void open_volume(HWND owner, const struct volume *v)
 	if (rc) {
 		if (rc == UNLOCK_NOT_REISERFS && *name)
 			swprintf_s(message, _countof(message), T(L"Found inside: %s.", L"Vu à l'intérieur : %s."), name);
-		ask(owner, reason(rc), rc == UNLOCK_NOT_REISERFS && *name ? message : v->text, TD_ERROR_ICON, NULL, 0, TDCBF_CLOSE_BUTTON, 0);
+		/* closed commence par un saut de ligne */
+		ask(owner, reason(rc), *closed ? closed + 1 : rc == UNLOCK_NOT_REISERFS && *name ? message : v->text, TD_ERROR_ICON, NULL, 0, TDCBF_CLOSE_BUTTON, 0);
 		return;
 	}
-	letter = letter_of(name);
-	tell_explorer(SHCNE_DRIVEADD, letter);
-	if (letter)
-		swprintf_s(message, _countof(message), T(L"The volume is open as %c:", L"Le volume est ouvert : lecteur %c:"), letter);
+	letters_of(v, letters, _countof(letters));
+	for (p = letters; *p; p++)
+		if (p[1] == L':')
+			tell_explorer(SHCNE_DRIVEADD, *p);
+	if (*letters)
+		swprintf_s(message, _countof(message), T(L"The volume is open: %s", L"Le volume est ouvert : %s"), letters);
 	else
 		wcscpy_s(message, _countof(message), T(L"The volume is open, but Windows gave it no drive letter.",
 						       L"Le volume est ouvert, mais Windows ne lui a pas donné de lettre."));
-	ask(owner, message, UNLOCK_FLAGS & RFSD_LUKS_READ_ONLY ?
-	    T(L"It is read-only. To lock it again, use the same menu entry.", L"Il est en lecture seule. Pour le verrouiller de nouveau, servez-vous de la même entrée du menu.") :
-	    T(L"To lock it again, use the same menu entry.", L"Pour le verrouiller de nouveau, servez-vous de la même entrée du menu."),
-	    TD_INFORMATION_ICON, NULL, 0, TDCBF_CLOSE_BUTTON, 0);
+	wcscpy_s(after, _countof(after), UNLOCK_FLAGS & RFSD_LUKS_READ_ONLY ?
+		 T(L"It is read-only. To lock it again, use the same menu entry.", L"Il est en lecture seule. Pour le verrouiller de nouveau, servez-vous de la même entrée du menu.") :
+		 T(L"To lock it again, use the same menu entry.", L"Pour le verrouiller de nouveau, servez-vous de la même entrée du menu."));
+	if (*closed) {
+		wcscat_s(after, _countof(after), T(L"\n\nNot opened:", L"\n\nPas ouvert :"));
+		wcscat_s(after, _countof(after), closed);
+	}
+	ask(owner, message, after, TD_INFORMATION_ICON, NULL, 0, TDCBF_CLOSE_BUTTON, 0);
 }
 
-static void choose(HWND owner)
+/* Le choix parmi count volumes ; 0 : aucun n'a ete trouve. */
+static void choose(HWND owner, const struct volume *list, int count)
 {
-	struct volume *list = calloc(VOLUMES, sizeof(*list));
 	TASKDIALOG_BUTTON buttons[VOLUMES];
-	WCHAR (*texts)[260] = calloc(VOLUMES, sizeof(*texts));
-	WCHAR letter;
-	int i, count, pressed;
+	WCHAR (*texts)[360] = calloc(VOLUMES, sizeof(*texts));
+	WCHAR letters[RFSD_LUKS_MAX * 3 + 1];
+	int i, pressed;
 
-	if (!list || !texts)
-		goto end;
-	count = find_volumes(list);
+	if (!texts)
+		return;
 	if (!count) {
 		ask(owner, T(L"No LUKS volume was found.", L"Aucun volume LUKS n'a été trouvé."),
 		    T(L"Check that the disk is plugged in. A disk encrypted as a whole, without a partition, is not shown.",
@@ -548,11 +787,11 @@ static void choose(HWND owner)
 		goto end;
 	}
 	for (i = 0; i < count; i++) {
-		letter = list[i].open[0] ? letter_of(list[i].open) : 0;
+		letters_of(&list[i], letters, _countof(letters));
 		if (!list[i].open[0])
 			swprintf_s(texts[i], _countof(texts[i]), L"%s\n%s", list[i].text, T(L"Locked. Click to enter its password.", L"Verrouillé. Cliquez pour donner son mot de passe."));
-		else if (letter)
-			swprintf_s(texts[i], _countof(texts[i]), T(L"%s\nOpen as %c: Click to lock it.", L"%s\nOuvert, lecteur %c: Cliquez pour le verrouiller."), list[i].text, letter);
+		else if (*letters)
+			swprintf_s(texts[i], _countof(texts[i]), T(L"%s\nOpen, %s. Click to lock it.", L"%s\nOuvert, %s. Cliquez pour le verrouiller."), list[i].text, letters);
 		else
 			swprintf_s(texts[i], _countof(texts[i]), L"%s\n%s", list[i].text, T(L"Open. Click to lock it.", L"Ouvert. Cliquez pour le verrouiller."));
 		buttons[i].nButtonID = 100 + i;
@@ -566,39 +805,42 @@ static void choose(HWND owner)
 			open_volume(owner, &list[pressed]);
 	}
 end:
-	free(list);
 	free(texts);
 }
 
 /* Le disque sur lequel on a clique : chiffre, ou deja ouvert par le driver. */
-static void one(HWND owner, WCHAR letter)
+static void one(HWND owner, WCHAR letter, struct volume *list)
 {
-	struct volume v;
 	RFSD_LUKS_ENTRY opened[RFSD_LUKS_MAX];
-	WCHAR path[] = L"\\\\.\\?:";
+	WCHAR path[] = L"\\\\.\\?:", name[RFSD_LUKS_NAME] = L"";
 	DWORD count = open_volumes(opened, RFSD_LUKS_MAX), i;
+	int found;
 	HANDLE h;
 
 	path[4] = letter;
-	memset(&v, 0, sizeof(v));
 	h = open_path(path, 0);
 	if (h != INVALID_HANDLE_VALUE) {
-		if (device_name(h, v.device))
-			for (i = 0; i < count; i++)
-				if (!_wcsicmp(opened[i].Name, v.device)) {
-					wcscpy_s(v.open, _countof(v.open), v.device);
-					swprintf_s(v.text, _countof(v.text), L"%c:", letter);
-				}
+		if (!device_name(h, name))
+			name[0] = 0;
 		CloseHandle(h);
 	}
-	if (v.open[0]) {
-		if (ask(owner, T(L"This volume is open. Lock it?", L"Ce volume est ouvert. Le verrouiller ?"), v.text, NULL, NULL, 0,
-			TDCBF_YES_BUTTON | TDCBF_NO_BUTTON, IDYES) == IDYES)
-			close_volume(owner, &v);
-		return;
-	}
-	if (add_volume(path, &v, 0, opened, count))
-		open_volume(owner, &v);
+	for (i = 0; i < count; i++)
+		if (!_wcsicmp(opened[i].Name, name)) {
+			/* Tout ce qui vient du meme volume LUKS se verrouille ensemble */
+			wcscpy_s(list->device, _countof(list->device), opened[i].Source);
+			if (opened[i].Flags & RFSD_LUKS_IN_LVM)
+				strcpy_s(list->lv, sizeof(list->lv), opened[i].Id);
+			letters_of(list, list->text, _countof(list->text));
+			if (ask(owner, T(L"This volume is open. Lock it?", L"Ce volume est ouvert. Le verrouiller ?"), list->text, NULL, NULL, 0,
+				TDCBF_YES_BUTTON | TDCBF_NO_BUTTON, IDYES) == IDYES)
+				close_volume(owner, list);
+			return;
+		}
+	found = add_volume(path, list, 0, opened, count);
+	if (found > 1)
+		choose(owner, list, found);
+	else if (found)
+		open_volume(owner, list);
 	else
 		ask(owner, reason(LUKS_NOT_LUKS),
 		    T(L"To see all the LUKS volumes, use the same entry on This PC.", L"Pour voir tous les volumes LUKS, servez-vous de la même entrée sur Ce PC."),
@@ -643,6 +885,7 @@ void CALLBACK UnlockW(HWND owner, HINSTANCE instance, LPWSTR line, int show)
 	ACTCTXW context = { sizeof(context) };
 	HANDLE styles;
 	ULONG_PTR cookie = 0;
+	struct volume *list;
 	WCHAR letter = 0;
 
 	(void)instance;
@@ -663,10 +906,12 @@ void CALLBACK UnlockW(HWND owner, HINSTANCE instance, LPWSTR line, int show)
 	styles = CreateActCtxW(&context);
 	if (styles != INVALID_HANDLE_VALUE)
 		ActivateActCtx(styles, &cookie);
-	if (letter)
-		one(owner, letter);
-	else
-		choose(owner);
+	list = calloc(VOLUMES, sizeof(*list));
+	if (list && letter)
+		one(owner, letter, list);
+	else if (list)
+		choose(owner, list, find_volumes(list));
+	free(list);
 	if (cookie)
 		DeactivateActCtx(0, cookie);
 	if (styles != INVALID_HANDLE_VALUE)

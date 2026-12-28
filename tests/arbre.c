@@ -16,6 +16,8 @@
 unsigned long k_free(void);
 void k_rewind(void);
 long k_optimize(unsigned long);
+void k_fve(int, unsigned long, unsigned long);
+int k_fve_owned(void);
 unsigned __int64 k_total(int);
 void k_trim_freed(int);
 long k_trim(void);
@@ -926,5 +928,58 @@ static int check_many(const char *image, const char *fsck)
         MUST(check_tree("apres la veille") && k_stop() >= 0 && fsck_now(fsck, "apres la veille"));
     }
     printf("  volume modifie pendant la veille : plus rien n'est ecrit avant un nouveau montage\n");
+    return 0;
+}
+
+/* Les blocs reserves, ou dans les fichiers de BitLocker : un bit chacun */
+static unsigned long owned_blocks(unsigned char *map)
+{
+    unsigned long b, count = 0, blocks = U32(Memory + 65536);
+    memset(map, 0, blocks / 8 + 1);
+    for (b = 1; b < blocks; b++) {
+        k_fve(0, b, b);
+        if (k_fve_owned()) { map[b / 8] |= 1 << b % 8; count++; }
+    }
+    k_fve(0, 1, 1);
+    return count;
+}
+
+/* Image formatee avec les blocs 9000 a 9016 et 20000 a 20015 reserves, comme mkreiserfs le fait pour BitLocker. */
+static int check_zones(const char *image, const char *fsck)
+{
+    unsigned long root[2] = { 1, 2 }, dir[2], other[2], keys[4][2], b;
+    static unsigned char before[1 << 16], after[1 << 16];
+    unsigned char *data = malloc(3 << 20);
+    long status;
+    int i, f;
+
+    if (!data || !load_image(image) || k_start() < 0) return 1;
+    for (i = 0; i < 3 << 20; i++) data[i] = (unsigned char) (i * 7 + i / 4096);
+    k_fve(0, 9000, 9016); k_fve(1, 20000, 20015); MUST(k_fve_owned());
+    k_fve(2, 9010, 9016); MUST(k_fve_owned());                      /* deux zones dans les memes blocs */
+    k_fve(2, 9010, 9017); MUST(!k_fve_owned());                     /* un bloc libre */
+    MUST(owned_blocks(before) == 33);
+
+    /* Un dossier, un fichier de BitLocker et des voisins, ecrits a tour de role */
+    TRY(k_create(root, "System Volume Information", 1, 5, dir));
+    TRY(k_create(root, "autre", 1, 5, other));
+    TRY(k_create(dir, "FVE2.{24e6f0ae-6a00-4f73-984b-75ce9942852d}", 0, 5, keys[0]));
+    for (f = 1; f < 4; f++) { char name[] = "f0"; name[1] += (char) f; TRY(k_create(other, name, 0, 5, keys[f])); }
+    for (i = 0; i < 64; i++) for (f = 0; f < 4; f++) TRY(k_write(keys[f][0], keys[f][1], (unsigned __int64) i * 8192, data + i * 8192 + f, 8192, 5));
+    MUST(owned_blocks(before) == 33 + 128);                         /* le fichier de BitLocker compte, pas les autres */
+    for (status = k_optimize(1); status == 0; status = k_optimize(0));
+    MUST(status == 1 && k_total(0) == 3 && k_total(1) == 3);
+    for (status = k_optimize(2); status == 0; status = k_optimize(0));
+    MUST(status == 1 && k_total(5) == 3 * 128);
+    MUST(owned_blocks(after) == 33 + 128 && !memcmp(before, after, sizeof(before)));    /* la defragmentation l'a laisse en place */
+    for (b = 1; !(after[b / 8] & 1 << b % 8) || (b >= 9000 && b <= 9016); b++);
+    k_fve(0, b, b); MUST(k_fve_owned());
+    TRY(k_remove(dir, "FVE2.{24e6f0ae-6a00-4f73-984b-75ce9942852d}", 6));
+    k_fve(0, b, b); MUST(!k_fve_owned());                           /* parti : sa place n'est plus gardee */
+    MUST(owned_blocks(after) == 33);
+    k_fve(0, 0, 0);
+    MUST(check_tree("zones de BitLocker") && k_stop() >= 0 && fsck_now(fsck, "zones de BitLocker"));
+    printf("  zones de BitLocker : reservees ou dans ses fichiers, qui ne bougent pas ; sinon refusees\n");
+    free(data);
     return 0;
 }

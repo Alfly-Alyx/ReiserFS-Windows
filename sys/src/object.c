@@ -1159,6 +1159,17 @@ RfsdLookupName (
     return Status;
 }
 
+ULONG
+RfsdFveFolder (IN PRFSD_VCB Vcb)
+{
+    static const CHAR   Folder[] = "System Volume Information";
+    RFSD_KEY_IN_MEMORY  Root = { 1, 2 }, Key;
+
+    PAGED_CODE();
+
+    return Vcb->FveCount && NT_SUCCESS(RfsdLookupName(Vcb, &Root, Folder, sizeof(Folder) - 1, &Key)) ? Key.k_objectid : 0;
+}
+
 /* With LinkTarget, creates a symbolic link.  Nothing checks that the target exists. */
 NTSTATUS
 RfsdCreateObject (

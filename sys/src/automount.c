@@ -290,7 +290,9 @@ RfsdReadPart (void *Context, unsigned __int64 Offset, unsigned char *Page)
 
 /*
  * An unlocked BitLocker volume refuses writes in some places.  mkreiserfs and reiserfsck mark
- * them as used; a volume where they are not could fail in the middle of a change.
+ * them as used; a volume where they are not could fail in the middle of a change.  Looked for at
+ * each mount, as BitLocker may move them.  This is a first look, before anything is written: the
+ * journal is not replayed yet, so RfsdFveBlocksAreOwned looks again.
  */
 BOOLEAN
 RfsdFveAreasReserved (IN PRFSD_VCB Vcb)
@@ -329,6 +331,11 @@ RfsdFveAreasReserved (IN PRFSD_VCB Vcb)
         Count = -1;
     }
     for (i = 0; i < Count; i++) {
+        Vcb->FveFirst[i] = (ULONG) (Areas[i].Start / RFSD_OTHER_PAGE);
+        Vcb->FveLast[i] = (ULONG) ((Areas[i].End - 1) / RFSD_OTHER_PAGE);
+        Vcb->FveCount = i + 1;
+    }
+    for (i = 0; i < Count; i++) {
         for (Block = Areas[i].Start / RFSD_OTHER_PAGE;
              Block * RFSD_OTHER_PAGE < Areas[i].End && Block < Vcb->SuperBlock->s_blocks_count; Block++) {
 
@@ -351,6 +358,19 @@ RfsdFveAreasReserved (IN PRFSD_VCB Vcb)
         ExFreePool(Page);
     }
     return Count >= 0;
+}
+
+BOOLEAN
+RfsdIsOfBitLocker (IN PRFSD_VCB Vcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name OPTIONAL)
+{
+    UNICODE_STRING  Folder = RTL_CONSTANT_STRING(L"System Volume Information");
+    UNICODE_STRING  Start = RTL_CONSTANT_STRING(L"FVE2.");
+
+    PAGED_CODE();
+
+    return Vcb->FveCount && Directory && Directory->Parent && !Directory->Parent->Parent &&
+           RtlEqualUnicodeString(&Directory->ShortName, &Folder, TRUE) &&
+           (!Name || RtlPrefixUnicodeString(&Start, Name, TRUE));
 }
 
 /* STATUS_SUCCESS if the volume holds a ReiserFS super block that this driver mounts. */

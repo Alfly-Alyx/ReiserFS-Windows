@@ -60,6 +60,7 @@ int win_read(int fd, void *buffer, unsigned size);
 int win_write(int fd, const void *buffer, unsigned size);
 __int64 win_lseek(int fd, __int64 offset, int from);
 int win_fsync(int fd);
+int win_replace(int fd);
 extern int win_never_write;
 int win_holds_other(int fd);
 int win_fve_areas(int fd, unsigned __int64 areas[4][2]);
