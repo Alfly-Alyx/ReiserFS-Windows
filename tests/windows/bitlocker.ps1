@@ -33,7 +33,8 @@ function Remplit($quoi, $max = 400) {
 # Ou BitLocker range ses copies maintenant : dans $zones
 function Zones($d) {
     $script:numero = (Get-DiskImage $d).Number; $script:debut = (Get-Partition -DiskNumber $numero | Select-Object -First 1).Offset
-    $b = Lit $numero $debut 4096; $z = 176, 184, 192 | ForEach-Object { [BitConverter]::ToInt64($b, $_) }
+    $b = Lit $numero $debut 4096; $a = if ([Text.Encoding]::ASCII.GetString($b, 3, 8) -eq '-FVE-FS-') { 176 } else { 440 }      # 440 : BitLocker To Go
+    $z = $a, ($a + 8), ($a + 16) | ForEach-Object { [BitConverter]::ToInt64($b, $_) }
     foreach ($p in $z) { $c = Lit $numero ($debut + $p) 4096; Note "         copie a $p (bloc $($p / 4096)) : version $($c[10]), $(32, 40, 48, 56 | ForEach-Object { [BitConverter]::ToInt64($c, $_) }), $([BitConverter]::ToInt32($c, 28)) secteurs" }
     $script:zones = @($z | ForEach-Object { "${_}:65536" }) + "$([BitConverter]::ToInt64($c, 56)):$(512 * [BitConverter]::ToInt32($c, 28))"; Note "         $([Text.Encoding]::ASCII.GetString($b, 3, 8)), zones : $zones"
 }
@@ -41,8 +42,8 @@ function Zones($d) {
 function Fve { @(Get-ChildItem "${r}System Volume Information" -Force -ErrorAction SilentlyContinue | Where-Object Name -like 'FVE*' | ForEach-Object { "$($_.Name) $($_.Length)" }) -join ', ' }
 
 # Chiffre V:, note les quatre zones dans $zones, et rend l'etat
-function Chiffre($d, $mo) {
-    $null = Diskpart "create vdisk file=$d maximum=$mo type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'
+function Chiffre($d, $mo, $fs = 'ntfs') {
+    $null = Diskpart "create vdisk file=$d maximum=$mo type=expandable", 'attach vdisk', 'create partition primary', "format fs=$fs quick", 'assign letter=V'
     Enable-BitLocker $x -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly -ErrorAction Continue | Out-Null
     for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ("$($s.VolumeStatus)" -like 'FullyEncrypted*' -and "$($s.ProtectionStatus)" -eq 'On') { break }; Start-Sleep 2 }
     if ("$($s.VolumeStatus)" -like 'FullyEncrypted*') {

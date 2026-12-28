@@ -19,13 +19,14 @@ public static class Plein {
 }
 '@
 # Tout ce qu'on sait du volume a cet instant
+function Toutes($c) { $c -match '^(\d+) sur \1\b' -and [int]$Matches[1] -ge 50 }      # tous les blocs des zones sont reserves
 function Etape($quoi) {
     for ($i = 0; $i -lt 10 -and [Vol]::Systeme($r) -notlike '*RFSD*'; $i++) { Start-Sleep 1 }
     $s = [Vol]::Systeme($r); Verifie "$quoi : monte" ($s -like '*RFSD*') $s
     $avant = "$zones"; Zones $d; if ("$zones" -ne $avant) { Note "         LES ZONES ONT CHANGE, avant : $avant" }
     $f = Fve; Note "         fichiers de BitLocker : '$f'"
     Get-ChildItem "${r}System Volume Information" -Force -ErrorAction SilentlyContinue | ForEach-Object { Note "           $($_.Name) $($_.Length) : $((& fsutil.exe file queryextents $_.FullName 2>&1 | Out-String) -replace '\s+', ' ')" }
-    $c = Reserves; Verifie "$quoi : zones reservees" ($c -like '50 sur 50*') $c
+    $c = Reserves; Verifie "$quoi : zones reservees" (Toutes $c) $c
     $c = [Plein]::Relit("${r}plein\"); Verifie "$quoi : tout se relit" ($c -like '0 faux et 0 illisibles*' -and [Plein]::Tailles.Count -gt 50) $c; Note "         $c"
     $c = [Etat]::Volume($x); Verifie "$quoi : pas dit abime" ($c -eq '0') $c
     $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$quoi : reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
@@ -34,7 +35,7 @@ Note "         $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment
 $d = "$t\plein.vhdx"; $dp = "$t\dp.txt"
 $s = Chiffre $d 400; Verifie 'volume chiffre par BitLocker' ($s -like 'FullyEncrypted*') $s
 if ($s -like 'FullyEncrypted*') {
-    $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); $c = Reserves; Verifie 'zones reservees au formatage' ($c -like '50 sur 50*') "$c $o"
+    $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); $c = Reserves; Verifie 'zones reservees au formatage' (Toutes $c) "$c $o"
     for ($i = 0; $i -lt 10 -and [Vol]::Systeme($r) -notlike '*RFSD*'; $i++) { Start-Sleep 1 }
     $null = New-Item -ItemType Directory "${r}plein"; [Plein]::Remplit("${r}plein\"); Note "         $([Plein]::Tailles.Count) fichiers, puis $([Plein]::Fin) ; libre : $((New-Object IO.DriveInfo 'V').AvailableFreeSpace)"
     Etape 'rempli'
@@ -46,6 +47,28 @@ if ($s -like 'FullyEncrypted*') {
         if ($n -eq 2) { [Plein]::Efface("${r}plein\", 12); [Plein]::Remplit("${r}plein\"); Note "         12 fichiers effaces, rempli de nouveau : $([Plein]::Tailles.Count) fichiers, puis $([Plein]::Fin)"; Etape 'rempli de nouveau' }
     }
     Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Microsoft-Windows-BitLocker/BitLocker Management'; Level = 1, 2, 3 } -MaxEvents 200 -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -like '*BitLocker*' -or $_.ProviderName -in 'Ntfs', 'rfsd', 'disk' } | Select-Object -First 12 | ForEach-Object { Note "         evenement $($_.ProviderName) $($_.Id) : $(("$($_.Message)" -split "`n")[0])" }
+    $null = Ferme
+}
+Dismount-DiskImage $d | Out-Null
+
+# BitLocker To Go, celui des cles USB : BitLocker le choisit pour un volume FAT32. Sa quatrieme zone fait plusieurs Mo
+Note '[bitlocker] BitLocker To Go'
+$d = "$t\togo.vhdx"; $s = Chiffre $d 400 'fat32'; Note "         $s"
+$b = if ($s -like 'FullyEncrypted*') { Lit $numero $debut 4096 } else { New-Object byte[] 4096 }
+if ([BitConverter]::ToString($b, 424, 4) -ne '3B-D6-67-49') { Note '         cette machine ne cree pas de volume BitLocker To Go : rien d''essaye' }
+else {
+    $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); $k = $LASTEXITCODE; Note "         mkreiserfs : $k $o"
+    if ($k) { Verifie 'To Go : formatage refuse, avec une raison' ($o -match 'BitLocker') $o }
+    else {
+        $c = Reserves; Verifie 'To Go : zones reservees au formatage' (Toutes $c) $c; Note "         $c"
+        for ($i = 0; $i -lt 10 -and [Vol]::Systeme($r) -notlike '*RFSD*'; $i++) { Start-Sleep 1 }
+        [Plein]::Tailles.Clear(); $null = New-Item -ItemType Directory "${r}plein"; [Plein]::Remplit("${r}plein\"); Note "         $([Plein]::Tailles.Count) fichiers, puis $([Plein]::Fin)"
+        $c = Ferme; Verifie 'To Go : verrouille' ($c -eq 0) $c; $c = Ouvre $x; Verifie 'To Go : deverrouille' ($c -eq 0) (Verrou)
+        Etape 'To Go'
+        $o = Lance 'python' @('-I', "$here\brut.py", '\\.\V:', "$t\ecrit.img"); Start-Sleep 2
+        $s = [Vol]::Systeme($r); Verifie 'To Go, zones non reservees : monte' ($s -like '*RFSD*') "$s $o"
+        Refuse 'To Go, zones non reservees : lecture seule' { [IO.File]::WriteAllText("${r}nouveau", 'x') }
+    }
     $null = Ferme
 }
 Dismount-DiskImage $d | Out-Null
