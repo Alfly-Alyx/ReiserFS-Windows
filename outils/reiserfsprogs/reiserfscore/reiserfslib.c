@@ -131,7 +131,8 @@ found:
 		/* A few checks of found super block. */
 		struct buffer_head *tmp_bh;
 
-		tmp_bh =
+		/* bread would end the program without saying why */
+		tmp_bh = count_blocks(filename, get_sb_block_size(sb)) < get_sb_block_count(sb) ? NULL :
 		    bread(fd, get_sb_block_count(sb) - 1,
 			  get_sb_block_size(sb));
 
