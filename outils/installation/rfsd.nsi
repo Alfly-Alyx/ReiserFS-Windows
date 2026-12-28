@@ -1,4 +1,4 @@
-; Installateur de rfsd : driver, outils de verification et de formatage, VolFormat s'il est absent.
+; Installateur de rfsd : driver, outils de verification et de formatage, VolFormat s'il est absent ou ancien.
 ; Se compile avec build.ps1, qui donne SYS, OUTILS et SORTIE.
 ; rfsd-setup.exe /S installe sans fenetre. Codes de sortie :
 ;   0  tout est en place, le driver tourne
@@ -13,6 +13,7 @@ Unicode true
 !include "x64.nsh"
 !include "WinVer.nsh"
 !include "LogicLib.nsh"
+!include "WordFunc.nsh"
 
 !define NOM "rfsd"
 !define AFFICHE "ReiserFS for Windows"
@@ -26,8 +27,9 @@ Unicode true
 
 ; Une version precise et son empreinte, ecrites ici : une empreinte telechargee avec le fichier
 ; ne protegerait de rien, et l'adresse "latest" peut changer de contenu.
-!define VF_ADRESSE "https://github.com/Alfly-Alyx/VolFormat/releases/download/v1.0/VolFormat-setup.exe"
-!define VF_SHA256 "69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea"
+!define VF_VERSION "1.1"
+!define VF_ADRESSE "https://github.com/Alfly-Alyx/VolFormat/releases/download/v${VF_VERSION}/VolFormat-setup.exe"
+!define VF_SHA256 "cd63ab86bc045abc18fac3c3b4c89a22dec5d07de55866503b1b6a923e92e166"
 
 !define SERVICE "SYSTEM\CurrentControlSet\Services\${NOM}"
 !define JOURNAL "SYSTEM\CurrentControlSet\Services\EventLog\System\rfsd"
@@ -72,6 +74,8 @@ LangString VF_COURS ${LANG_ENGLISH} "Downloading VolFormat..."
 LangString VF_COURS ${LANG_FRENCH} "Téléchargement de VolFormat..."
 LangString VF_FAIT ${LANG_ENGLISH} "VolFormat is installed."
 LangString VF_FAIT ${LANG_FRENCH} "VolFormat est installé."
+LangString VF_ANCIEN ${LANG_ENGLISH} "VolFormat $R4 was not updated ($2). It stays in place."
+LangString VF_ANCIEN ${LANG_FRENCH} "VolFormat $R4 n'a pas été mis à jour ($2). Il reste en place."
 LangString VF_ECHEC ${LANG_ENGLISH} "VolFormat was not installed ($2). The driver works without it. To add ReiserFS to VolFormat, run this installation again later."
 LangString VF_ECHEC ${LANG_FRENCH} "VolFormat n'a pas été installé ($2). Le driver fonctionne sans lui. Pour ajouter ReiserFS à VolFormat, relancer cette installation plus tard."
 
@@ -176,6 +180,8 @@ Section
         WriteRegStr HKLM "${FORMATS}\ReiserFS" "Library" "$WINDIR\System32\urfsd.dll"
         WriteRegStr HKLM "${FORMATS}\ReiserFS" "BlockSizes" "4096"
         WriteRegDWORD HKLM "${FORMATS}\ReiserFS" "LabelMax" 16
+        WriteRegStr HKLM "${FORMATS}\ReiserFS" "Description" "For Linux systems that still use ReiserFS (version 3). Recent Linux kernels no longer read it. Windows needs ReiserFS for Windows. Up to 16 characters for the name."
+        WriteRegStr HKLM "${FORMATS}\ReiserFS" "Description-fr" "Pour les systèmes Linux qui utilisent encore ReiserFS (version 3). Les noyaux Linux récents ne le lisent plus. Windows a besoin de ReiserFS for Windows. Nom de 16 caractères au plus."
     ${Else}
         !insertmacro RetirerFormat
         DetailPrint "$(VF_ECHEC)"
@@ -242,13 +248,17 @@ SectionEnd
 
 ; Le fichier reste dans Program Files, ou seul un administrateur peut ecrire : personne ne peut
 ; le remplacer entre la verification et le lancement.
+; Une version plus recente reste en place. Si une ancienne ne peut pas etre remplacee, elle reste et sert.
 ; Rend $2 vide si VolFormat est installe, sinon la raison.
 Function VolFormat
     StrCpy $2 ""
-    ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat" "DisplayVersion"
-    ${If} $0 != ""
-        DetailPrint "$(VF_PRESENT)"
-        Return
+    ReadRegStr $R4 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat" "DisplayVersion"
+    ${If} $R4 != ""
+        ${VersionCompare} "$R4" "${VF_VERSION}" $0
+        ${If} $0 != 2       ; 2 : $R4 est plus ancienne
+            DetailPrint "$(VF_PRESENT)"
+            Return
+        ${EndIf}
     ${EndIf}
     DetailPrint "$(VF_COURS)"
     StrCpy $R0 "$INSTDIR\VolFormat-setup.exe"
@@ -279,6 +289,10 @@ Function VolFormat
     Return
 echec:
     Delete $R0
+    ${If} $R4 != ""
+        DetailPrint "$(VF_ANCIEN)"
+        StrCpy $2 ""
+    ${EndIf}
 FunctionEnd
 
 ; VolFormat reste : d'autres drivers peuvent s'en servir.
