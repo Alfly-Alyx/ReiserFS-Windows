@@ -30,6 +30,7 @@ Unicode true
 !define VF_SHA256 "69f4bf2d9d78a44d8373d0176cd59d85a88006e93077f7fef39a2a2bcd84d0ea"
 
 !define SERVICE "SYSTEM\CurrentControlSet\Services\${NOM}"
+!define JOURNAL "SYSTEM\CurrentControlSet\Services\EventLog\System\rfsd"
 !define TACHE "ReiserFS for Windows\Optimize"
 
 Name "${AFFICHE}"
@@ -188,6 +189,10 @@ Section
         DetailPrint "$(TACHE_ECHEC)"
     ${EndIf}
 
+    ; Le texte des evenements du driver dans le journal Systeme est celui de Windows.
+    WriteRegExpandStr HKLM "${JOURNAL}" "EventMessageFile" "%SystemRoot%\System32\IoLogMsg.dll"
+    WriteRegDWORD HKLM "${JOURNAL}" "TypesSupported" 7
+
     ; Demarrage avec Windows : les volumes ReiserFS sont alors reconnus des le branchement.
     nsExec::Exec '"$WINDIR\System32\sc.exe" create ${NOM} type= filesys start= system error= normal group= "File System" binPath= \SystemRoot\System32\drivers\rfsd.sys DisplayName= "${AFFICHE}"'
     Pop $0
@@ -310,6 +315,7 @@ Section "Uninstall"
     !insertmacro RetirerFormat
     DeleteRegKey HKLM "Software\${NOM}"
     DeleteRegKey HKLM "${DESINST}"
+    DeleteRegKey HKLM "${JOURNAL}"
     ReadRegDWORD $0 HKLM "${SERVICE}" "DeleteFlag"
     ${If} $0 == 1
         DetailPrint "$(RETIRE)"
