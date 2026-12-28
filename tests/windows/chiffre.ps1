@@ -34,6 +34,11 @@ $hc = "$t\coffre.hc"
 $c = Programme $vf "/create $hc /size 180M /password $mdp /pim 1 /hash sha512 /encryption AES /filesystem None /force /silent" 240
 Verifie 'coffre cree' ($c -eq 0 -and (Test-Path $hc)) $c
 Copy-Item $hc "$t\vide.hc"
+# Une ligne par reference : qui l'a prise ou rendue
+function Resume { begin { $e = '' } process {
+    if ($_ -match '^\s*([0-9a-f]+)\s+([+-]\d+)\s+(\S+)\s+-?\d+\s+(-?\d+)\s+(\S+)') { if ($e) { $e }; $e = "$($Matches[1]) $($Matches[2]) $($Matches[3]) $($Matches[4]) : $($Matches[5])"; $k = 0 }
+    elseif ($e -and $_ -match '^\s*(\S+(!\S+)?\+[0-9a-f]+)\s*$') { if ($k++ -lt 9) { $e += " < $($Matches[1])" } }
+    elseif (-not $e -and $_.Trim()) { $_ } } end { $e } }
 if ($env:ETAPE -eq 'arrachage') {
     # Ce qui reste en memoire apres chaque deverrouillage : sans ReiserFS, puis avec
     foreach ($fs in 'vide', 'ReiserFS') {
@@ -50,7 +55,7 @@ if ($env:ETAPE -eq 'arrachage') {
     $l = Kd @('.reload /f rfsd.sys', '.echo DEBUT', '!object \Device\VeraCryptVolumeV') 100; $l | Select-Object -First 8 | ForEach-Object { Note "           $_" }
     $a = $l | Where-Object { $_ -match '^(0: kd> .*)?Object: ([0-9a-f`]+)' } | ForEach-Object { $Matches[2] } | Select-Object -First 1
     $null = Ferme; Note "         volume $a, image $([Noyau]::Image("$t\noyau.dmp"))"
-    if ($a) { Kd @('.reload /f rfsd.sys', '.echo DEBUT', "!object $a", "!devobj $a", "!obtrace $a") 100 | Select-Object -First 900 | ForEach-Object { Note "           $_" } }
+    if ($a) { Kd @('.reload /f rfsd.sys', '.echo DEBUT', "!object $a", "!devobj $a", "!obtrace $a") 100 | Resume | ForEach-Object { Note "           $_" } }
     return      # le temps du diagnostic
 }
 if ($env:ETAPE -eq 'chiffre') { Parcours 'coffre en fichier' $hc }
