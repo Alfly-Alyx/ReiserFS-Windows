@@ -1887,6 +1887,9 @@ RfsdDetachVcb (
     IN LONG              InFlight );
 
 VOID
+RfsdSetVpbDevice (IN PVPB Vpb, IN PDEVICE_OBJECT DeviceObject);
+
+VOID
 RfsdReferenceVpb (IN PVPB Vpb);
 
 VOID

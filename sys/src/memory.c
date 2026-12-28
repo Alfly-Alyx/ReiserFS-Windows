@@ -1653,7 +1653,14 @@ RfsdFreeVcb (IN PRFSD_VCB Vcb )
         if (Vcb->StreamObj->PrivateCacheMap)
             RfsdSyncUninitializeCacheMap(Vcb->StreamObj);
 
+        //
+        // Without a device in its Vpb, the close of this file would go to whatever is
+        // mounted on the disk now, such as NTFS just after a format, and crash there.
+        //
+        Vcb->StreamObj->FsContext = NULL;       // Its close has nothing to do
+        RfsdSetVpbDevice(Vpb, Vcb->DeviceObject);
         ObDereferenceObject(Vcb->StreamObj);
+        RfsdSetVpbDevice(Vpb, NULL);
         Vcb->StreamObj = NULL;
     }
 

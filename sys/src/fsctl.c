@@ -1309,6 +1309,16 @@ RfsdDetachVcb (
 //
 
 VOID
+RfsdSetVpbDevice (IN PVPB Vpb, IN PDEVICE_OBJECT DeviceObject)
+{
+    KIRQL   Irql;
+
+    IoAcquireVpbSpinLock (&Irql);
+    Vpb->DeviceObject = DeviceObject;
+    IoReleaseVpbSpinLock(Irql);
+}
+
+VOID
 RfsdReferenceVpb (IN PVPB Vpb)
 {
     KIRQL   Irql;

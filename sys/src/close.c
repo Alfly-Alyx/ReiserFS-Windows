@@ -55,6 +55,13 @@ RfsdClose (IN PRFSD_IRP_CONTEXT IrpContext)
             __leave;
         }
         
+        // The file of the volume itself, closed while the Vcb goes away: do not touch the Vcb
+        if (!IsFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_DELAY_CLOSE) && !IrpContext->FileObject->FsContext)
+        {
+            Status = STATUS_SUCCESS;
+            __leave;
+        }
+        
         Vcb = (PRFSD_VCB) DeviceObject->DeviceExtension;
         
         ASSERT(Vcb != NULL);
