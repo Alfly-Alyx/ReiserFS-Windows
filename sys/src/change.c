@@ -351,7 +351,8 @@ RfsdLogDamage (IN PRFSD_VCB Vcb)
         return;
     }
     RtlZeroMemory(Packet, Size);
-    Packet->ErrorCode = IO_FILE_SYSTEM_CORRUPT;
+    C_ASSERT((ULONG) IO_FILE_SYSTEM_CORRUPT_WITH_NAME == 0xC0040037);     // 55
+    Packet->ErrorCode = IO_FILE_SYSTEM_CORRUPT_WITH_NAME;
     Packet->FinalStatus = STATUS_DISK_CORRUPT_ERROR;
     Packet->NumberOfStrings = 1;
     Packet->StringOffset = sizeof(IO_ERROR_LOG_PACKET);
