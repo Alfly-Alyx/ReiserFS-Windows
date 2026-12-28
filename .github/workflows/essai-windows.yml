@@ -1,4 +1,4 @@
-# Essai du pilote dans une machine Windows Server 2022 de GitHub, jetee apres usage.
+# Essai du pilote dans une machine Windows Server de GitHub, jetee apres usage.
 # Declenchement a la main seulement.
 name: Essai Windows
 
@@ -9,10 +9,15 @@ on:
         description: Branche a essayer
         default: integration/0.28
       etape:
-        description: "etat : lire les reglages de la machine ; essai : compiler, charger et lire ; ecriture : la meme chose, ecriture allumee ; abime : volumes abimes et reparation ; autres : disques RAID, LVM ou LUKS ; chiffre : volume VeraCrypt deverrouille ; arrachage : disque chiffre arrache, compare a NTFS ; bitlocker : volume BitLocker deverrouille ; installateur : l'installer, s'en servir et le retirer"
+        description: "etat : lire les reglages de la machine ; essai : compiler, charger et lire ; ecriture : la meme chose, ecriture allumee ; abime : volumes abimes et reparation ; autres : disques RAID, LVM ou LUKS ; chiffre : volume VeraCrypt deverrouille ; arrachage : disque chiffre arrache, compare a NTFS ; bitlocker : volume BitLocker deverrouille ; plein : volume BitLocker rempli, verrouille et relu plusieurs fois ; installateur : l'installer, s'en servir et le retirer"
         type: choice
-        options: [etat, essai, ecriture, abime, autres, chiffre, arrachage, bitlocker, installateur]
+        options: [etat, essai, ecriture, abime, autres, chiffre, arrachage, bitlocker, plein, installateur]
         default: etat
+      machine:
+        description: Version de Windows Server
+        type: choice
+        options: [windows-2022, windows-2025]
+        default: windows-2022
 
 permissions:
   contents: read
@@ -23,7 +28,7 @@ concurrency: essai-windows
 
 jobs:
   windows:
-    runs-on: windows-2022
+    runs-on: ${{ inputs.machine }}
     timeout-minutes: 15
     steps:
       - name: Reglages de la machine
@@ -56,4 +61,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ETAPE: ${{ inputs.etape }}
-        run: ./tests/windows/surveille.ps1 -Ecriture:$${{ inputs.etape == 'ecriture' || inputs.etape == 'abime' || inputs.etape == 'autres' || inputs.etape == 'chiffre' || inputs.etape == 'arrachage' || inputs.etape == 'bitlocker' }} -Installateur:$${{ inputs.etape == 'installateur' }}     # tout est ecrit dans le journal : aucun fichier n'est garde
+        run: ./tests/windows/surveille.ps1 -Ecriture:$${{ inputs.etape == 'ecriture' || inputs.etape == 'abime' || inputs.etape == 'autres' || inputs.etape == 'chiffre' || inputs.etape == 'arrachage' || inputs.etape == 'bitlocker' || inputs.etape == 'plein' }} -Installateur:$${{ inputs.etape == 'installateur' }}     # tout est ecrit dans le journal : aucun fichier n'est garde
