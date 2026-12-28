@@ -99,6 +99,14 @@ Function ${un}.onInit
         SetErrorLevel 3
         Quit
     ${EndIf}
+    ; Service deja parti, mais fichiers a effacer au redemarrage : ceux qu'on ecrirait maintenant le seraient aussi.
+    nsExec::Exec `"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$v = @((Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager').GetValue('PendingFileRenameOperations')); for ($$i = 0; $$i -lt $$v.Count; $$i += 2) { if (-not $$v[$$i + 1] -and $$v[$$i] -match '\\(System32\\drivers\\rfsd\.sys|System32\\urfsd\.dll|rfsd\\(mkreiserfs|reiserfsck|rfsdopt|Uninstall)\.exe)$$') { exit 7 } }; exit 0"`
+    Pop $0
+    ${If} $0 == 7
+        MessageBox MB_ICONEXCLAMATION "$(A_FINIR)" /SD IDOK
+        SetErrorLevel 3
+        Quit
+    ${EndIf}
 !endif
 FunctionEnd
 !macroend
