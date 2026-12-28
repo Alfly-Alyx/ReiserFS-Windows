@@ -44,7 +44,7 @@ function Parcours($nom, $volume) {
     foreach ($a in '/A', '/O', '/D', '/L') { $o = Lance $opt @($x, $a); Verifie "$nom : rfsdopt $a" ($LASTEXITCODE -eq 0 -or ($a -ne '/A' -and $LASTEXITCODE -eq 4)) $LASTEXITCODE; Note "         $o" }
     $o = Lance $opt @('/AUTO'); Verifie "$nom : rfsdopt /AUTO" ($LASTEXITCODE -eq 0) $LASTEXITCODE; Note "         $o"
     if ($nom -like 'coffre*') {
-        $cree = $false; $mutex = New-Object Threading.Mutex $true, 'Global\VolFormatOptimize-DiskVeraCryptVolumeV', ([ref]$cree)
+        $cree = $false; $mutex = New-Object Threading.Mutex $true, 'Global\VolFormatOptimize-NoDisk', ([ref]$cree)
         $o = Lance $opt @($x, '/D'); Verifie "$nom : rfsdopt attend son tour" ($cree -and $LASTEXITCODE -eq 3) "$cree $LASTEXITCODE"; $mutex.ReleaseMutex(); $mutex.Dispose()
     }
     $c = Pareil "${r}h\" "$m\"; Verifie "$nom : contenu inchange" ($c -eq '') $c
