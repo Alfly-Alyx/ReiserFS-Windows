@@ -144,3 +144,10 @@ Verifie 'desinstalle : VolFormat garde' (Valeur "$desinst\VolFormat" 'DisplayVer
 Note '[installateur] reinstallation aussitot, sans redemarrer'
 $code = Attend $setup '/S'
 Verifie 'reinstalle trop tot : code 3, rien n''est ecrit' ($code -eq 3 -and -not (Test-Path "$sys32\drivers\rfsd.sys") -and -not (Test-Path "$desinst\rfsd")) $code
+# Le service deja parti, mais nos fichiers encore a effacer au redemarrage : le meme refus
+$sm = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'; $cle = 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd'
+$attente = [string[]]@(Valeur $sm 'PendingFileRenameOperations')
+Remove-ItemProperty $cle DeleteFlag -ErrorAction SilentlyContinue
+Set-ItemProperty $sm PendingFileRenameOperations ([string[]](@($attente | Where-Object { $_ -ne $null }) + "\??\$sys32\urfsd.dll" + '')) -Type MultiString
+$code = Attend $setup '/S'
+Verifie 'fichiers a effacer au redemarrage : code 3, rien n''est ecrit' ($code -eq 3 -and -not (Test-Path "$sys32\drivers\rfsd.sys") -and -not (Test-Path "$desinst\rfsd")) "$code, $($attente -join ' | ')"
