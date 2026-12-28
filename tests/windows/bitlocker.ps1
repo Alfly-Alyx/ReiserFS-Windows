@@ -19,14 +19,23 @@ function Remplit($quoi) {
     Remove-Item "${r}plein" -Recurse -Force
 }
 
+# Chiffre V:, note les quatre zones dans $zones, et rend l'etat
+function Chiffre($d, $mo) {
+    $null = Diskpart "create vdisk file=$d maximum=$mo type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'
+    Enable-BitLocker $x -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly -ErrorAction Continue | Out-Null
+    for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ("$($s.VolumeStatus)" -like 'FullyEncrypted*' -and "$($s.ProtectionStatus)" -eq 'On') { break }; Start-Sleep 2 }
+    if ("$($s.VolumeStatus)" -like 'FullyEncrypted*') {
+        $script:numero = (Get-DiskImage $d).Number; $script:debut = (Get-Partition -DiskNumber $numero | Select-Object -First 1).Offset
+        $b = Lit $numero $debut 4096; $z = 176, 184, 192 | ForEach-Object { [BitConverter]::ToInt64($b, $_) }
+        foreach ($p in $z) { $c = Lit $numero ($debut + $p) 4096; Note "         copie a $p (bloc $($p / 4096)) : version $($c[10]), $(32, 40, 48, 56 | ForEach-Object { [BitConverter]::ToInt64($c, $_) }), $([BitConverter]::ToInt32($c, 28)) secteurs" }
+        $script:zones = @($z | ForEach-Object { "${_}:65536" }) + "$([BitConverter]::ToInt64($c, 56)):$(512 * [BitConverter]::ToInt32($c, 28))"; Note "         $([Text.Encoding]::ASCII.GetString($b, 3, 8)), zones : $zones"
+    }
+    "$($s.VolumeStatus)"
+}
+
 $d = "$t\bit.vhdx"; $dp = "$t\dp.txt"
-$null = Diskpart "create vdisk file=$d maximum=400 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'
-Enable-BitLocker $x -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly -ErrorAction Continue | Out-Null
-for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ("$($s.VolumeStatus)" -like 'FullyEncrypted*' -and "$($s.ProtectionStatus)" -eq 'On') { break }; Start-Sleep 2 }
-Verifie 'volume chiffre par BitLocker' ("$($s.VolumeStatus)" -like 'FullyEncrypted*') "$($s.VolumeStatus) $($s.ProtectionStatus)"
-if ("$($s.VolumeStatus)" -like 'FullyEncrypted*') {
-    $numero = (Get-DiskImage $d).Number; $debut = (Get-Partition -DiskNumber $numero | Select-Object -First 1).Offset
-    $b = Lit $numero $debut 4096; $zones = 176, 184, 192 | ForEach-Object { [BitConverter]::ToInt64($b, $_) }; Note "         $([Text.Encoding]::ASCII.GetString($b, 3, 8)), zones : $($zones | ForEach-Object { '{0} (bloc {1})' -f $_, ($_ / 4096) })"
+$s = Chiffre $d 400; Verifie 'volume chiffre par BitLocker' ($s -like 'FullyEncrypted*') $s
+if ($s -like 'FullyEncrypted*') {
     $c = Ferme; Verifie 'verrouille' ($c -eq 0) (Verrou)
     $avant = [Convert]::ToBase64String((Lit $numero $debut 1048576))
     $s = [Vol]::Systeme($r); Verifie 'verrouille : pas monte' ($s -notlike '*RFSD*') $s
@@ -36,11 +45,11 @@ if ("$($s.VolumeStatus)" -like 'FullyEncrypted*') {
     Parcours 'BitLocker' $x
 
     $null = Ouvre $x
-    $c = Reserves; Verifie 'zones reservees par la reparation' ($c -like '48 sur 48*') $c
-    $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); $c = Reserves; Verifie 'zones reservees au formatage' ($c -like '48 sur 48*') "$c $o"
+    $c = Reserves; Verifie 'zones reservees par la reparation' ($c -like '50 sur 50*') $c
+    $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); $c = Reserves; Verifie 'zones reservees au formatage' ($c -like '50 sur 50*') "$c $o"
     for ($i = 0; $i -lt 10 -and [Vol]::Systeme($r) -notlike '*RFSD*'; $i++) { Start-Sleep 1 }
     Remplit 'apres formatage'
-    $o = Lance 'cmd.exe' @('/c', "echo Yes| $outils\reiserfsck.exe --rebuild-tree --quiet $x"); $k = $LASTEXITCODE; $c = Reserves; Verifie 'zones gardees par --rebuild-tree' ($k -in 0, 1 -and $c -like '48 sur 48*') "$k $c $o"
+    $o = Lance 'cmd.exe' @('/c', "echo Yes| $outils\reiserfsck.exe --rebuild-tree --quiet $x"); $k = $LASTEXITCODE; $c = Reserves; Verifie 'zones gardees par --rebuild-tree' ($k -in 0, 1 -and $c -like '50 sur 50*') "$k $c $o"
     for ($i = 0; $i -lt 10 -and [Vol]::Systeme($r) -notlike '*RFSD*'; $i++) { Start-Sleep 1 }
     Remplit 'apres --rebuild-tree'
     $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie 'reiserfsck a la fin' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
@@ -50,6 +59,17 @@ if ("$($s.VolumeStatus)" -like 'FullyEncrypted*') {
     $s = [Vol]::Systeme($r); Verifie 'zones non reservees : monte' ($s -like '*RFSD*') "$s $o"
     Refuse 'zones non reservees : lecture seule' { [IO.File]::WriteAllText("${r}nouveau", 'x') }
     $e = [Etat]::Volume($x); Verifie 'zones non reservees : pas dit abime' ($e -eq '0') $e
+    $null = Ferme
+}
+Dismount-DiskImage $d | Out-Null
+
+# Au-dela de 3 Go, la zone de 8 Kio est loin des autres
+$d = "$t\grand.vhdx"; $s = Chiffre $d 20480; Verifie '20 Go : chiffre par BitLocker' ($s -like 'FullyEncrypted*') $s
+if ($s -like 'FullyEncrypted*') {
+    $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); $c = Reserves; Verifie '20 Go : zones reservees au formatage' ($c -like '50 sur 50*') "$c $o"
+    for ($i = 0; $i -lt 10 -and [Vol]::Systeme($r) -notlike '*RFSD*'; $i++) { Start-Sleep 1 }
+    Essaie '20 Go : s''ecrit' { [IO.File]::WriteAllText("${r}nouveau", 'x') }
+    $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie '20 Go : reiserfsck' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
     $null = Ferme
 }
 Dismount-DiskImage $d | Out-Null
