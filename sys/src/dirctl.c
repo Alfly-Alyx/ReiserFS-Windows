@@ -44,6 +44,8 @@ typedef struct _RFSD_CALLBACK_CONTEXT {
 	
 } RFSD_CALLBACK_CONTEXT, *PRFSD_CALLBACK_CONTEXT;
 
+#define ENTRY_NOT_READ	MAXULONG		// From RfsdProcessDirEntry: the disk did not answer
+
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, RfsdGetInfoLength)
 #pragma alloc_text(PAGE, RfsdProcessDirEntry)
@@ -111,6 +113,7 @@ RfsdProcessDirEntry(
     LONGLONG    FileSize;
     LONGLONG    AllocationSize;
     ULONG       LinkAttributes = 0;
+    NTSTATUS    Status;
 
     PAGED_CODE();
 
@@ -129,10 +132,18 @@ RfsdProcessDirEntry(
 	  key.k_dir_id = Key_ParentDirectoryID; 
 	  key.k_objectid = Key_ObjectID;	  
 
-	  if(!RfsdLoadInode(Vcb, &key, &inode)) {
+	  Status = RfsdLoadStatData(Vcb, &key, &inode);
+	  if (!NT_SUCCESS(Status)) {
 		  RfsdPrint((DBG_ERROR,  "RfsdPricessDirEntry: Loading stat data %xh, %xh error.\n", Key_ParentDirectoryID, Key_ObjectID));
-		  DbgBreak();
-		  return 0;
+		  // The caller keeps the tree from changing, so this name leads nowhere
+		  if (Status == STATUS_NO_SUCH_MEMBER) {
+			  RfsdReportDamage(Vcb);
+		  }
+		  if (!Vcb->Damaged) {
+			  return ENTRY_NOT_READ;
+		  }
+		  // Show the name, without size or date: opening it fails, and the files that follow stay within reach
+		  RtlZeroMemory(&inode, sizeof(inode));
 	  }
 
 	  key.k_offset = key.k_type = 0;
@@ -453,9 +464,12 @@ RfsdQueryDirectory (IN PRFSD_IRP_CONTEXT IrpContext)
                     RFSD_DENTRY_HEAD    Entry;
                     ULONG               Index = 0;
 
-                    if (!NT_SUCCESS(RfsdScanDir(Vcb, Fcb->RfsdMcb, FileName, &Index, &Entry,
-                                                &(Ccb->DirectorySearchPattern)))) {
-                        Status = STATUS_NO_SUCH_FILE;
+                    Status = RfsdScanDir(Vcb, Fcb->RfsdMcb, FileName, &Index, &Entry,
+                                         &(Ccb->DirectorySearchPattern));
+                    if (!NT_SUCCESS(Status)) {
+                        if (!RfsdIsReadError(Status)) {
+                            Status = STATUS_NO_SUCH_FILE;
+                        }
                         __leave;
                     }
                 }
@@ -558,7 +572,7 @@ RfsdQueryDirectory (IN PRFSD_IRP_CONTEXT IrpContext)
 
 			ExAcquireSharedStarveExclusive(&Vcb->TreeResource, TRUE);
 			__try {
-				RfsdParseFilesystemTree(Vcb, pQueryKey, Vcb->SuperBlock->s_root_block, &RfsdDirectoryCallback, &CallbackContext);
+				Status = RfsdParseFilesystemTree(Vcb, pQueryKey, Vcb->SuperBlock->s_root_block, &RfsdDirectoryCallback, &CallbackContext);
 			} __finally {
 				ExReleaseResourceLite(&Vcb->TreeResource);
 			}
@@ -568,7 +582,10 @@ RfsdQueryDirectory (IN PRFSD_IRP_CONTEXT IrpContext)
 
         if (!UsedLength) {
 			// No amount of the dsetination buffer has been used (meaning there were no results)...
-            if (FirstQuery) {
+            if (Status == STATUS_INVALID_HANDLE || Status == STATUS_INSUFFICIENT_RESOURCES) {
+                // A block could not be read: the end of the directory is missing, and programs must know it
+                Status = RfsdReadError(Vcb);
+            } else if (FirstQuery) {
                 Status = STATUS_NO_SUCH_FILE;
             } else {
                 Status = STATUS_NO_MORE_FILES;
@@ -1108,7 +1125,10 @@ RfsdDirectoryCallback(
 					pCallbackContext->pPreviousEntry,
 					pCallbackContext->pDirectoryKey);
 
-                if (dwBytesWritten <= 0) {
+                if (dwBytesWritten == ENTRY_NOT_READ) {
+					Status = STATUS_INVALID_HANDLE;
+					goto out;
+                } else if (dwBytesWritten <= 0) {
 					Status = STATUS_EVENT_DONE;
                     bRun = FALSE;
                 } else {

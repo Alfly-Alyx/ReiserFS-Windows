@@ -29,6 +29,7 @@ extern PRFSD_GLOBAL RfsdGlobal;
 #pragma alloc_text(PAGE, RfsdSaveGroup)
 
 #pragma alloc_text(PAGE, RfsdLoadInode)
+#pragma alloc_text(PAGE, RfsdLoadStatData)
 #pragma alloc_text(PAGE, RfsdSaveInode)
 
 #pragma alloc_text(PAGE, RfsdLoadBlock)
@@ -252,6 +253,17 @@ RfsdLoadInode (IN PRFSD_VCB Vcb,
 			   IN PRFSD_KEY_IN_MEMORY pKey,
 			   IN OUT PRFSD_INODE Inode)
 {
+    PAGED_CODE();
+
+	return NT_SUCCESS(RfsdLoadStatData(Vcb, pKey, Inode));
+}
+
+/* STATUS_NO_SUCH_MEMBER: the tree could be read, and has no such object. */
+NTSTATUS
+RfsdLoadStatData (IN PRFSD_VCB Vcb,
+			   IN PRFSD_KEY_IN_MEMORY pKey,
+			   IN OUT PRFSD_INODE Inode)
+{
 	NTSTATUS Status;
 	
 	PRFSD_ITEM_HEAD pItemHeader = NULL;
@@ -277,7 +289,7 @@ RfsdLoadInode (IN PRFSD_VCB Vcb,
 	);
 	ExReleaseResourceLite(&Vcb->TreeResource);
 	if (!NT_SUCCESS(Status))
-		{ if (pBlockBuffer) {ExFreePool(pBlockBuffer);} return FALSE; }
+		{ if (pBlockBuffer) {ExFreePool(pBlockBuffer);} return Status; }
 	
 	// Copy the item into the inode / stat data structure
 	// (the stat data of version 1 is shorter, and can be at the very end of the block)
@@ -288,7 +300,7 @@ RfsdLoadInode (IN PRFSD_VCB Vcb,
 	if (pBlockBuffer)
 		ExFreePool(pBlockBuffer);
 
-	return TRUE;
+	return STATUS_SUCCESS;
 }
 
 #if 0
