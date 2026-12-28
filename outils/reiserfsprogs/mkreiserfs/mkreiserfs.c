@@ -791,6 +791,8 @@ int main(int argc, char **argv)
 		if (create_badblock_bitmap(fs, badblocks_file))
 			exit(1);
 	}
+	if (reserve_fve_areas(fs) < 0)
+		exit(1);
 
 	make_super_block(fs);
 	make_bitmap(fs);

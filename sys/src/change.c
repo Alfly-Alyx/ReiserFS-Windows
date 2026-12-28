@@ -559,7 +559,8 @@ RfsdAllowWriting (IN PRFSD_VCB Vcb)
     if ((RtlCompareMemory(Sb->s_magic, REISER2FS_SUPER_MAGIC_STRING, 9) != 9 &&
          (RtlCompareMemory(Sb->s_magic, REISER2FS_JR_SUPER_MAGIC_STRING, 9) != 9 || Sb->s_version != REISERFS_VERSION_2)) ||
         Sb->s_hash_function_code != R5_HASH ||
-        (LONGLONG) Sb->s_blocks_count * Vcb->BlockSize > Vcb->PartitionInformation.PartitionLength.QuadPart) {
+        (LONGLONG) Sb->s_blocks_count * Vcb->BlockSize > Vcb->PartitionInformation.PartitionLength.QuadPart ||
+        !RfsdFveAreasReserved(Vcb)) {
         return;
     }
 

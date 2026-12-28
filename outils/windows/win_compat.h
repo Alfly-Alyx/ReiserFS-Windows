@@ -62,6 +62,7 @@ __int64 win_lseek(int fd, __int64 offset, int from);
 int win_fsync(int fd);
 extern int win_never_write;
 int win_holds_other(int fd);
+int win_fve_areas(int fd, unsigned __int64 areas[4][2]);
 void win_clear_raid(int fd);
 #define stat win_stat
 #define fstat win_fstat

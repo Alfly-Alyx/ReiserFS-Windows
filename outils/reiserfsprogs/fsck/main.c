@@ -1447,6 +1447,8 @@ int main(int argc, char *argv[])
 				    != 0)
 					exit(EXIT_OPER);
 			}
+			if (reserve_fve_areas(fs) < 0)
+				exit(EXIT_OPER);
 
 			register_timer();
 		}

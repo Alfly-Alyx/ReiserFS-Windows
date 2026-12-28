@@ -1306,6 +1306,36 @@ int create_badblock_bitmap(reiserfs_filsys_t fs, const char *badblocks_file)
 	return 0;
 }
 
+/* BitLocker keeps places of the volume for itself: treat them as bad blocks. They are looked
+   for on the disk each time, because --rebuild-tree drops the list found in the tree. */
+int reserve_fve_areas(reiserfs_filsys_t fs)
+{
+#ifdef _WIN32
+	unsigned __int64 areas[4][2], block;
+	int i, n = win_fve_areas(fs->fs_dev, areas);
+
+	if (n <= 0)
+		return n;
+	if (!fs->fs_badblocks_bm)
+		create_badblock_bitmap(fs, NULL);
+	for (i = 0; i < n; i++)
+		for (block = areas[i][0] / fs->fs_blocksize; block * fs->fs_blocksize < areas[i][1]; block++) {
+			if (block >= get_sb_block_count(fs->fs_ondisk_sb))
+				break;
+			if (not_data_block(fs, (unsigned long)block)) {
+				fprintf(stderr, "Le bloc %lu est a la fois a BitLocker et a ReiserFS : refuse, rien n'a ete ecrit.\n"
+					"Block %lu belongs to both BitLocker and ReiserFS: refused, nothing was written.\n",
+					(unsigned long)block, (unsigned long)block);
+				return -1;
+			}
+			reiserfs_bitmap_set_bit(fs->fs_badblocks_bm, (unsigned int)block);
+		}
+	return n;
+#else
+	return 0;
+#endif
+}
+
 void badblock_list(reiserfs_filsys_t fs, badblock_func_t action, void *data)
 {
 	struct reiserfs_path badblock_path;

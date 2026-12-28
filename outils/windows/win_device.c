@@ -13,7 +13,7 @@
 #include <windows.h>
 #undef timeval
 #include <winioctl.h>
-#include "../../sys/inc/rfsother.h"
+#include "../../sys/inc/rfsfve.h"
 
 #define FIRST_FD 100
 #define MAX_FD 64
@@ -483,6 +483,54 @@ int win_holds_other(int fd)
 		fprintf(stderr, "Le debut ou la fin du volume est illisible : copier d'abord le disque, puis reparer la copie. Rien n'a ete ecrit.\n"
 			"The beginning or the end of the volume cannot be read: copy the disk first, then repair the copy. Nothing was written.\n");
 	return other;
+}
+
+struct part { HANDLE disk; __s64 start; };
+
+static int read_part(void *context, unsigned __int64 offset, unsigned char *page)
+{
+	struct part *part = context;
+	LARGE_INTEGER at;
+	DWORD n;
+
+	at.QuadPart = part->start + offset;
+	return SetFilePointerEx(part->disk, at, NULL, FILE_BEGIN) && ReadFile(part->disk, page, PAGE, &n, NULL) && n == PAGE;
+}
+
+/*
+ * Les endroits d'un volume BitLocker deverrouille ou rien ne peut etre ecrit. Seule la partition, lue par le
+ * disque, les donne. Rend leur nombre, 0 si ce n'est pas BitLocker, -1 s'ils ne peuvent pas etre connus.
+ */
+int win_fve_areas(int fd, unsigned __int64 areas[4][2])
+{
+	int i = slot(fd), n;
+	unsigned char *page;
+	struct { VOLUME_DISK_EXTENTS e; DISK_EXTENT more[31]; } disks;
+	struct win_stat st;
+	struct part part;
+	char name[40];
+	DWORD got;
+
+	if (i < 0 || win_fstat(fd, &st))
+		return -1;
+	if (!files[i].target->volume)
+		return 0;
+	/* Sans disque connu dessous, comme avec VeraCrypt, ce n'est pas BitLocker. */
+	if (!DeviceIoControl(files[i].handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &disks, sizeof(disks), &got, NULL) ||
+	    !disks.e.NumberOfDiskExtents)
+		return 0;
+	sprintf(name, "\\\\.\\PhysicalDrive%lu", disks.e.Extents[0].DiskNumber);
+	part.start = disks.e.Extents[0].StartingOffset.QuadPart;
+	part.disk = CreateFileA(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+	page = _aligned_malloc(PAGE, PAGE);
+	n = page && part.disk != INVALID_HANDLE_VALUE ? RfsdFindFveAreas(read_part, &part, st.st_size, page, (RFSD_FVE_AREA *)areas) : -1;
+	_aligned_free(page);
+	if (part.disk != INVALID_HANDLE_VALUE)
+		CloseHandle(part.disk);
+	if (n < 0)
+		fprintf(stderr, "Les zones de BitLocker ne peuvent pas etre lues sur le disque : refuse, rien n'a ete ecrit.\n"
+			"The areas of BitLocker cannot be read from the disk: refused, nothing was written.\n");
+	return n;
 }
 
 /* mkreiserfs efface deja le debut ; la marque d'un ancien RAID peut aussi etre a la fin. */
