@@ -47,6 +47,21 @@ if ($s -like 'FullyEncrypted*') {
         Etape "tour $n$(if ($n -eq 3) { ', disque rebranche' })"
         if ($n -eq 2) { [Plein]::Efface("${r}plein\", 12); [Plein]::Remplit("${r}plein\"); Note "         12 fichiers effaces, rempli de nouveau : $([Plein]::Tailles.Count) fichiers, puis $([Plein]::Fin)"; Etape 'rempli de nouveau' }
     }
+    # Ce que BitLocker fait hors du verrouillage : une cle de plus, protection suspendue puis reprise, et enfin dechiffrement
+    Essaie 'cle de secours ajoutee' { Add-BitLockerKeyProtector $x -RecoveryPasswordProtector -ErrorAction Stop -WarningAction SilentlyContinue | Out-Null }; Etape 'cle ajoutee'
+    Essaie 'protection suspendue' { Suspend-BitLocker $x -ErrorAction Stop | Out-Null }; Etape 'protection suspendue'
+    Essaie 'protection reprise' { Resume-BitLocker $x -ErrorAction Stop | Out-Null }; Etape 'protection reprise'
+    Essaie 'dechiffrement demande' { Disable-BitLocker $x -ErrorAction Stop | Out-Null }
+    for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ($i % 5 -eq 0) { Note "         $($s.VolumeStatus) $($s.EncryptionPercentage) %, fichiers de BitLocker : '$(Fve)'" }; if ("$($s.VolumeStatus)" -eq 'FullyDecrypted') { break }; Start-Sleep 2 }
+    Note "         $($s.VolumeStatus), fichiers de BitLocker : '$(Fve)'"
+    $c = [Plein]::Relit("${r}plein\"); Verifie 'dechiffrement : tout se relit' ($c -like '0 faux et 0 illisibles*') $c
+    if ("$($s.VolumeStatus)" -eq 'FullyDecrypted') {
+        Dismount-DiskImage $d | Out-Null; Start-Sleep 2; $null = Diskpart "select vdisk file=$d", 'attach vdisk'; Start-Sleep 4
+        $s = [Vol]::Systeme($r); Verifie 'dechiffre, rebranche : monte' ($s -like '*RFSD*') $s
+        $c = [Plein]::Relit("${r}plein\"); Verifie 'dechiffre, rebranche : tout se relit' ($c -like '0 faux et 0 illisibles*') $c; Note "         $c"
+        Essaie 'dechiffre : s''ecrit' { [Plein]::Efface("${r}plein\", 5); [IO.File]::WriteAllText("${r}apres", 'x') }
+        $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie 'dechiffre : reiserfsck' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
+    } else { Verifie 'BitLocker desactive jusqu''au bout' $false "$($s.VolumeStatus)" }
     Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Microsoft-Windows-BitLocker/BitLocker Management'; Level = 1, 2, 3 } -MaxEvents 200 -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -like '*BitLocker*' -or $_.ProviderName -in 'Ntfs', 'rfsd', 'disk' } | Select-Object -First 12 | ForEach-Object { Note "         evenement $($_.ProviderName) $($_.Id) : $(("$($_.Message)" -split "`n")[0])" }
     $null = Ferme
 }
