@@ -12,8 +12,8 @@ enum {
 	UNLOCK_NO_DRIVER
 };
 
-/* Ce que fait le menu. L'ecriture ne sera permise qu'une fois prouvee par une relecture sous Linux. */
-#define UNLOCK_FLAGS RFSD_LUKS_READ_ONLY
+/* Ce que fait le menu : 0, ou RFSD_LUKS_READ_ONLY. L'ecriture a ete relue sous Linux (tests/linux/luks.sh). */
+#define UNLOCK_FLAGS 0
 
 void unlock_module(HMODULE module);
 
