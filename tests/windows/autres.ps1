@@ -39,4 +39,25 @@ foreach ($i in @(1)) { foreach ($fs in 'NTFS', 'FAT32') {
 } }
 Essaie 'et s''ecrit apres ces formatages' { [IO.File]::WriteAllText("${r}fin", 'x') }
 Detache $d
+# Un autre outil a change la taille de la partition sans toucher a ReiserFS, un journal attendant d'etre recopie
+python -I -c "import re,sys,random,struct; s=open(sys.argv[1],encoding='utf-8').read(); i=s.index('def pending'); exec(s[i:i+re.search(r'\n(?=\S)', s[i+9:]).start()+9]); pending(sys.argv[2])" "$root\tests\test_outils.py" (Copy-Item "$t\ecrit.img" "$t\taille.img" -PassThru).FullName
+Verifie 'taille changee : journal en attente' ($LASTEXITCODE -eq 0)
+foreach ($c in @(-8, 'reduite'), @(64, 'agrandie')) {
+    $f = "$t\taille2.img"; Copy-Item "$t\taille.img" $f -Force; $h = [IO.File]::Open($f, 'Open'); $h.SetLength($h.Length + $c[0] * 1MB); $h.Dispose()
+    $d = Attache $f @('gpt'); $taille = (Partition1 $d).Size; $r = "$(Lettre $d):\"; Start-Sleep 2
+    $s = [Vol]::Systeme($r); Verifie "partition $($c[1]) : montee" ($s -like '*RFSD*') $s
+    Verifie "partition $($c[1]) : se liste" ($null -ne $(try { [IO.Directory]::GetFileSystemEntries($r) } catch { $null }))
+    if ($c[0] -lt 0) {
+        Refuse 'partition reduite : lecture seule' { [IO.File]::WriteAllText("${r}nouveau", 'x') }
+        $o = Lance "$outils\reiserfsck.exe" @('--fix-fixable', '--yes', '--quiet', $r.Substring(0, 2)); Verifie 'partition reduite : reparation refusee, avec la raison' ($LASTEXITCODE -gt 1 -and $o -match 'not big enough') "$LASTEXITCODE $o"
+        Detache $d; $k = python -I -c "import sys; a=open(sys.argv[1],'rb'); a.seek(1<<20); b=open(sys.argv[2],'rb').read(); print(a.read(len(b)) == b)" $d $f
+        Verifie 'partition reduite : rien n''est ecrit, meme le journal' ($k -eq 'True') $k
+    } else {
+        $avant = (New-Object IO.DriveInfo $r).TotalSize
+        Essaie 'partition agrandie : s''ecrit' { [IO.File]::WriteAllText("${r}nouveau", 'x') }
+        $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $r.Substring(0, 2)); Verifie 'partition agrandie : reiserfsck' ($LASTEXITCODE -eq 0) $o
+        Verifie 'partition agrandie : ReiserFS garde sa taille' ($avant -le (Get-Item "$t\taille.img").Length) "$avant"
+        Detache $d
+    }
+}
 . "$here\fenetre.ps1"
