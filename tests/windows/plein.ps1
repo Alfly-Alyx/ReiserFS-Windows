@@ -7,12 +7,13 @@ public static class Plein {
   // De grands fichiers, puis de plus en plus petits, jusqu'a ce qu'il n'y ait plus de place
   public static void Remplit(string d) { int i = Tailles.Count == 0 ? 0 : 1000 * (1 + Max() / 1000);
     foreach (int n in new[] { 1000003, 100003, 10007, 1009 }) for (int k = 0; k < 900; k++, i++) {
-      try { using (var f = new FileStream(d + "p" + i, FileMode.CreateNew)) { var b = Octets(i, n); f.Write(b, 0, n); f.Flush(true); } Tailles[i] = n; }
+      try { using (var f = new FileStream(d + "p" + i, FileMode.CreateNew)) { var b = Octets(i, n); f.Write(b, 0, n); } Dit("ecrits : " + Tailles.Count); Tailles[i] = n; }
       catch (Exception e) { Fin = n + " octets : " + e.Message; try { File.Delete(d + "p" + i); } catch { } i++; break; } } }
+  static DateTime dit = DateTime.Now; static void Dit(string m) { if ((DateTime.Now - dit).TotalSeconds < 10) return; dit = DateTime.Now; Console.Out.WriteLine(DateTime.Now.ToString("HH:mm:ss") + "          " + m); Console.Out.Flush(); }
   static int Max() { int m = 0; foreach (var k in Tailles.Keys) m = k; return m; }
   public static void Efface(string d, int combien) { var l = new List<int>(Tailles.Keys); for (int j = 0; j < combien; j++) { int i = l[j * l.Count / combien]; File.Delete(d + "p" + i); Tailles.Remove(i); } }
   public static string Relit(string d) { int faux = 0, erreurs = 0; string premier = "";
-    foreach (var p in Tailles) { try { var a = File.ReadAllBytes(d + "p" + p.Key); var b = Octets(p.Key, p.Value); int j = 0; while (j < a.Length && j < b.Length && a[j] == b[j]) j++;
+    foreach (var p in Tailles) { Dit("relit p" + p.Key); try { var a = File.ReadAllBytes(d + "p" + p.Key); var b = Octets(p.Key, p.Value); int j = 0; while (j < a.Length && j < b.Length && a[j] == b[j]) j++;
         if (a.Length != b.Length || j < b.Length) { faux++; if (premier == "") premier = "p" + p.Key + " octet " + j + " sur " + p.Value; } }
       catch (Exception e) { erreurs++; if (premier == "") premier = "p" + p.Key + " : " + e.Message; } }
     return faux + " faux et " + erreurs + " illisibles sur " + Tailles.Count + (premier == "" ? "" : ", " + premier); }
