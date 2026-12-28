@@ -99,5 +99,16 @@ foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
     $k = [Luks]::Ferme($nom, $false); Verifie "$($c.Nom) : verrouille" ($k -eq 0) "$k $([Luks]::Erreur)"
     Verifie "$($c.Nom) : l'en-tete LUKS n'a pas change" ([Luks]::Brut($n, $c.P, 0, $entete) -eq $avant)
 }
+
+Note '[luks] retrait propre du disque : Windows attend la reponse du driver'
+# Desactiver le disque passe par la meme question que "Retirer le peripherique en toute securite"
+$id = (Get-CimInstance Win32_DiskDrive -Filter "Index=$n").PNPDeviceID; $c = $cas | Where-Object P -eq 2; $r = OuvreLuks 2 $c.Mdp $true
+$f = [IO.File]::OpenRead("${r}gros"); $null = $f.ReadByte()
+$o = Lance 'pnputil.exe' @('/disable-device', $id); $k = $LASTEXITCODE; Note "         $k $o"
+Verifie 'fichier ouvert : le volume reste, et se lit' ([Luks]::Liste() -eq '1' -and $(try { $f.Position = 5MB; $f.ReadByte() -ge 0 } catch { $false })) "$k $([Luks]::Liste())"; $f.Close()
+$null = Lance 'pnputil.exe' @('/enable-device', $id); Start-Sleep 2
+$o = Lance 'pnputil.exe' @('/disable-device', $id); $k = $LASTEXITCODE; Note "         $k $o"; Start-Sleep 1
+Verifie 'rien d''ouvert : le volume se ferme et le disque part' ($k -eq 0 -and [Luks]::Liste() -eq '0' -and -not (Test-Path $r)) "$k $([Luks]::Liste())"
+$null = Lance 'pnputil.exe' @('/enable-device', $id)
 Dismount-DiskImage $disque | Out-Null
 $o = Lance 'sc.exe' @('query', 'rfsd'); Verifie 'le driver tient' ($o -match 'RUNNING') $o
