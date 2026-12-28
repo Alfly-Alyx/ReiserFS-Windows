@@ -43,6 +43,10 @@ function Parcours($nom, $volume) {
     $z = New-Object byte[] 9000; foreach ($i in 1..60) { foreach ($k in 1..4) { $s = New-Object IO.FileStream "${r}morceau$k", 'Append'; $s.Write($z, 0, 9000); $s.Close() } }
     foreach ($a in '/A', '/O', '/D', '/L') { $o = Lance $opt @($x, $a); Verifie "$nom : rfsdopt $a" ($LASTEXITCODE -eq 0 -or ($a -ne '/A' -and $LASTEXITCODE -eq 4)) $LASTEXITCODE; Note "         $o" }
     $o = Lance $opt @('/AUTO'); Verifie "$nom : rfsdopt /AUTO" ($LASTEXITCODE -eq 0) $LASTEXITCODE; Note "         $o"
+    if ($nom -like 'coffre*') {
+        $cree = $false; $mutex = New-Object Threading.Mutex $true, 'Global\VolFormatOptimize-DiskVeraCryptVolumeV', ([ref]$cree)
+        $o = Lance $opt @($x, '/D'); Verifie "$nom : rfsdopt attend son tour" ($cree -and $LASTEXITCODE -eq 3) "$cree $LASTEXITCODE"; $mutex.ReleaseMutex(); $mutex.Dispose()
+    }
     $c = Pareil "${r}h\" "$m\"; Verifie "$nom : contenu inchange" ($c -eq '') $c
     $c = Ferme; Verifie "$nom : verrouille" ($c -eq 0 -and -not (Test-Path $r)) $c
     $c = Ouvre $volume; $c = Pareil "${r}h\" "$m\"; Verifie "$nom : relu apres un nouveau deverrouillage" ($c -eq '') $c
