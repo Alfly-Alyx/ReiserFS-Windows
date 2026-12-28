@@ -44,6 +44,8 @@ $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', "$t\avant.img")
 $dw = Attache "$t\avant.img" @('gpt', '0', 'windows'); $dl = Attache "$t\avant.img" @('gpt', '0', 'linux'); Start-Sleep 5
 $lw = Lettre $dw; Note "  avant : windows '$lw' $([Vol]::Systeme("${lw}:\"))"
 function Ecrit($l) { try { [IO.File]::WriteAllText("${l}:\essai.txt", 'essai'); [IO.File]::ReadAllText("${l}:\essai.txt") } catch { "$_" } }
+$null = Lance 'wevtutil.exe' @('sl', 'Microsoft-Windows-TaskScheduler/Operational', '/e:true')
+$ouvert = Get-Date
 Verifie 'depart : VolFormat absent' (-not (Test-Path "$desinst\VolFormat"))
 
 Note '[installateur] sans acces a GitHub, donc sans VolFormat'
@@ -74,16 +76,20 @@ $d = Attache "$t\vide.img" @('gpt', '0', 'linux'); $l = Lettre $d
 Verifie 'le volume a une lettre' $l
 $ecrit = Ecrit $l
 Verifie 'le volume se lit et s''ecrit' ($ecrit -eq 'essai') $ecrit
-$null = Lance 'wevtutil.exe' @('sl', 'Microsoft-Windows-TaskScheduler/Operational', '/e:true')
 $avant = Get-ScheduledTaskInfo @tache; Note "         avant : etat $((Get-ScheduledTask @tache).State), dernier depart $($avant.LastRunTime), code $($avant.LastTaskResult), manques $($avant.NumberOfMissedRuns)"
 $debut = Get-Date
 Start-ScheduledTask @tache
 # Windows peut la mettre en attente, ou l'avoir deja lancee de lui-meme : seul compte ce que son journal dit d'elle
-function Finie { @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TaskScheduler/Operational'; Id = 201; StartTime = $debut.AddSeconds(-2) } -ErrorAction SilentlyContinue | Where-Object { $_.Message -like '*ReiserFS for Windows*' }) }
+function Finie { @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TaskScheduler/Operational'; Id = 201; StartTime = $ouvert } -ErrorAction SilentlyContinue | Where-Object { $_.Message -like '*ReiserFS for Windows*' }) }
 for ($i = 0; $i -lt 120 -and -not (Finie); $i++) { Start-Sleep 1 }
 $r = Get-ScheduledTaskInfo @tache; $f = Finie
 Verifie 'la tache tourne et reussit' ($f -and $f[0].Message -match 'code 0\b|0x0\b') "apres $i s, $($r.LastRunTime) code $($r.LastTaskResult) etat $((Get-ScheduledTask @tache).State) $($f | ForEach-Object Message)"
 Get-WinEvent Microsoft-Windows-TaskScheduler/Operational -ErrorAction SilentlyContinue | Where-Object { $_.Message -like '*ReiserFS for Windows*' } | Sort-Object TimeCreated | ForEach-Object { Note "         $($_.TimeCreated.ToString('HH:mm:ss.fff')) $($_.Id) $($_.Message)" }
+# Point de comparaison : la tache de Windows, qui a les memes reglages de maintenance
+$w = @{ TaskPath = '\Microsoft\Windows\Defrag\'; TaskName = 'ScheduledDefrag' }
+Note "         ScheduledDefrag : $((Export-ScheduledTask @w) -replace '\s+', ' ')"
+$null = Enable-ScheduledTask @w; Start-ScheduledTask @w; foreach ($i in 1..10) { Start-Sleep 1; $e = (Get-ScheduledTask @w).State; if ($i -in 1, 3, 10) { Note "         ScheduledDefrag apres $i s : $e" } }
+Stop-ScheduledTask @w
 $o = Lance "$prog\rfsdopt.exe" @('/AUTO'); Verifie 'la meme commande a la main' ($LASTEXITCODE -eq 0 -and $o -match 'Volume\{') "$LASTEXITCODE $o"; Note "         $o"
 Detache $d
 
