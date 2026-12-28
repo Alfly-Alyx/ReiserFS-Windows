@@ -40,10 +40,10 @@ elif kind in ('feuille', 'contenu'):     # un element qui sort de son bloc, au m
 
     walk(root)
     assert len(leaves) > 10, 'arbre trop petit'
-    if kind == 'contenu':       # le premier bloc d'un grand fichier est hors du volume : il s'ouvre, mais ne se lit pas
-        for block in leaves:
+    if kind == 'contenu':       # le premier bloc du dernier grand fichier est hors du volume : il s'ouvre, mais ne se lit pas
+        for block in leaves[::-1]:
             b = read(block * BS, BS)
-            for i in range(struct.unpack_from('<H', b, 2)[0]):
+            for i in range(struct.unpack_from('<H', b, 2)[0])[::-1]:
                 h = b[24 + 24 * i:48 + 24 * i]
                 low, high = struct.unpack_from('<II', h, 8)
                 if high == 0xfffffffe if h[22] == 0 else high >> 28 == 1:
