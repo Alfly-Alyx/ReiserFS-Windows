@@ -12,6 +12,11 @@ public static class Objets {
     int types = Marshal.ReadInt32(b); long p = b.ToInt64() + 8;
     for (int i = 0; i < types; i++) { var q = new IntPtr(p); int max = (ushort)Marshal.ReadInt16(q, 2); string nom = Marshal.PtrToStringUni(Marshal.ReadIntPtr(q, 8), (ushort)Marshal.ReadInt16(q) / 2);
       if (nom == "Device") return (uint)Marshal.ReadInt32(q, 16); p = Marshal.ReadIntPtr(q, 8).ToInt64() + max; p = (p + 7) & ~7L; } return 0; } finally { Marshal.FreeHGlobal(b); } }
+  [DllImport("ntdll")] static extern int NtQuerySystemInformation(int c, IntPtr b, int n, out int r);
+  // Par etiquette de quatre lettres, les morceaux de memoire du noyau encore pris
+  public static System.Collections.Generic.Dictionary<string, int> Etiquettes() { var d = new System.Collections.Generic.Dictionary<string, int>(); int n = 1 << 21, r; var b = Marshal.AllocHGlobal(n); try { if (NtQuerySystemInformation(22, b, n, out r) < 0) return d;
+    for (int i = 0, m = Marshal.ReadInt32(b); i < m; i++) { int p = 8 + 40 * i; var o = new byte[4]; Marshal.Copy(new IntPtr(b.ToInt64() + p), o, 0, 4);
+      d[System.Text.Encoding.ASCII.GetString(o)] = Marshal.ReadInt32(b, p + 4) - Marshal.ReadInt32(b, p + 8) + Marshal.ReadInt32(b, p + 24) - Marshal.ReadInt32(b, p + 28); } return d; } finally { Marshal.FreeHGlobal(b); } }
 }
 '@
 $verifie = ${function:Verifie}

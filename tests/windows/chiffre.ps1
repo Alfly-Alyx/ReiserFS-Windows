@@ -32,26 +32,33 @@ $hc = "$t\coffre.hc"
 $c = Programme $vf "/create $hc /size 180M /password $mdp /pim 1 /hash sha512 /encryption AES /filesystem None /force /silent" 240
 Verifie 'coffre cree' ($c -eq 0 -and (Test-Path $hc)) $c
 Copy-Item $hc "$t\vide.hc"
-foreach ($i in 1, 2) { $null = Ouvre $hc; $null = Ferme }     # temoin, sans ReiserFS
-$null = Ouvre $hc; $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); $null = Ferme
-foreach ($i in 1, 2, 3) { $null = Ouvre $hc; Note "         $([Vol]::Systeme($r)), objets : $([Objets]::Devices())"; $null = Ferme }     # monte, rien d'autre
-Parcours 'coffre en fichier' $hc
+if ($env:ETAPE -eq 'arrachage') {
+    # Ce qui reste en memoire apres chaque deverrouillage : sans ReiserFS, puis avec
+    foreach ($fs in 'vide', 'ReiserFS') {
+        $null = Ouvre $hc; if ($fs -eq 'ReiserFS') { $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x) }; $null = Ferme
+        $avant = [Objets]::Etiquettes(); foreach ($i in 1..4) { $null = Ouvre $hc; if ($i -eq 1) { Note "         $([Vol]::Systeme($r))" }; $null = Ferme }
+        $apres = [Objets]::Etiquettes(); $reste = foreach ($k in $apres.Keys) { $n = $apres[$k] - $avant[$k]; if ($n -ge 4 -and $n -le 12) { "$k $n" } }
+        Note "         $fs, reste apres 4 fois : $($reste -join ', ')"
+    }
+}
+if ($env:ETAPE -eq 'chiffre') { Parcours 'coffre en fichier' $hc }
 
 # Une partition chiffree a le meme contenu qu'un coffre en fichier de la meme taille
 $d = "$t\chiffre.vhd"; python -I "$here\disque.py" "$t\vide.hc" $d gpt 0 windows
 $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite -NoDriveLetter; Start-Sleep 5
 $p = Partition1 $d; $dev = "\Device\Harddisk$($p.DiskNumber)\Partition$($p.PartitionNumber)"
 $s = [Vol]::Systeme("\\?\GLOBALROOT$dev\"); Verifie 'partition verrouillee : pas montee' ($s -notlike '*RFSD*') $s
-Parcours 'partition' $dev
-$s = [Vol]::Systeme("\\?\GLOBALROOT$dev\"); Verifie 'partition reverrouillee : pas montee' ($s -notlike '*RFSD*') $s
 
 # Les trois options de VeraCrypt : demandes etendues, TRIM, defragmentation par Windows
 Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\veracrypt VeraCryptConfig 0x290 -Type DWord
 $c = [Options]::Relit(); Verifie 'VeraCrypt relit ses options' ($c -eq '') $c
-Parcours 'partition, options permises' $dev
+if ($env:ETAPE -eq 'chiffre') {
+    Parcours 'partition, options permises' $dev
+    $s = [Vol]::Systeme("\\?\GLOBALROOT$dev\"); Verifie 'partition reverrouillee : pas montee' ($s -notlike '*RFSD*') $s
+}
 
 # Disque arrache pendant l'ecriture, volume deverrouille : ReiserFS et NTFS, avec et sans demande d'enregistrement
-foreach ($fs in 'ReiserFS', 'NTFS') { foreach ($force in $true, $false) {
+if ($env:ETAPE -eq 'arrachage') { foreach ($fs in 'ReiserFS', 'NTFS') { foreach ($force in $true, $false) {
     $cas = "arrachage, $fs, $(if ($force) { 'enregistrement demande' } else { 'ecriture simple' })"; Note "[chiffre] $cas"
     $c = Ouvre $dev; if ($c) { Verifie "$cas : deverrouille" $false $c; continue }
     if ($force) {
@@ -69,7 +76,7 @@ foreach ($fs in 'ReiserFS', 'NTFS') { foreach ($force in $true, $false) {
     if ($force) { Verifie "$cas : rien de perdu" ($n -gt 0 -and $c -like '0 absents et 0 faux*') $c }
     if ($fs -eq 'ReiserFS') { $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$cas : reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o" }
     $null = Ferme
-} }
+} } }
 $o = Lance 'sc.exe' @('stop', 'veracrypt'); for ($i = 0; $i -lt 15 -and (Get-Service veracrypt).Status -ne 'Stopped'; $i++) { Start-Sleep 1 }
 Verifie 'plus rien ne retient le driver de VeraCrypt' ((Get-Service veracrypt).Status -eq 'Stopped') (Get-Service veracrypt).Status
 $o = Lance 'sc.exe' @('start', 'veracrypt'); Note "         $o $(Lance 'sc.exe' @('qc', 'veracrypt'))"
