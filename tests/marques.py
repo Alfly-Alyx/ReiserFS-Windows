@@ -35,7 +35,9 @@ def anciens_raid(size, date):
 if __name__ == '__main__':      # marques.py IMAGE DEBUT TAILLE NOM
     import sys
     image, debut, taille, nom = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
-    _, offset, mark = next(m for m in marques(taille) if m[0] == nom)
     with open(image, 'r+b') as f:
+        f.seek(debut + 65536 + 120)
+        date = int.from_bytes(f.read(4), 'little')
+        offset, mark = next(m[1:3] for m in marques(taille) + anciens_raid(taille, date) if m[0] == nom)
         f.seek(debut + offset)
         f.write(mark)
