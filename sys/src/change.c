@@ -1041,11 +1041,16 @@ RfsdFindReplaced (
     PRFSD_MCB   Mcb = NULL;
     PRFSD_FCB   Fcb;
     RFSD_INODE  Inode;
+    NTSTATUS    Status;
 
     PAGED_CODE();
 
     *Found = NULL;
-    if (!NT_SUCCESS(RfsdLookupFileName(Vcb, Name, Directory, &Mcb, &Inode, NULL)) || !Mcb) {
+    Status = RfsdLookupFileName(Vcb, Name, Directory, &Mcb, &Inode, NULL);
+    if (RfsdIsReadError(Status)) {
+        return Status;
+    }
+    if (!NT_SUCCESS(Status) || !Mcb) {
         return STATUS_SUCCESS;
     }
     *Found = Mcb;

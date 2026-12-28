@@ -161,7 +161,7 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
                 // Load the parent directory's inode / stat data structure
 				// For ReiserFS, I'd need the parent's key.  This has to be a key leading to a directory... I'm just getting it to pass it to scan.				
 				if (!RfsdLoadInode(Vcb, &(ParentMcb->Key), &in)) {
-                    Status = STATUS_OBJECT_NAME_NOT_FOUND;
+                    Status = Vcb->Damaged ? STATUS_FILE_CORRUPT_ERROR : STATUS_OBJECT_NAME_NOT_FOUND;
                     break;
                 }
 
@@ -221,7 +221,7 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
 
                         if (!RfsdLoadInode(Vcb, &key, &in)) {
                             ExFreePool(FoundName.Buffer);
-                            Status = STATUS_OBJECT_NAME_NOT_FOUND;
+                            Status = Vcb->Damaged ? STATUS_FILE_CORRUPT_ERROR : STATUS_OBJECT_NAME_NOT_FOUND;
                             break;
                         }
                         if (S_ISDIR(in.i_mode)) {
@@ -282,7 +282,7 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
             } else {
                 RfsdPrint((DBG_ERROR, "RfsdLookupFileName: error loading Inode %x,%xh\n",
                           Mcb->Key.k_dir_id, Mcb->Key.k_objectid));
-                Status = STATUS_INSUFFICIENT_RESOURCES;
+                Status = Vcb->Damaged ? STATUS_FILE_CORRUPT_ERROR : STATUS_INSUFFICIENT_RESOURCES;
             }
         }
     }
@@ -346,7 +346,7 @@ RfsdScanDir (IN PRFSD_VCB       Vcb,
 			}
 			else
 			{
-				Status = STATUS_UNSUCCESSFUL;
+				Status = RfsdReadError(Vcb);
 			}
 
 			if (!NT_SUCCESS(Status) && FoundName->Buffer)
@@ -531,6 +531,11 @@ RfsdCreateFile(PRFSD_IRP_CONTEXT IrpContext, PRFSD_VCB Vcb)
                 Irp->IoStatus.Information = IO_REPARSE_TAG_SYMLINK;
                 Status = STATUS_REPARSE;
             }
+            __leave;
+        }
+
+        // It may exist: do not answer that it does not, and do not create it
+        if (RfsdIsReadError(Status)) {
             __leave;
         }
 
