@@ -452,6 +452,11 @@ RfsdReadInode (
     } __finally {
         ExReleaseResourceLite(&Vcb->TreeResource);
     }
+
+    // How the search in the tree failed says nothing to a program
+    if (!NT_SUCCESS(Status) && Vcb->Damaged) {
+        Status = STATUS_FILE_CORRUPT_ERROR;
+    }
     return Status;
 }
 
