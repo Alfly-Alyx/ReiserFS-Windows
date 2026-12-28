@@ -957,6 +957,31 @@ RfsdStartAutoMount (VOID);
 VOID
 RfsdStopAutoMount (VOID);
 
+NTSTATUS
+RfsdProbeVolume (IN PDEVICE_OBJECT Volume);
+
+NTSTATUS
+RfsdAssignDriveLetter (IN PUNICODE_STRING VolumeName, IN BOOLEAN Hidden);
+
+//
+// luks.c: the inside of LUKS volumes
+//
+
+VOID
+RfsdLuksStart (VOID);
+
+BOOLEAN
+RfsdLuksIsIdle (VOID);
+
+VOID
+RfsdLuksStop (VOID);
+
+BOOLEAN
+RfsdLuksControl (IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp, OUT PNTSTATUS Result);
+
+NTSTATUS
+RfsdLuksDispatch (IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp);
+
 //
 // Block.c
 //

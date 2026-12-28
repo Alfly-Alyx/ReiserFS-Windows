@@ -221,6 +221,9 @@
     <DriverSign>
       <FileDigestAlgorithm>sha1</FileDigestAlgorithm>
     </DriverSign>
+    <Link>
+      <AdditionalDependencies>cng.lib;wdmsec.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
@@ -235,6 +238,9 @@
     <DriverSign>
       <FileDigestAlgorithm>sha1</FileDigestAlgorithm>
     </DriverSign>
+    <Link>
+      <AdditionalDependencies>cng.lib;wdmsec.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <FilesToPackage Include="$(TargetPath)" />
@@ -259,6 +265,7 @@
     <ClCompile Include="init.c" />
     <ClCompile Include="journal.c" />
     <ClCompile Include="link.c" />
+    <ClCompile Include="luks.c" />
     <ClCompile Include="optimize.c" />
     <ClCompile Include="lockctl.c" />
     <ClCompile Include="memory.c" />
