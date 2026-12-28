@@ -31,7 +31,8 @@ function Installe($cas) {
     Verifie "$cas : cle Checkers\ReiserFS" ((Valeur "$verifs\ReiserFS" 'Library') -eq "$sys32\urfsd.dll" -and (Valeur "$verifs\ReiserFS" 'Signatures') -like '65588:*' -and (Valeur "$verifs\ReiserFS" 'OptimizeProgram') -eq "$prog\rfsdopt.exe")
     Verifie "$cas : texte des evenements" ((Get-ItemProperty $journal -ErrorAction SilentlyContinue).EventMessageFile -like '*IoLogMsg.dll')
     Verifie "$cas : tache creee" (Get-ScheduledTask @tache -ErrorAction SilentlyContinue)
-    Verifie "$cas : pas d'uraw.dll ni de defrag.com" (-not (Test-Path "$sys32\uraw.dll") -and -not (Test-Path "$sys32\defrag.com"))
+    # uraw.dll est celle de VolFormat : jamais la sans lui
+    Verifie "$cas : pas d'uraw.dll a nous, ni de defrag.com" ((Test-Path "$sys32\uraw.dll") -eq [bool](Valeur "$desinst\VolFormat" 'DisplayVersion') -and -not (Test-Path "$sys32\defrag.com"))
     Verifie "$cas : cles des autres drivers" ((Valeur "$verifs\Autre" 'Library') -eq 'x' -and (Valeur "$formats\Autre" 'Library') -eq 'x')
     Verifie "$cas : rien ne traine dans le dossier" (-not (Get-ChildItem $prog -Filter 'VolFormat-setup.exe'))
 }
@@ -68,8 +69,22 @@ Note '[installateur] relance, avec acces a GitHub : VolFormat vraiment telecharg
 $code = Attend $setup '/S'
 Verifie 'relance : code 0' ($code -eq 0) $code
 Installe 'relance'
-Verifie 'VolFormat telecharge et installe' (Valeur "$desinst\VolFormat" 'DisplayVersion') (Valeur "$desinst\VolFormat" 'DisplayVersion')
+$vf = Valeur "$desinst\VolFormat" 'DisplayVersion'; Verifie 'VolFormat 1.1 telecharge et installe' ($vf -eq '1.1') $vf
 Verifie 'entree ReiserFS dans VolFormat' ((Valeur "$formats\ReiserFS" 'Library') -eq "$sys32\urfsd.dll" -and (Valeur "$formats\ReiserFS" 'BlockSizes') -eq '4096' -and (Valeur "$formats\ReiserFS" 'LabelMax') -eq 16)
+
+# Quelle version de VolFormat reste, selon celle qui est deja la
+function Avec($ici, $attendu, $quoi) {
+    Set-ItemProperty "$desinst\VolFormat" DisplayVersion $ici; $f = "$sys32\uraw.dll"; $h = (Get-Item $f).LastWriteTimeUtc; (Get-Item $f).LastWriteTimeUtc = [DateTime]'2001-01-01'
+    $code = Attend $setup '/S'; $vf = Valeur "$desinst\VolFormat" 'DisplayVersion'; $neuf = (Get-Item $f).LastWriteTimeUtc.Year -ne 2001; (Get-Item $f).LastWriteTimeUtc = $h
+    Verifie "VolFormat $ici, $quoi : $attendu ensuite, code 0" ($code -eq 0 -and $vf -eq $attendu) "$code $vf, uraw.dll remplacee : $neuf"; Note "         uraw.dll remplacee : $neuf"
+    Verifie "VolFormat $ici, $quoi : entree ReiserFS" ((Valeur "$formats\ReiserFS" 'Library') -eq "$sys32\urfsd.dll" -and (Valeur "$formats\ReiserFS" 'Description-fr'))
+}
+Avec '1.1' '1.1' 'deja la'
+Avec '1.0.1' '1.1' 'plus ancien'
+Avec '1.2' '1.2' 'plus recent'
+[IO.File]::AppendAllText($hosts, "`r`n127.0.0.1 github.com`r`n"); Clear-DnsClientCache
+Avec '1.0' '1.0' 'plus ancien, sans acces a GitHub'
+[IO.File]::WriteAllBytes($hosts, $avant); Clear-DnsClientCache; Set-ItemProperty "$desinst\VolFormat" DisplayVersion '1.1'
 
 Note '[installateur] un volume, avec ce qui vient d''etre installe'
 [IO.File]::WriteAllBytes("$t\vide.img", (New-Object byte[] (128MB)))
@@ -78,6 +93,8 @@ $d = Attache "$t\vide.img" @('gpt', '0', 'linux'); $l = Lettre $d
 Verifie 'le volume a une lettre' $l
 $ecrit = Ecrit $l
 Verifie 'le volume se lit et s''ecrit' ($ecrit -eq 'essai') $ecrit
+foreach ($a in @(@(), @('/F', '/X'))) { $o = Lance 'chkdsk.exe' (@("${l}:") + $a); Verifie "chkdsk $a, apres une installation normale" ($LASTEXITCODE -eq 0 -and $o -match 'RFSD|ReiserFS') "$LASTEXITCODE $o"; Note "         $o" }
+Verifie 'le volume se lit encore apres chkdsk' ((Ecrit $l) -eq 'essai')
 $avant = Get-ScheduledTaskInfo @tache; Note "         avant : etat $((Get-ScheduledTask @tache).State), dernier depart $($avant.LastRunTime), code $($avant.LastTaskResult), manques $($avant.NumberOfMissedRuns)"
 Start-ScheduledTask @tache; Start-Sleep 5
 $etat = (Get-ScheduledTask @tache).State; $r = Get-ScheduledTaskInfo @tache
