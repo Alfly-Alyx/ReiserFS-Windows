@@ -33,6 +33,10 @@ public static class Vol {
 
 if (-not ([Vol]::Integrite() -band 2)) { throw 'La signature de test est inactive : le pilote ne peut pas etre charge.' }
 
+if ($env:ETAPE -in 'bitlocker', 'plein') {
+    $script:pose = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -Command `"`$f = Install-WindowsFeature BitLocker -IncludeAllSubFeature -IncludeManagementTools; (`$f.ExitCode, 'redemarrage', `$f.RestartNeeded) -join ' ' | Set-Content $t\pose.txt`""
+    $null = $pose.Handle
+}
 # --- Compiler, signer, charger ---------------------------------------------------------
 if (-not $Pilote -and (Test-Path "$t\pilote\rfsd.sys")) { $Pilote = "$t\pilote\rfsd.sys"; Note "         driver compile avant : $((Get-FileHash $Pilote).Hash)" }
 if (-not $Pilote) {

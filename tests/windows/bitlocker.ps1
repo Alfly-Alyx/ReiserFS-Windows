@@ -1,5 +1,7 @@
 # Les fonctions du driver sur un volume BitLocker deverrouille. Lance par ecriture.ps1, etape "bitlocker". ASCII seulement.
-$f = Install-WindowsFeature BitLocker -IncludeAllSubFeature -IncludeManagementTools; Note "         BitLocker : $($f.ExitCode), redemarrage $($f.RestartNeeded)"
+# Commence par essai.ps1 : sous Server 2025 cela prend plusieurs minutes
+while (-not $pose.HasExited) { Note '         BitLocker s''installe'; Start-Sleep 15 }
+Note "         BitLocker : $("$(Get-Content "$t\pose.txt" -ErrorAction SilentlyContinue)")"
 Import-Module BitLocker -WarningAction SilentlyContinue
 $mdp = [guid]::NewGuid().ToString('N')      # pour cette machine jetable
 $secret = ConvertTo-SecureString $mdp -AsPlainText -Force
