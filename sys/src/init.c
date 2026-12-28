@@ -455,6 +455,8 @@ DriverEntry (
     RfsdStartCommits();
 #endif
 
+    RfsdLuksStart();
+
     IoRegisterFileSystem(DeviceObject);
 
     RfsdStartAutoMount();

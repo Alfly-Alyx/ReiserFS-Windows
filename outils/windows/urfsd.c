@@ -8,6 +8,7 @@
  * FormatEx : interface non documentee par Microsoft, relevee sur format.com de Windows 10 (19045) et
  * Windows 11 (26100) ; elle y est identique.
  * FormatVolume : interface de VolFormat, https://github.com/Alfly-Alyx/VolFormat
+ * UnlockW, LuksOpen, LuksClose : volumes LUKS, voir unlock.c.
  * Licence : GPL v2.
  */
 #include <windows.h>
@@ -16,6 +17,7 @@
 #include "../volformat/volume.h"
 #include "../volformat/volchk.h"
 #include "../../sys/inc/rfsother.h"
+#include "unlock.h"
 
 /* Chaine de ulib.dll : seul le texte, a l'octet 16, nous interesse. */
 typedef struct { void *table; void *reserved; WCHAR *text; } ULIB_STRING;
@@ -380,6 +382,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
 	(void)reserved;
 	if (reason == DLL_PROCESS_ATTACH) {
 		self = instance;
+		unlock_module(instance);
 		DisableThreadLibraryCalls(instance);
 	}
 	return TRUE;

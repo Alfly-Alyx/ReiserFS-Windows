@@ -241,6 +241,14 @@ RfsdBuildRequest (PDEVICE_OBJECT   DeviceObject, PIRP Irp)
 
     PAGED_CODE();
 
+    // The volumes that luks.c makes are disks, not file systems
+    if (DeviceObject->DeviceType == FILE_DEVICE_DISK) {
+        return RfsdLuksDispatch(DeviceObject, Irp);
+    }
+    if (RfsdLuksControl(DeviceObject, Irp, &Status)) {
+        return Status;
+    }
+
     __try {
 
         __try {

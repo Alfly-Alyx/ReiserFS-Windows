@@ -195,10 +195,16 @@ RfsdPrepareToUnload (IN PRFSD_IRP_CONTEXT IrpContext)
             __leave;
         }
         
+        if (!RfsdLuksIsIdle()) {
+            Status = STATUS_ACCESS_DENIED;
+            __leave;
+        }
+
         IoUnregisterFileSystem(RfsdGlobal->DeviceObject);
 
         // Its registration would keep the driver loaded
         RfsdStopAutoMount();
+        RfsdLuksStop();
 #if RFSD_JOURNAL_WRITE
         RfsdStopCommits();
 #endif

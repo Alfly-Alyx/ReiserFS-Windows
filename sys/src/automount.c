@@ -51,9 +51,7 @@ static LONG     AutoMountPending;   // Work items not finished, plus one until t
 
 DRIVER_NOTIFICATION_CALLBACK_ROUTINE RfsdVolumeArrival;
 IO_WORKITEM_ROUTINE RfsdAutoMountWorker;
-static NTSTATUS RfsdAssignDriveLetter(IN PUNICODE_STRING VolumeName, IN BOOLEAN Hidden);
 static NTSTATUS RfsdShowVolume(IN PDEVICE_OBJECT Volume);
-static NTSTATUS RfsdProbeVolume(IN PDEVICE_OBJECT Volume);
 static NTSTATUS RfsdReadAt(IN PDEVICE_OBJECT Volume, IN LONGLONG Position, IN PVOID Buffer);
 static RFSD_OTHER_READ RfsdReadOther;
 static RFSD_OTHER_READ RfsdReadPart;
@@ -356,7 +354,7 @@ RfsdFveAreasReserved (IN PRFSD_VCB Vcb)
 }
 
 /* STATUS_SUCCESS if the volume holds a ReiserFS super block that this driver mounts. */
-static NTSTATUS
+NTSTATUS
 RfsdProbeVolume (IN PDEVICE_OBJECT Volume)
 {
     NTSTATUS        Status;
@@ -428,7 +426,7 @@ RfsdShowVolume (IN PDEVICE_OBJECT Volume)
     return Status;
 }
 
-static NTSTATUS
+NTSTATUS
 RfsdAssignDriveLetter (IN PUNICODE_STRING VolumeName, IN BOOLEAN Hidden)
 {
     PFILE_OBJECT                        VolumeFile = NULL;
