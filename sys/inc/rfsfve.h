@@ -6,6 +6,7 @@
  *
  * BitLocker keeps its keys in three places inside the volume, and the first sectors of the
  * partition in a fourth one.  They are read as zeros, and nothing else can be written there.
+ * They are aligned to sectors, not always to pages: whoever reserves blocks must round outwards.
  * The volume does not tell: the partition has to be read from the disk itself.  Layout:
  * https://github.com/libyal/libbde, "BitLocker Drive Encryption (BDE) format".
  *
@@ -51,7 +52,7 @@ static int RfsdFindFveAreas(RFSD_OTHER_READ *Read, void *Context, unsigned __int
      * can be read must agree with each other and with the partition.
      */
     for (i = 0; i < 3; i++) {
-        if (Areas[i].Start == 0 || Areas[i].Start % RFSD_OTHER_PAGE || Areas[i].Start >= Size || Areas[i].End > Size) {
+        if (Areas[i].Start == 0 || Areas[i].Start % 512 || Areas[i].Start >= Size || Areas[i].End > Size) {
             return -1;
         }
         if (!Read(Context, Areas[i].Start, Page) || !RfsdOtherSame(Page, "-FVE-FS-", 8)) {

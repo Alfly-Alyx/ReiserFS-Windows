@@ -914,6 +914,8 @@ void semantic_check(void)
 		set_sb_free_blocks(fs->fs_ondisk_sb,
 				   reiserfs_bitmap_zeros(fs->fs_bitmap2));
 		mark_buffer_dirty(fs->fs_super_bh);
+		/* The bitmaps of the other allocator are gone */
+		allocate_from_bitmap(fs);
 		add_badblock_list(fs, 1);
 	}
 

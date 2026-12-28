@@ -1424,6 +1424,49 @@ void mark_badblock(reiserfs_filsys_t fs,
 	pathrelse(badblock_path);
 }
 
+/* A long list of bad blocks does not fit in one leaf, and the tree grows. The new nodes come from
+   fs_bitmap2, which must be complete by then; never from the bad blocks themselves. */
+static int new_blocknrs_from_bitmap(reiserfs_filsys_t fs,
+				    unsigned long *free_blocknrs,
+				    unsigned long start, int amount_needed)
+{
+	struct reiserfs_super_block *sb = fs->fs_ondisk_sb;
+	unsigned long block = start, seen = 0;
+	int i = 0;
+
+	while (i < amount_needed) {
+		if (seen++ == get_sb_block_count(sb))
+			die("out of disk space");
+		if (++block >= get_sb_block_count(sb))
+			block = 0;
+		if (reiserfs_bitmap_test_bit(fs->fs_bitmap2, block) ||
+		    not_data_block(fs, block) ||
+		    (fs->fs_badblocks_bm &&
+		     reiserfs_bitmap_test_bit(fs->fs_badblocks_bm, block)))
+			continue;
+		reiserfs_bitmap_set_bit(fs->fs_bitmap2, block);
+		free_blocknrs[i++] = block;
+	}
+	set_sb_free_blocks(sb, get_sb_free_blocks(sb) - amount_needed);
+	mark_buffer_dirty(fs->fs_super_bh);
+	return CARRY_ON;
+}
+
+static int free_block_in_bitmap(reiserfs_filsys_t fs, unsigned long block)
+{
+	reiserfs_bitmap_clear_bit(fs->fs_bitmap2, block);
+	set_sb_free_blocks(fs->fs_ondisk_sb,
+			   get_sb_free_blocks(fs->fs_ondisk_sb) + 1);
+	mark_buffer_dirty(fs->fs_super_bh);
+	return 0;
+}
+
+void allocate_from_bitmap(reiserfs_filsys_t fs)
+{
+	fs->block_allocator = new_blocknrs_from_bitmap;
+	fs->block_deallocator = free_block_in_bitmap;
+}
+
 void add_badblock_list(reiserfs_filsys_t fs, int replace)
 {
 	struct tree_balance tb;
