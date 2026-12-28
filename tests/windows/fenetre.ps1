@@ -7,7 +7,11 @@ $ouvre = "$t\ouvre.ps1"
 param($lecteur)
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices;
 [ComImport, Guid("504b27aa-001f-4179-9ad0-663a37c317a9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] public interface IVerifie { [PreserveSig] int Montre(IntPtr parent, [MarshalAs(UnmanagedType.LPWStr)] string lecteur); }
-public static class Ouvre { public static string Va(string l) { return ((IVerifie) Marshal.BindToMoniker("Elevation:Administrator!new:{A4C31131-FF70-4984-AFD6-0609CED53AD6}")).Montre(IntPtr.Zero, l).ToString("x"); } }'
+public static class Ouvre {
+  [StructLayout(LayoutKind.Sequential)] struct Options { public int taille, f, mode, delai, suivi, contexte, langue; public IntPtr serveur, parent; }
+  [DllImport("ole32", CharSet=CharSet.Unicode, PreserveSig=false)] static extern void CoGetObject(string nom, ref Options o, ref Guid i, [MarshalAs(UnmanagedType.Interface)] out IVerifie v);
+  public static string Va(string l) { var o = new Options(); o.taille = Marshal.SizeOf(o); o.contexte = 4; var i = typeof(IVerifie).GUID; IVerifie v;
+    CoGetObject("Elevation:Administrator!new:{A4C31131-FF70-4984-AFD6-0609CED53AD6}", ref o, ref i, out v); return v.Montre(IntPtr.Zero, l).ToString("x"); } }'
 [Ouvre]::Va($lecteur)
 '@ | Set-Content $ouvre
 $tout = [Windows.Automation.Condition]::TrueCondition

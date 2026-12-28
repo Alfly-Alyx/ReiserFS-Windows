@@ -10,7 +10,7 @@ $s = [Vol]::Systeme($n); Verifie 'temoin : par le nom du noyau, le volume est du
 Detache $d; Copy-Item $d "$d.sain"
 foreach ($marque in 'RAID md 1.2', 'RAID md 1.1', 'RAID md 1.0', 'RAID md 0.90', 'LVM', 'LUKS', 'LUKS 2, copie', 'bcache', 'BitLocker', 'ext') {
     Copy-Item "$d.sain" $d -Force
-    python -I "$root\tests\marques.py" $d 1MB $taille $marque
+    python -I "$root\tests\marques.py" $d (1MB) $taille $marque
     Verifie "$marque : marque posee" ($LASTEXITCODE -eq 0)
     $avant = Empreinte $d
     $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite; Start-Sleep 6      # le temps de la lettre automatique
