@@ -2,6 +2,15 @@
 function Attends($code) { for ($i = 0; $i -lt 40; $i++) { if (& $code) { return $true }; Start-Sleep -Milliseconds 250 }; $false }
 function Abime($d, $mode, $position = 50) { $o = Lance 'python' @('-I', "$here\abimer.py", $d, 1MB, $mode, $position); Verifie "image abimee : $mode" ($LASTEXITCODE -eq 0) $o; Note "         $o" }
 
+# Ce que lit la tache de VolFormat : une fois par montage, evenement 55 du driver avec le nom du volume
+$depuis = Get-Date
+function Journal { @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 55; StartTime = $script:depuis } -ErrorAction SilentlyContinue) }
+function Peripherique($x) { $s = New-Object Text.StringBuilder 260; $null = [Nom]::QueryDosDevice($x, $s, 260); $s.ToString() }
+Add-Type 'using System.Runtime.InteropServices; using System.Text; public static class Nom { [DllImport("kernel32", CharSet=CharSet.Unicode)] public static extern uint QueryDosDevice(string n, StringBuilder s, int l); }'
+function Journalise($cas, $x) {
+    $null = Attends { (Journal).Count -gt 0 }; Start-Sleep 2; $j = Journal; $p = Peripherique $x
+    Verifie "$cas : un seul evenement 55, au nom du volume" ($j.Count -eq 1 -and @($j[0].Properties | ForEach-Object Value) -contains $p) "$($j.Count) $p $($j | ForEach-Object { "[$($_.ProviderName) $(@($_.Properties | ForEach-Object Value) -join '|')]" })"
+}
 Note '[abime] un volume sain'
 $r = Rattache $d; $x = $r.Substring(0, 2)
 $null = New-Item -ItemType Directory "${r}plein"
@@ -19,6 +28,7 @@ Copy-Item $d "$d.sain"
 foreach ($position in 30, 50, 70) {
 Note "[abime] un defaut rencontre pendant l'usage, feuille a $position %"
 Copy-Item "$d.sain" $d -Force
+Verifie 'pas d''evenement 55 avant le defaut' ((Journal).Count -eq 0) (Journal).Count
 Abime $d 'feuille' $position
 $r = Rattache $d; $x = $r.Substring(0, 2)
 $e = [Etat]::Ecoute($x); Verifie 'inscription aux evenements du volume' ($e -eq 0) $e
@@ -34,12 +44,15 @@ Verifie 'le reste se lit encore' ([IO.File]::ReadAllText("${r}bon") -eq 'bon')
 [Etat]::Lit("${r}plein"); Start-Sleep 3
 Verifie 'un seul evenement, sans repetition' ([Etat]::Recus -eq 1) ([Etat]::Tous)
 [Etat]::Cesse()
+Journalise "feuille $position" $x
 $o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk signale les erreurs' ($LASTEXITCODE -eq 3) "$LASTEXITCODE $o"
 $o = Lance 'cmd.exe' @('/c', "echo Yes| $outils\reiserfsck.exe --rebuild-tree --quiet $x"); Verifie 'reiserfsck --rebuild-tree, accepte a la main' ($LASTEXITCODE -le 1) "$LASTEXITCODE $o"
 $e = [Etat]::Volume($x); Verifie 'repare : plus signale, sans redemarrer' ($e -eq '0') $e
 Essaie 'repare : le volume s''ecrit' { [IO.File]::WriteAllText("${r}repare", 'x') }
 Detache $d
 Fsck $d 'apres la reconstruction'
+Verifie 'pas d''evenement de plus apres la reparation' ((Journal).Count -eq 1) (Journal).Count
+Start-Sleep 1; $depuis = Get-Date
 }
 Remove-Item "$d.sain"
 
@@ -50,6 +63,7 @@ foreach ($cas in 'etat', 'journal', 'etat par la fenetre', 'journal par la fenet
     $r = Rattache $d; $x = $r.Substring(0, 2)
     $s = [Vol]::Systeme($r); Verifie "$mode : monte, et non RAW" ($s -notlike 'erreur*') $s
     $e = [Etat]::Volume($x); Verifie "$mode : signale des le montage" ($e -eq '1') $e
+    Journalise $cas $x
     Refuse "$mode : lecture seule" { [IO.File]::WriteAllText("${r}nouveau", 'x') }
     Verifie "$mode : se lit" ([IO.File]::ReadAllText("${r}bon") -eq 'bon')
     Note "         sans droit d'ecriture : $([Etat]::SansDroit($x, 0x80)) / $([Etat]::SansDroit($x, 0))"
@@ -59,4 +73,5 @@ foreach ($cas in 'etat', 'journal', 'etat par la fenetre', 'journal par la fenet
     Essaie "$mode : le volume s'ecrit" { [IO.File]::WriteAllText("${r}repare-$($cas.Length)", 'x') }
     Detache $d
     Fsck $d "$mode, apres reparation"
+    Start-Sleep 1; $depuis = Get-Date
 }

@@ -29,6 +29,7 @@ function Installe($cas) {
     Verifie "$cas : nom et version dans les applications" ($k.GetValue('DisplayName') -eq 'ReiserFS for Windows' -and $k.GetValue('DisplayVersion') -eq '0.28') "$($k.GetValue('DisplayName')) $($k.GetValue('DisplayVersion'))"
     Verifie "$cas : pas d'editeur" ($k.GetValueNames() -notcontains 'Publisher' -and -not (Get-Item $setup).VersionInfo.CompanyName)
     Verifie "$cas : cle Checkers\ReiserFS" ((Valeur "$verifs\ReiserFS" 'Library') -eq "$sys32\urfsd.dll" -and (Valeur "$verifs\ReiserFS" 'Signatures') -like '65588:*' -and (Valeur "$verifs\ReiserFS" 'OptimizeProgram') -eq "$prog\rfsdopt.exe")
+    Verifie "$cas : texte des evenements" ((Get-ItemProperty $journal -ErrorAction SilentlyContinue).EventMessageFile -like '*IoLogMsg.dll')
     Verifie "$cas : tache creee" (Get-ScheduledTask @tache -ErrorAction SilentlyContinue)
     Verifie "$cas : pas d'uraw.dll ni de defrag.com" (-not (Test-Path "$sys32\uraw.dll") -and -not (Test-Path "$sys32\defrag.com"))
     Verifie "$cas : cles des autres drivers" ((Valeur "$verifs\Autre" 'Library') -eq 'x' -and (Valeur "$formats\Autre" 'Library') -eq 'x')
@@ -46,6 +47,7 @@ $lw = Lettre $dw; Note "  avant : windows '$lw' $([Vol]::Systeme("${lw}:\"))"
 function Ecrit($l) { try { [IO.File]::WriteAllText("${l}:\essai.txt", 'essai'); [IO.File]::ReadAllText("${l}:\essai.txt") } catch { "$_" } }
 $null = Lance 'wevtutil.exe' @('sl', 'Microsoft-Windows-TaskScheduler/Operational', '/e:true')
 $ouvert = Get-Date
+$journal = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\System\rfsd'
 Verifie 'depart : VolFormat absent' (-not (Test-Path "$desinst\VolFormat"))
 
 Note '[installateur] sans acces a GitHub, donc sans VolFormat'
@@ -77,19 +79,19 @@ Verifie 'le volume a une lettre' $l
 $ecrit = Ecrit $l
 Verifie 'le volume se lit et s''ecrit' ($ecrit -eq 'essai') $ecrit
 $avant = Get-ScheduledTaskInfo @tache; Note "         avant : etat $((Get-ScheduledTask @tache).State), dernier depart $($avant.LastRunTime), code $($avant.LastTaskResult), manques $($avant.NumberOfMissedRuns)"
-$debut = Get-Date
-Start-ScheduledTask @tache
-# Windows peut la mettre en attente, ou l'avoir deja lancee de lui-meme : seul compte ce que son journal dit d'elle
-function Finie { @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TaskScheduler/Operational'; Id = 201; StartTime = $ouvert } -ErrorAction SilentlyContinue | Where-Object { $_.Message -like '*ReiserFS for Windows*' }) }
-for ($i = 0; $i -lt 120 -and -not (Finie); $i++) { Start-Sleep 1 }
-$r = Get-ScheduledTaskInfo @tache; $f = Finie
-Verifie 'la tache tourne et reussit' ($f -and $f[0].Message -match 'code 0\b|0x0\b') "apres $i s, $($r.LastRunTime) code $($r.LastTaskResult) etat $((Get-ScheduledTask @tache).State) $($f | ForEach-Object Message)"
-Get-WinEvent Microsoft-Windows-TaskScheduler/Operational -ErrorAction SilentlyContinue | Where-Object { $_.Message -like '*ReiserFS for Windows*' } | Sort-Object TimeCreated | ForEach-Object { Note "         $($_.TimeCreated.ToString('HH:mm:ss.fff')) $($_.Id) $($_.Message)" }
-# Point de comparaison : la tache de Windows, qui a les memes reglages de maintenance
+Start-ScheduledTask @tache; Start-Sleep 5
+$etat = (Get-ScheduledTask @tache).State; $r = Get-ScheduledTaskInfo @tache
+# Une tache de maintenance peut rester en attente sur ces machines, celle de Windows aussi : la meme, sans maintenance, doit reussir
 $w = @{ TaskPath = '\Microsoft\Windows\Defrag\'; TaskName = 'ScheduledDefrag' }
-Note "         ScheduledDefrag : $((Export-ScheduledTask @w) -replace '\s+', ' ')"
-$null = Enable-ScheduledTask @w; Start-ScheduledTask @w; foreach ($i in 1..10) { Start-Sleep 1; $e = (Get-ScheduledTask @w).State; if ($i -in 1, 3, 10) { Note "         ScheduledDefrag apres $i s : $e" } }
-Stop-ScheduledTask @w
+$null = Enable-ScheduledTask @w; Start-ScheduledTask @w; Start-Sleep 5; $e = (Get-ScheduledTask @w).State; Stop-ScheduledTask @w; $null = Disable-ScheduledTask @w
+Verifie 'la tache part, ou attend comme ScheduledDefrag de Windows' (($r.LastTaskResult -eq 0) -or ($etat -eq $e)) "$etat code $($r.LastTaskResult), ScheduledDefrag $e"
+Stop-ScheduledTask @tache
+$x = [xml](Export-ScheduledTask @tache); $m = $x.Task.Settings['MaintenanceSettings']; $null = $x.Task.Settings.RemoveChild($m)
+$null = Register-ScheduledTask -TaskName rfsd-essai -Xml $x.OuterXml; Start-ScheduledTask rfsd-essai
+for ($i = 0; $i -lt 60; $i++) { Start-Sleep 1; $r = Get-ScheduledTaskInfo rfsd-essai; if ($r.LastTaskResult -eq 0) { break } }
+Verifie 'la meme tache sans la maintenance tourne et reussit' ($r.LastTaskResult -eq 0) "code $($r.LastTaskResult), $((Get-ScheduledTask rfsd-essai).State)"
+Unregister-ScheduledTask rfsd-essai -Confirm:$false
+Get-WinEvent Microsoft-Windows-TaskScheduler/Operational -ErrorAction SilentlyContinue | Where-Object { $_.Message -like '*ReiserFS for Windows*' } | Sort-Object TimeCreated | ForEach-Object { Note "         $($_.TimeCreated.ToString('HH:mm:ss.fff')) $($_.Id) $($_.Message)" }
 $o = Lance "$prog\rfsdopt.exe" @('/AUTO'); Verifie 'la meme commande a la main' ($LASTEXITCODE -eq 0 -and $o -match 'Volume\{') "$LASTEXITCODE $o"; Note "         $o"
 Detache $d
 
@@ -115,7 +117,7 @@ $reste = @("$sys32\drivers\rfsd.sys", "$sys32\urfsd.dll") + @(Get-ChildItem $pro
 $attente = @(Valeur 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' 'PendingFileRenameOperations')
 $oublies = $reste | Where-Object { $x = $_; -not ($attente | Where-Object { "$_".EndsWith("\??\$x") }) }      # Windows met parfois *1 devant
 Verifie 'desinstalle : fichiers retires, ou au redemarrage' (-not $oublies) "$($oublies -join ', ') ; en attente : $($attente -join ' | ')"; Note "  au redemarrage : $($reste -join ', ')"
-Verifie 'desinstalle : nos cles' (-not (Test-Path "$desinst\rfsd") -and -not (Test-Path HKLM:\SOFTWARE\rfsd) -and -not (Test-Path "$verifs\ReiserFS") -and -not (Test-Path "$formats\ReiserFS"))
+Verifie 'desinstalle : nos cles' (-not (Test-Path "$desinst\rfsd") -and -not (Test-Path HKLM:\SOFTWARE\rfsd) -and -not (Test-Path "$verifs\ReiserFS") -and -not (Test-Path "$formats\ReiserFS") -and -not (Test-Path $journal))
 Verifie 'desinstalle : tache retiree' (-not (Get-ScheduledTask @tache -ErrorAction SilentlyContinue))
 $dossiers = New-Object -ComObject Schedule.Service; $dossiers.Connect(); $vide = try { $null = $dossiers.GetFolder('\ReiserFS for Windows'); $true } catch { $false }
 Verifie 'desinstalle : dossier de la tache' (-not $vide)
