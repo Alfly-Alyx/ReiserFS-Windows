@@ -30,4 +30,13 @@ foreach ($marque in '1.0, plus ancien', '0.90, plus ancien', '1.0, utilise apres
 Copy-Item "$d.sain" $d -Force
 $r = Rattache $d; Verifie 'sans la marque, le volume revient' ([IO.File]::ReadAllText("${r}garde") -eq 'garde'); Essaie 'et s''ecrit' { [IO.File]::WriteAllText("${r}encore", 'x') }
 Detache $d; Fsck $d 'apres les marques'
+# Windows reformate un volume ReiserFS : son dernier fichier se ferme quand l'autre systeme est deja monte
+$r = Rattache $d; $x = $r.Substring(0, 2)
+foreach ($i in 1..4) { foreach ($fs in 'NTFS', 'FAT32') {
+    try { [IO.File]::WriteAllText("${r}reformate", 'x'); $null = [IO.Directory]::GetFiles($r) } catch { Note "         $_" }
+    $o = Lance 'format.com' @($x, "/FS:$fs", '/Q', '/Y'); $s = [Vol]::Systeme($r); Verifie "reformate en $fs, fois $i" ($LASTEXITCODE -eq 0 -and $s -eq $fs) "$LASTEXITCODE $s $o"
+    $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); $s = [Vol]::Systeme($r); Verifie "puis de nouveau en ReiserFS, fois $i" ($LASTEXITCODE -eq 0 -and $s -like '*RFSD*') "$LASTEXITCODE $s $o"
+} }
+Essaie 'et s''ecrit apres ces formatages' { [IO.File]::WriteAllText("${r}fin", 'x') }
+Detache $d
 . "$here\fenetre.ps1"

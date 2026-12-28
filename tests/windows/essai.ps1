@@ -34,6 +34,7 @@ public static class Vol {
 if (-not ([Vol]::Integrite() -band 2)) { throw 'La signature de test est inactive : le pilote ne peut pas etre charge.' }
 
 # --- Compiler, signer, charger ---------------------------------------------------------
+if (-not $Pilote -and (Test-Path "$t\pilote\rfsd.sys")) { $Pilote = "$t\pilote\rfsd.sys"; Note "         driver compile avant : $((Get-FileHash $Pilote).Hash)" }
 if (-not $Pilote) {
     $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
     $o = Lance "$vs\MSBuild\Current\Bin\amd64\MSBuild.exe" @("$root\sys\src\rfsd.vcxproj", '/nologo', '/v:m', '/p:Configuration=Release', '/p:Platform=x64', '/p:SignMode=Off', "/p:OutDir=$t\pilote\", "/p:IntDir=$t\pilote\obj\")
