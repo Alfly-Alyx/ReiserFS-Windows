@@ -79,6 +79,15 @@ reiserfs_filsys_t reiserfs_open(const char *filename, int flags,
 		return NULL;
 	}
 
+#ifdef _WIN32
+	/* an old super block on a RAID member, for instance: never touch it */
+	if (win_holds_other(fd)) {
+		*error = REISERFS_ET_BAD_MAGIC;
+		close(fd);
+		return NULL;
+	}
+#endif
+
 	fs = getmem(sizeof(*fs));
 	fs->fs_dev = fd;
 	fs->fs_vp = vp;

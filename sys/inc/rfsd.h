@@ -1356,6 +1356,12 @@ RfsdExceptionHandler (IN PRFSD_IRP_CONTEXT IrpContext);
 // Rfsd.c
 //
 
+// 1: the volume belongs to RAID, LVM, LUKS or another file system, 0: no, -1: not known
+int
+RfsdBelongsToOther(
+        IN PDEVICE_OBJECT Volume
+        );
+
 PRFSD_SUPER_BLOCK
 RfsdLoadSuper(
         IN PRFSD_VCB Vcb,

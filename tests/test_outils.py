@@ -2,6 +2,8 @@
 Usage : python -I test_outils.py DOSSIER_DES_OUTILS DOSSIER_DE_TRAVAIL [IMAGE_REISERFS]
 Chaque resultat est relu par lire_image.py, qui ne partage aucun code avec les outils."""
 import ctypes, os, random, re, shutil, struct, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from marques import marques
 
 tools, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 real = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else None
@@ -58,6 +60,19 @@ blank('non.img', 40 << 20)
 code, _ = run('mkreiserfs', 'non.img', answer='n\n')
 check('sans confirmation, rien n est ecrit', code != 0 and not any(open('non.img', 'rb').read()))
 os.remove('non.img')
+
+print('[disques donnes a autre chose]')
+blank('autre.img', 40 << 20)
+run('mkreiserfs', '-f', '-f', 'autre.img')
+good = open('autre.img', 'rb').read()
+for name, offset, mark in marques(len(good)):
+    data = good[:offset] + mark + good[offset + len(mark):]
+    open('autre.img', 'wb').write(data)
+    codes = [run('reiserfsck', mode, '--yes', 'autre.img')[0] for mode in ('--check', '--fix-fixable', '--rebuild-sb', '--rebuild-tree')]
+    check(name + ' : reiserfsck refuse, image identique', codes == [8] * 4 and open('autre.img', 'rb').read() == data, str(codes))
+    code, _ = run('mkreiserfs', '-f', '-f', 'autre.img')
+    check(name + ' : formater expres reste possible', code == 0 and run('reiserfsck', '--check', '--yes', 'autre.img')[0] == 0)
+os.remove('autre.img')
 
 def pending(image):
     """Imite un arrachage : la racine n'est plus bonne que dans le journal, pas encore recopiee en place."""

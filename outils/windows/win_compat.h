@@ -61,6 +61,8 @@ int win_write(int fd, const void *buffer, unsigned size);
 __int64 win_lseek(int fd, __int64 offset, int from);
 int win_fsync(int fd);
 extern int win_never_write;
+int win_holds_other(int fd);
+void win_clear_raid(int fd);
 #define stat win_stat
 #define fstat win_fstat
 #define open win_open

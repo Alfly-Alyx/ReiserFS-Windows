@@ -3,6 +3,8 @@ Les images d'autres systemes de fichiers passees en plus doivent rester identiqu
 Usage : python -I test_urfsd.py DOSSIER_DES_OUTILS [IMAGE...]"""
 import ctypes, hashlib, os, struct, subprocess, sys, tempfile
 from ctypes import wintypes as w
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from marques import marques, raid
 
 class String(ctypes.Structure):
     _fields_ = [('table', ctypes.c_void_p), ('reserved', ctypes.c_void_p), ('text', ctypes.c_wchar_p)]
@@ -46,6 +48,7 @@ def chkdsk(path, fix):
 def digest(path):
     with open(path, 'rb') as f:
         return hashlib.file_digest(f, 'sha256').digest()
+tempfile._RandomNameSequence.characters = 'abcdefghijklmnopqrstuvwxyz'      # la DLL refuse '_' dans un nom
 with tempfile.TemporaryDirectory(dir=os.path.abspath(sys.argv[1]), prefix='img') as folder:
     folder = os.path.join(folder, 'x')
     os.mkdir(folder)
@@ -56,10 +59,10 @@ with tempfile.TemporaryDirectory(dir=os.path.abspath(sys.argv[1]), prefix='img')
     with open(real, 'rb') as f:
         good = f.read()
     samples = {'vide': bytes(1 << 20), 'hasard': os.urandom(1 << 20), 'trop petit': good[:65536 + 512], 'coupe': good[:32 << 20]}
-    for name, offset, mark in (('NTFS', 3, b'NTFS    '), ('exFAT', 3, b'EXFAT   '), ('ReFS', 3, b'ReFS'), ('BitLocker', 3, b'-FVE-FS-'),
-                               ('FAT16', 54, b'FAT16   '), ('FAT32', 82, b'FAT32   '), ('XFS', 0, b'XFSB'), ('ext', 1080, b'\x53\xef'),
-                               ('ISO', 32769, b'CD001'), ('LUKS', 0, b'LUKS\xba\xbe'), ('LVM', 512, b'LABELONE'), ('swap', 4086, b'SWAPSPACE2')):
+    for name, offset, mark in marques(len(good)):
         samples[name + ' avec une ancienne marque ReiserFS'] = good[:offset] + mark + good[offset + len(mark):]
+    # Un morceau de RAID recopie ailleurs, dans un fichier par exemple, ne dit rien du volume
+    moved = good[:len(good) - 65536] + raid(4096, 1) + good[len(good) - 65536 + 152:]
     paths = []
     for i, (name, data) in enumerate(samples.items()):
         paths.append((name, os.path.join(folder, '%d.img' % i)))
@@ -74,6 +77,9 @@ with tempfile.TemporaryDirectory(dir=os.path.abspath(sys.argv[1]), prefix='img')
     before = digest(real)
     check('ChkdskEx ReiserFS fix=0 : sain, image identique', chkdsk(real, 0) == (True, 0, 0) and digest(real) == before)
     check('ChkdskEx ReiserFS fix=1 : sain, image identique', chkdsk(real, 1) == (True, 0, 0) and digest(real) == before)
+    with open(real, 'wb') as f:
+        f.write(moved)
+    check('ChkdskEx ReiserFS, marque de RAID hors de sa place : sain', chkdsk(real, 0) == (True, 0, 0))
     # Un nombre de blocs libres faux : signale, puis corrige une fois
     count = os.path.join(folder, 'compte.img')
     with open(count, 'wb') as f:

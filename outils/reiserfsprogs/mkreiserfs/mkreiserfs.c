@@ -807,6 +807,9 @@ int main(int argc, char **argv)
 	}
 
 	invalidate_other_formats(fs->fs_dev);
+#ifdef _WIN32
+	win_clear_raid(fs->fs_dev);
+#endif
 	zero_journal(fs);
 
 	/* The super block goes last: an interrupted format must not look valid. */

@@ -13,6 +13,7 @@
 #include <windows.h>
 #undef timeval
 #include <winioctl.h>
+#include "../../sys/inc/rfsother.h"
 
 #define FIRST_FD 100
 #define MAX_FD 64
@@ -455,4 +456,51 @@ unsigned long count_blocks(const char *filename, int blocksize)
 	if (blocks > 0xffffffffULL)
 		die("count_blocks: volume too large");
 	return (unsigned long)blocks;
+}
+
+static int read_other(void *context, unsigned __int64 offset, unsigned char *page)
+{
+	int fd = *(int *)context;
+
+	return win_lseek(fd, offset, SEEK_SET) == (__s64)offset && win_read(fd, page, PAGE) == PAGE;
+}
+
+/*
+ * Un ancien superbloc ReiserFS peut rester sur un disque donne depuis a un RAID, a LVM, a LUKS ou a un autre
+ * systeme de fichiers. Le reparer detruirait ce qui s'y trouve. Rend 0 si rien de tel n'est la.
+ */
+int win_holds_other(int fd)
+{
+	unsigned char page[PAGE];
+	struct win_stat st;
+	int other = win_fstat(fd, &st) ? -1 : RfsdHoldsOther(read_other, &fd, st.st_size, page);
+
+	win_lseek(fd, 0, SEEK_SET);
+	if (other > 0)
+		fprintf(stderr, "Ce volume appartient a un RAID, a LVM, a LUKS ou a un autre systeme de fichiers : refuse, rien n'a ete ecrit.\n"
+			"This volume belongs to a RAID array, LVM, LUKS or another file system: refused, nothing was written.\n");
+	else if (other < 0)
+		fprintf(stderr, "Le debut ou la fin du volume est illisible : copier d'abord le disque, puis reparer la copie. Rien n'a ete ecrit.\n"
+			"The beginning or the end of the volume cannot be read: copy the disk first, then repair the copy. Nothing was written.\n");
+	return other;
+}
+
+/* mkreiserfs efface deja le debut ; la marque d'un ancien RAID peut aussi etre a la fin. */
+void win_clear_raid(int fd)
+{
+	unsigned char page[PAGE];
+	struct win_stat st;
+	unsigned __int64 offset;
+	int i;
+
+	if (win_fstat(fd, &st))
+		return;
+	for (i = 0; i < 2; i++) {
+		offset = RfsdRaidOffset(st.st_size, i);
+		if (!offset || !read_other(&fd, offset, page) || !RfsdIsRaid(page, offset))
+			continue;
+		memset(page, 0, PAGE);
+		if (win_lseek(fd, offset, SEEK_SET) != (__s64)offset || win_write(fd, page, PAGE) != PAGE)
+			fprintf(stderr, "L'ancienne marque de RAID n'a pas pu etre effacee / the old RAID mark could not be cleared.\n");
+	}
 }
