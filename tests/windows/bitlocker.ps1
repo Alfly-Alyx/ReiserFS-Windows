@@ -15,16 +15,16 @@ function Trace($nom) {
     "bp ntdll!NtFsControlFile+0x14 `".printf \`"FSCTL %x : %x\\n\`", poi(@rsp+30)&0xffffffff, @eax; gc`"", "bp ntdll!NtDeviceIoControlFile+0x14 `".printf \`"IOCTL %x : %x\\n\`", poi(@rsp+30)&0xffffffff, @eax; gc`"", 'g' | Set-Content "$t\trace.cmd" -Encoding ASCII
     $k = Start-Process "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" -PassThru -WindowStyle Hidden -ArgumentList "-G -logo $t\trace.txt -p $($p.Id) -cf $t\trace.cmd"
     Start-Sleep 6; $c = Ferme; Start-Sleep 1; Stop-Process -Id $p.Id -Force; if (-not $k.WaitForExit(5000)) { $k.Kill() }
-    Note "         trace, $nom : $c"; Get-Content "$t\trace.txt" | Where-Object { $_ -match 'FSCTL|IOCTL|rror' } | Select-Object -Last 60 | ForEach-Object { Note "           $_" }
+    Note "         trace, $nom : $c"; Get-Content "$t\trace.txt" | Where-Object { $_ -match '^(FSCTL|IOCTL)' -and $_ -notmatch ' (2d148c|2d1480|45561088|45561083|455610d4|4d0008|6d0008|390400) ' } | Select-Object -First 60 | ForEach-Object { Note "           $_" }
     $c
 }
 function Lit($n, $position, $longueur) { $h = [IO.File]::Open("\\.\PhysicalDrive$n", 'Open', 'Read', 'ReadWrite'); $b = New-Object byte[] $longueur; $null = $h.Seek($position, 'Begin'); $null = $h.Read($b, 0, $longueur); $h.Dispose(); , $b }
 # Combien de blocs des zones de BitLocker sont marques occupes dans les bitmaps de ReiserFS
 function Reserves { python -I "$here\reserves.py" @zones 2>&1 | Out-String }
 function Remplit($quoi) {
-    $n = 0; $null = New-Item -ItemType Directory "${r}plein"; $e = ''; $zero = New-Object byte[] 900000
-    while ($n -lt 400) { try { $b = [Miroir]::Contenu($n); $h = [IO.File]::Create("${r}plein\p$n"); try { $h.Write($b, 0, $b.Length); $h.Write($zero, 0, 900000) } finally { $h.Dispose() }; $n++; if ($n % 40 -eq 0) { Note "         $n fichiers" } } catch { $e = "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })"; break } }
-    $faux = 0; for ($i = 0; $i -lt $n; $i++) { $a = [IO.File]::ReadAllBytes("${r}plein\p$i"); $b = [Miroir]::Contenu($i); if ($a.Length -ne $b.Length + 900000 -or [Convert]::ToBase64String($a, 0, $b.Length) -ne [Convert]::ToBase64String($b)) { $faux++ } }
+    $n = 0; $null = New-Item -ItemType Directory "${r}plein"; $e = ''; $zero = New-Object byte[] 4000000
+    while ($n -lt 400) { try { $b = [Miroir]::Contenu($n); $h = [IO.File]::Create("${r}plein\p$n"); try { $h.Write($b, 0, $b.Length); $h.Write($zero, 0, 4000000) } finally { $h.Dispose() }; $n++; if ($n % 20 -eq 0) { Note "         $n fichiers" } } catch { $e = "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })"; break } }
+    $faux = 0; for ($i = 0; $i -lt $n; $i++) { $a = [IO.File]::ReadAllBytes("${r}plein\p$i"); $b = [Miroir]::Contenu($i); if ($a.Length -ne $b.Length + 4000000 -or [Convert]::ToBase64String($a, 0, $b.Length) -ne [Convert]::ToBase64String($b)) { $faux++ } }
     Verifie "$quoi : volume rempli, tout se relit" ($n -gt 50 -and $faux -eq 0 -and $e -like '*space*') "$n fichiers, $faux faux, $e"; Note "         $n fichiers, puis : $e"
     Remove-Item "${r}plein" -Recurse -Force
 }
