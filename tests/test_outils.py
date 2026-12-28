@@ -42,7 +42,7 @@ open('journal.txt', 'w').close()
 print('[formatage]')
 for size, fill in ((40 << 20, 0), (200 << 20, 0xA5), (5 << 30, 0)):
     blank('neuf.img', size, fill)
-    code, _ = run('mkreiserfs', '-f', '-f', '-l', 'essai', 'neuf.img')
+    code, _ = run('mkreiserfs', '-f', '-f', '-q', '-l', 'essai', 'neuf.img')
     check('formater %d Mio' % (size >> 20), code == 0, 'code %d' % code)
     code, text = run('reiserfsck', '--check', 'neuf.img')
     check('reiserfsck --check', code == 0 and 'No corruptions found' in text, 'code %d' % code)
