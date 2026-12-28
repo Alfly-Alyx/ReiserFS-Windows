@@ -27,8 +27,8 @@ typedef struct { unsigned __int64 Start, End; } RFSD_FVE_AREA;      /* In bytes 
  */
 static int RfsdFindFveAreas(RFSD_OTHER_READ *Read, void *Context, unsigned __int64 Size, unsigned char *Page, RFSD_FVE_AREA *Areas)
 {
-    unsigned __int64 First;
-    int i, At;
+    unsigned __int64 Start, End;
+    int i, j, At, Copies = 0;
 
     if (!Read(Context, 0, Page)) {
         return -1;
@@ -44,18 +44,38 @@ static int RfsdFindFveAreas(RFSD_OTHER_READ *Read, void *Context, unsigned __int
         Areas[i].Start = RfsdOtherNumber(Page + At + 8 * i, 8);
         Areas[i].End = Areas[i].Start + RFSD_FVE_LENGTH;
     }
-    First = Areas[0].Start;
-    if (First == 0 || First % RFSD_OTHER_PAGE || First >= Size || !Read(Context, First, Page) ||
-        !RfsdOtherSame(Page, "-FVE-FS-", 8) || Page[10] != 2) {
-        return -1;                                          /* Of Windows Vista, or not known */
-    }
-    Areas[3].Start = RfsdOtherNumber(Page + 56, 8);
-    Areas[3].End = Areas[3].Start + RfsdOtherNumber(Page + 28, 4) * 512;
 
-    for (i = 0; i < RFSD_FVE_AREAS; i++) {
-        if (Areas[i].Start == 0 || Areas[i].Start >= Areas[i].End || Areas[i].End > Size) {
+    /*
+     * Each of the three places starts with a copy of the same block, which gives the fourth one:
+     * right after the first place on a small volume, much further on a big one.  The copies that
+     * can be read must agree with each other and with the partition.
+     */
+    for (i = 0; i < 3; i++) {
+        if (Areas[i].Start == 0 || Areas[i].Start % RFSD_OTHER_PAGE || Areas[i].Start >= Size || Areas[i].End > Size) {
             return -1;
         }
+        if (!Read(Context, Areas[i].Start, Page) || !RfsdOtherSame(Page, "-FVE-FS-", 8)) {
+            continue;
+        }
+        if (Page[10] != 2) {
+            return -1;                                      /* Of Windows Vista, or not known */
+        }
+        for (j = 0; j < 3; j++) {
+            if (RfsdOtherNumber(Page + 32 + 8 * j, 8) != Areas[j].Start) {
+                return -1;
+            }
+        }
+        Start = RfsdOtherNumber(Page + 56, 8);
+        End = Start + RfsdOtherNumber(Page + 28, 4) * 512;
+        if (Start == 0 || Start >= End || End > Size || (Copies > 0 && (Start != Areas[3].Start || End != Areas[3].End))) {
+            return -1;
+        }
+        Areas[3].Start = Start;
+        Areas[3].End = End;
+        Copies++;
+    }
+    if (Copies == 0) {
+        return -1;
     }
     return RFSD_FVE_AREAS;
 }
