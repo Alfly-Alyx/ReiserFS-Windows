@@ -319,6 +319,7 @@ $n = 0
 foreach ($v in [regex]::Matches($nsi, '"\$\{VERIFS\}\\ReiserFS" "(Optimize\w+)" "([^"]*)"')) { Set-ItemProperty $cle $v.Groups[1].Value $v.Groups[2].Value.Replace('$INSTDIR', $prog); $n++ }
 Verifie 'inscription lue dans l''installateur' ($n -eq 5 -and $marques -like '65588:*') "$n $marques"
 
+if ($env:ETAPE -notin 'chiffre', 'arrachage', 'bitlocker') {
 $r = Rattache $d; $x = $r.Substring(0, 2)
 $o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
 $o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie 'chkdsk /F /X : volume sain' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
@@ -334,6 +335,7 @@ $o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk signale l''erreur' ($LASTEXITCODE
 $o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie 'chkdsk /F /X la corrige' ($LASTEXITCODE -eq 1) "$LASTEXITCODE $o"
 Detache $d
 Fsck $d 'corrige par chkdsk'
+}
 
 if ($env:ETAPE -eq 'abime') { . "$here\abime.ps1" }
 if ($env:ETAPE -eq 'autres') { . "$here\autres.ps1" }

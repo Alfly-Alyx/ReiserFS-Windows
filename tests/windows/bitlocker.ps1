@@ -8,12 +8,22 @@ function Diskpart($lignes) { [IO.File]::WriteAllText($dp, ($lignes -join "`r`n")
 function Verrou { "$((Get-BitLockerVolume $x -ErrorAction SilentlyContinue).LockStatus)" }
 function Ouvre($volume) { Unlock-BitLocker $x -Password $secret -ErrorAction Continue | Out-Null; Start-Sleep 2; if ((Verrou) -eq 'Unlocked') { 0 } else { 1 } }
 function Ferme { Lock-BitLocker $x -ForceDismount -ErrorAction Continue | Out-Null; Start-Sleep 1; if ((Verrou) -eq 'Locked') { 0 } else { 1 } }
+# Les demandes que BitLocker envoie pendant un verrouillage, et leurs reponses, vues par le debogueur de Windows
+function Trace($nom) {
+    $p = Get-Process WmiPrvSE -ErrorAction SilentlyContinue | Where-Object { $_.Modules.ModuleName -contains 'fveapi.dll' } | Select-Object -First 1
+    if (-not $p) { Note '         trace : BitLocker introuvable'; return Ferme }
+    "bp ntdll!NtFsControlFile+0x14 `".printf \`"FSCTL %x : %x\\n\`", poi(@rsp+30)&0xffffffff, @eax; gc`"", "bp ntdll!NtDeviceIoControlFile+0x14 `".printf \`"IOCTL %x : %x\\n\`", poi(@rsp+30)&0xffffffff, @eax; gc`"", 'g' | Set-Content "$t\trace.cmd" -Encoding ASCII
+    $k = Start-Process "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" -PassThru -WindowStyle Hidden -ArgumentList "-G -logo $t\trace.txt -p $($p.Id) -cf $t\trace.cmd"
+    Start-Sleep 6; $c = Ferme; Start-Sleep 1; Stop-Process -Id $p.Id -Force; if (-not $k.WaitForExit(5000)) { $k.Kill() }
+    Note "         trace, $nom : $c"; Get-Content "$t\trace.txt" | Where-Object { $_ -match 'FSCTL|IOCTL|rror' } | Select-Object -Last 60 | ForEach-Object { Note "           $_" }
+    $c
+}
 function Lit($n, $position, $longueur) { $h = [IO.File]::Open("\\.\PhysicalDrive$n", 'Open', 'Read', 'ReadWrite'); $b = New-Object byte[] $longueur; $null = $h.Seek($position, 'Begin'); $null = $h.Read($b, 0, $longueur); $h.Dispose(); , $b }
 # Combien de blocs des zones de BitLocker sont marques occupes dans les bitmaps de ReiserFS
 function Reserves { python -I "$here\reserves.py" @zones 2>&1 | Out-String }
 function Remplit($quoi) {
     $n = 0; $null = New-Item -ItemType Directory "${r}plein"; $e = ''; $zero = New-Object byte[] 900000
-    while ($n -lt 400) { try { $b = [Miroir]::Contenu($n); $h = [IO.File]::Create("${r}plein\p$n"); try { $h.Write($b, 0, $b.Length); $h.Write($zero, 0, 900000) } finally { $h.Dispose() }; $n++ } catch { $e = "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })"; break } }
+    while ($n -lt 400) { try { $b = [Miroir]::Contenu($n); $h = [IO.File]::Create("${r}plein\p$n"); try { $h.Write($b, 0, $b.Length); $h.Write($zero, 0, 900000) } finally { $h.Dispose() }; $n++; if ($n % 40 -eq 0) { Note "         $n fichiers" } } catch { $e = "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })"; break } }
     $faux = 0; for ($i = 0; $i -lt $n; $i++) { $a = [IO.File]::ReadAllBytes("${r}plein\p$i"); $b = [Miroir]::Contenu($i); if ($a.Length -ne $b.Length + 900000 -or [Convert]::ToBase64String($a, 0, $b.Length) -ne [Convert]::ToBase64String($b)) { $faux++ } }
     Verifie "$quoi : volume rempli, tout se relit" ($n -gt 50 -and $faux -eq 0 -and $e -like '*space*') "$n fichiers, $faux faux, $e"; Note "         $n fichiers, puis : $e"
     Remove-Item "${r}plein" -Recurse -Force
@@ -36,12 +46,14 @@ function Chiffre($d, $mo) {
 $d = "$t\bit.vhdx"; $dp = "$t\dp.txt"
 $s = Chiffre $d 400; Verifie 'volume chiffre par BitLocker' ($s -like 'FullyEncrypted*') $s
 if ($s -like 'FullyEncrypted*') {
-    $c = Ferme; Verifie 'verrouille' ($c -eq 0) (Verrou)
+    $c = Trace 'NTFS'; Verifie 'verrouille' ($c -eq 0) (Verrou)
     $avant = [Convert]::ToBase64String((Lit $numero $debut 1048576))
     $s = [Vol]::Systeme($r); Verifie 'verrouille : pas monte' ($s -notlike '*RFSD*') $s
-    $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Verifie 'verrouille : formatage refuse' ($LASTEXITCODE -ne 0) $o
+    $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Note $o; Verifie 'verrouille : formatage refuse' ($LASTEXITCODE -gt 0) "$LASTEXITCODE $o"
     Verifie 'verrouille : rien n''est ecrit' ([Convert]::ToBase64String((Lit $numero $debut 1048576)) -eq $avant)
 
+    $null = Ouvre $x; $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); $s = [Vol]::Systeme($r)
+    $c = Trace 'ReiserFS'; Verifie 'ReiserFS : verrouille' ($c -eq 0) "$s, $c"
     Parcours 'BitLocker' $x
 
     $null = Ouvre $x
