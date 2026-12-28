@@ -52,10 +52,25 @@ if ($s -like 'FullyEncrypted*') {
 }
 Dismount-DiskImage $d | Out-Null
 
-# BitLocker To Go, celui des cles USB : BitLocker le choisit pour un volume FAT32. Sa quatrieme zone fait plusieurs Mo
+# BitLocker To Go, celui des cles USB : demande a BitLocker directement, avec sa partition FAT32 de lecture. Sa quatrieme
+# zone fait plusieurs Mo. Server 2025 le refuse.
+function ToGo($d, $mo) {
+    $null = Diskpart "create vdisk file=$d maximum=$mo type=expandable", 'attach vdisk', 'create partition primary', 'format fs=exfat quick', 'assign letter=V'
+    $v = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncryption Win32_EncryptableVolume | Where-Object DriveLetter -eq $x
+    $etapes = @(('PrepareVolume', @{ DiscoveryVolumeType = 'FAT32'; ForceEncryptionType = [uint32]0 }),
+        ('ProtectKeyWithPassphrase', @{ FriendlyName = 'essai'; PassPhrase = (New-Object Net.NetworkCredential '', $secret).Password }),
+        ('Encrypt', @{ EncryptionMethod = [uint32]6; EncryptionFlags = [uint32]1 }))
+    foreach ($e in $etapes) {
+        $k = (Invoke-CimMethod -InputObject $v -MethodName $e[0] -Arguments $e[1]).ReturnValue
+        if ($k) { return '{0} : {1:x}' -f $e[0], $k }
+    }
+    for ($i = 0; $i -lt 60; $i++) { $s = "$((Get-BitLockerVolume $x -ErrorAction SilentlyContinue).VolumeStatus)"; if ($s -like 'FullyEncrypted*') { Zones $d; break }; Start-Sleep 2 }
+    $s
+}
 Note '[bitlocker] BitLocker To Go'
-$d = "$t\togo.vhdx"; $s = Chiffre $d 400 'fat32'; Note "         $s"
+$d = "$t\togo.vhdx"; $s = ToGo $d 256; Note "         $s"
 $b = if ($s -like 'FullyEncrypted*') { Lit $numero $debut 4096 } else { New-Object byte[] 4096 }
+if ([Text.Encoding]::ASCII.GetString($b, 3, 8) -eq 'MSWIN4.1') { Verifie 'To Go : reconnu a sa marque' ([BitConverter]::ToString($b, 424, 4) -eq '3B-D6-67-49') ([BitConverter]::ToString($b, 424, 16)) }
 if ([BitConverter]::ToString($b, 424, 4) -ne '3B-D6-67-49') { Note '         cette machine ne cree pas de volume BitLocker To Go : rien d''essaye' }
 else {
     $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); $k = $LASTEXITCODE; Note "         mkreiserfs : $k $o"
