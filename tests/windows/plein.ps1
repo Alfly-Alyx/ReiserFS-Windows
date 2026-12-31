@@ -52,7 +52,7 @@ if ($s -like 'FullyEncrypted*') {
     Essaie 'protection suspendue' { Suspend-BitLocker $x -ErrorAction Stop | Out-Null }; Etape 'protection suspendue'
     Essaie 'protection reprise' { Resume-BitLocker $x -ErrorAction Stop | Out-Null }; Etape 'protection reprise'
     Essaie 'dechiffrement demande' { Disable-BitLocker $x -ErrorAction Stop | Out-Null }
-    for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ($i % 5 -eq 0) { Note "         $($s.VolumeStatus) $($s.EncryptionPercentage) %, fichiers de BitLocker : '$(Fve)'" }; if ("$($s.VolumeStatus)" -eq 'FullyDecrypted') { break }; Start-Sleep 2 }
+    for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ($i % 5 -eq 0) { Note "         $($s.VolumeStatus) $($s.EncryptionPercentage) %, fichiers de BitLocker : '$(Fve)'" }; if ("$($s.VolumeStatus)" -eq 'FullyDecrypted' -or ($i -ge 10 -and "$($s.VolumeStatus)" -like 'FullyEncrypted*')) { break }; Start-Sleep 2 }
     Note "         $($s.VolumeStatus), fichiers de BitLocker : '$(Fve)'"
     $c = [Plein]::Relit("${r}plein\"); Verifie 'dechiffrement : tout se relit' ($c -like '0 faux et 0 illisibles*') $c
     if ("$($s.VolumeStatus)" -eq 'FullyDecrypted') {

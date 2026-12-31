@@ -25,7 +25,7 @@ public static class Luks {
   // Volumes ouverts, d'apres le driver ; "erreur 1314" : droit absent
   public static string Liste() { using (var h = CreateFileW(@"\\.\Rfsd", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { var b = new byte[300 * 26]; int n;
     if (h.IsInvalid || !DeviceIoControl(h, 0x222F10, null, 0, b, b.Length, out n, IntPtr.Zero)) return "erreur " + Marshal.GetLastWin32Error(); Ouverts.Clear();
-    for (int i = 0; i + 300 <= n; i += 300) Ouverts.Add(BitConverter.ToUInt32(b, i) + "|" + Encoding.ASCII.GetString(b, i + 260, 40).TrimEnd('\0') + "|" + Encoding.Unicode.GetString(b, i + 132, 128).TrimEnd('\0')); return (n / 300).ToString(); } }
+    for (int i = 0; i + 300 <= n; i += 300) Ouverts.Add(BitConverter.ToUInt32(b, i) + "|" + Encoding.ASCII.GetString(b, i + 260, 40).TrimEnd('\0') + "|" + Encoding.Unicode.GetString(b, i + 132, 128).Split('\0')[0]); return (n / 300).ToString(); } }
   public static List<string> Ouverts = new List<string>();
   // Empreinte d'une partie du disque, telle qu'elle est ecrite
   public static string Brut(int disque, int partition, long debut, long taille) { using (var h = CreateFileW(@"\\?\GLOBALROOT\Device\Harddisk" + disque + @"\Partition" + partition, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
