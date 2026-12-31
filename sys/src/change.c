@@ -2542,7 +2542,7 @@ RfsdResize (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, IN PFILE_OBJECT Fi
         return STATUS_DEVICE_BUSY;
     }
     // BitLocker keeps its places in the partition, and leaves in clear what is written in added room
-    if (Vcb->FveCount > 0) {
+    if (RfsdIsUnderBitLocker(Vcb)) {
         return STATUS_NOT_SUPPORTED;
     }
     Status = RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &Length, &Size);
@@ -2728,8 +2728,9 @@ RfsdCanResize (IN PRFSD_VCB Vcb)
 
     return !FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED | VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING) &&
            !Vcb->GroupFailed && !Vcb->Damaged && Vcb->SuperBlock->s_fs_state == 0 &&
-           Vcb->FveCount == 0 && !Vcb->ShrinkTo &&
-           Vcb->Vpb->RealDevice->DriverObject != RfsdGlobal->DriverObject;      // Not inside LUKS or LVM
+           !Vcb->ShrinkTo &&
+           Vcb->Vpb->RealDevice->DriverObject != RfsdGlobal->DriverObject &&    // Not inside LUKS or LVM
+           !RfsdIsUnderBitLocker(Vcb);
 }
 
 /*
