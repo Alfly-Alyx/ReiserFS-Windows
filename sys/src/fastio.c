@@ -366,7 +366,7 @@ RfsdFastIoQueryStandardInfo (
 
             Buffer->AllocationSize.QuadPart = AllocationSize;
             Buffer->EndOfFile.QuadPart = FileSize;
-            Buffer->NumberOfLinks = Fcb->Inode->i_links_count;
+            Buffer->NumberOfLinks = IsDirectory(Fcb) ? 1 : Fcb->Inode->i_links_count;     // Unix counts its subdirectories
             
             if (IsFlagOn(Fcb->Vcb->Flags, VCB_READ_ONLY)) {
                 Buffer->DeletePending = FALSE;
