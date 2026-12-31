@@ -44,6 +44,7 @@ State of the 0.28 test version. To be read before installing. The details are in
 - On an internal disk, creating and deleting many small files is not slower than with NTFS. In the last measurement, 2,144 created per second against 1,120 with NTFS and 446 with FAT32. All these speeds come from virtual disks under Windows Server 2022; a real disk will give others.
 - When the disk refuses to write the journal, or on an internal disk the contents of small files, the volume becomes read-only until it is mounted again, and the last names, sizes and deletions are lost. Windows says so.
 - The message "Delayed Write Failed" may not name the file that was lost. The name is in the System log, event 50. Seen under Windows Server 2022.
+- When a disk refuses to write, every loss is announced, but not always file by file: when only the names could not be written, one event speaks for the whole volume. A file can also be announced twice, by Windows (event 141) and by the driver (event 50). This is kept on purpose: two messages are better than a silent loss.
 
 ## Windows functions
 

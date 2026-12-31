@@ -44,6 +44,7 @@
 - Sur un disque interne, créer et supprimer beaucoup de petits fichiers ne va pas moins vite qu'avec NTFS. À la dernière mesure, 2 144 créés par seconde contre 1 120 avec NTFS et 446 avec FAT32. Toutes ces vitesses viennent de disques virtuels sous Windows Server 2022 ; un vrai disque en donnera d'autres.
 - Quand le disque refuse d'écrire le journal, ou sur un disque interne le contenu de petits fichiers, le volume passe en lecture seule jusqu'au montage suivant, et les derniers noms, tailles et suppressions sont perdus. Windows le dit.
 - Le message « Échec de l'écriture différée » peut ne pas nommer le fichier perdu. Son nom est dans le journal Système, événement 50. Vu sous Windows Server 2022.
+- Quand un disque refuse d'écrire, chaque perte est annoncée, mais pas toujours fichier par fichier : quand seuls les noms n'ont pas pu être écrits, un événement vaut pour tout le volume. Un fichier peut aussi être annoncé deux fois, par Windows (événement 141) et par le driver (événement 50). C'est gardé exprès : mieux vaut deux messages qu'une perte silencieuse.
 
 ## Fonctions de Windows
 
