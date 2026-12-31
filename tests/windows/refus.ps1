@@ -44,7 +44,9 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, 
     if ($quoi -eq 'contenu') {
         $z = New-Object byte[] 12MB; for ($i = 0; $i -lt $z.Length; $i += 1000) { $z[$i] = 90 }
         foreach ($q in @('ajout', 100000), @('trous', 10MB)) {
-            $m = ''; $f = New-Object IO.FileStream "${r}$($q[0])", 'Open', 'ReadWrite', 'ReadWrite', 1, 'WriteThrough'
+            # NTFS peut demonter lui-meme un volume dont le disque refuse tout : le temoin s'arrete alors la
+            $m = ''; $f = try { New-Object IO.FileStream "${r}$($q[0])", 'Open', 'ReadWrite', 'ReadWrite', 1, 'WriteThrough' } catch { Note "         $($q[0]) : ouverture $_"; $null }
+            if (-not $f) { Verifie "$cas : $($q[0]) s'ouvre" ($mode -eq 'NTFS'); continue }
             try { $null = $f.Seek($q[1], 'Begin'); $f.Write($z, 0, $z.Length) } catch { $m = "$($_.Exception.InnerException.Message)" }; try { $f.Dispose() } catch { }
             $l = (Get-Item "${r}$($q[0])").Length; Note "         $($q[0]) : '$m', taille $l"
             if ($m -and $mode -ne 'NTFS') {
