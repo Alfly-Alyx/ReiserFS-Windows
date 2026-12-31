@@ -109,6 +109,7 @@ Refuse 'deplacer un dossier dans lui-meme' { [IO.Directory]::Move("${r}autre", "
 
 Note '[ecriture] deux noms du meme fichier'
 $o = Lance 'cmd.exe' @('/c', "mklink /H ${r}second ${r}UN.txt")
+Verifie 'un dossier plein de dossiers a un seul lien, comme sous NTFS' ([Vol]::Identite("${r}") -like '1 lie*') ([Vol]::Identite("${r}"))
 Verifie 'mklink /H' ([Vol]::Identite("${r}second") -like '2 liens*') "$o $([Vol]::Identite("${r}second"))"
 Essaie 'ce qui est ecrit par un nom se lit par l''autre' { [IO.File]::WriteAllText("${r}second", 'par le second'); if ([IO.File]::ReadAllText("${r}UN.txt") -ne 'par le second') { throw [IO.File]::ReadAllText("${r}UN.txt") } }
 Essaie 'supprimer un nom garde l''autre' { [IO.File]::Delete("${r}UN.txt"); if ([IO.File]::ReadAllText("${r}second") -ne 'par le second') { throw 'contenu' } }
@@ -184,7 +185,7 @@ Verifie 'fichier supprime puis refait aussitot : son nouveau contenu' ($faux.Cou
 Essaie 'un nom devient fichier, lien, dossier, puis lien' {
     $n = "${r}refaits\n"; [IO.File]::WriteAllText($n, 'fichier'); [IO.File]::Delete($n)
     $null = Lance 'cmd.exe' @('/c', "mklink $n ..\cible\f"); if ((Get-Item -LiteralPath $n -Force).LinkType -ne 'SymbolicLink') { throw 'pas un lien' }
-    [IO.File]::Delete($n); $null = [IO.Directory]::CreateDirectory($n); $g = Get-Item -LiteralPath $n -Force; if ($g.LinkType -or -not $g.PSIsContainer) { throw 'pas un dossier' }
+    [IO.File]::Delete($n); $null = [IO.Directory]::CreateDirectory($n); $g = Get-Item -LiteralPath $n -Force; if ($g.LinkType -or -not $g.PSIsContainer) { throw "pas un dossier : $($g.LinkType) $($g.Attributes)" }
     [IO.Directory]::Delete($n); $null = Lance 'cmd.exe' @('/c', "mklink $n ..\cible\plus-tard"); if ("$((Get-Item -LiteralPath $n -Force).Target)" -notlike '*plus-tard') { throw 'ancienne cible' }
 }
 $null = Lance 'cmd.exe' @('/c', "rd /s /q ${r}refaits")
