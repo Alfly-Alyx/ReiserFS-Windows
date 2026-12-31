@@ -852,6 +852,7 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
         }
     }
     Vcb->GroupCount = 0;
+    Vcb->NewFiles = FALSE;
     Vcb->GroupReleased = 0;
     Vcb->LoggedLength += Count + 2;
     Vcb->LoggedIdle = FALSE;
