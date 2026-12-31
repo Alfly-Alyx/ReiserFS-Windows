@@ -56,6 +56,25 @@ foreach ($tour in 1..8) {
 }
 Note "         $pendant arrachages pendant la reduction, $anciens anciennes tailles"; Verifie 'des arrachages pendant la reduction' ($pendant -ge 4) $pendant
 
+Note '[taille] courant coupe : copie du disque prise pendant la reduction'
+# Detacher un disque virtuel vide d'abord son cache ; une copie instantanee du lecteur qui le porte, non
+function Photo { $c = Invoke-CimMethod -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{ Volume = "$($f.Substring(0, 2))\"; Context = 'ClientAccessible' }
+    if ($c.ReturnValue) { throw "copie instantanee : $($c.ReturnValue)" }; Get-CimInstance Win32_ShadowCopy | Where-Object ID -eq $c.ShadowID }
+$vrai = $f; $au = 0
+foreach ($tour in 1..3) {
+    Taille ':700'; Get-ChildItem $r -Recurse -Force | Where-Object { -not $_.PSIsContainer } | Remove-Item -Force; Get-ChildItem $r -Directory | Remove-Item -Recurse -Force; Note "         $([Proto]::Remplit($r, 10, 50))"
+    $but = (Tailles)[1] + 30; [Proto]::Repos = 100 + 60 * $tour; [Proto]::Lance($x, $but); while ([Proto]::Etat -eq 'en cours' -and [Proto]::Etapes -lt 5) { Start-Sleep -Milliseconds 5 }
+    $a = [Proto]::Etapes; $photo = try { Photo } catch { "$_" }; $e = [Proto]::Etapes; $s = [Proto]::Etat; $q = [Proto]::Deplaces; if ($s -eq 'en cours') { $au++ }
+    [Proto]::Repos = 0; $null = [Proto]::Fini(30000); Note "         tour $tour : copie entre les etapes $a et $e, $q blocs deplaces, '$s', puis '$([Proto]::Etat)'"
+    Verifie "copie $tour : prise" ([bool]$photo.DeviceObject) "$photo"; if (-not $photo.DeviceObject) { continue }
+    Dismount-DiskImage $vrai | Out-Null; $f = "$t\photo.vhdx"
+    $null = Lance 'cmd.exe' @('/c', "copy /y /b $($photo.DeviceObject)$($vrai.Substring(2)) $f"); Remove-CimInstance $photo; Rebranche
+    $v = [Proto]::Volume($x); Verifie "copie $tour : l'ancienne taille ou la nouvelle" ($v -in 700, $but) $v; Note "         volume de $v Mo"; Controle "copie $tour" $v
+    Taille ":$but"; Verifie "copie $tour : repris et fini" ($code -eq 0) $code; Tout "copie $tour, repris" $but
+    Dismount-DiskImage $f | Out-Null; Remove-Item $f; $f = $vrai; Rebranche
+}
+Verifie 'des copies pendant la reduction' ($au -ge 2) $au
+
 Note '[taille] volume a reparer'
 # s_fs_state : reiserfsck a ete arrete pendant une reparation
 $o = python -I "$here\etat-fs.py" "\\.\$x" 1; Verifie 'volume marque a reparer' ($LASTEXITCODE -eq 0) $o; Attend

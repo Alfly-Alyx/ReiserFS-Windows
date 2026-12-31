@@ -105,7 +105,7 @@ foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
         Refuse "$($c.Nom) : renommer vers ce nom" { [IO.File]::Move("${r}autre", $p) }
         Refuse "$($c.Nom) : le renommer" { [IO.Directory]::Move($p, "${r}vole") }
         Refuse "$($c.Nom) : le supprimer" { [IO.Directory]::Delete($p, $true) }
-        $null = cmd.exe /c mklink /h $p "${r}autre" 2>&1; Verifie "$($c.Nom) : lien de ce nom refuse" ($LASTEXITCODE -ne 0)
+        $null = Lance 'cmd.exe' @('/c', "mklink /h $p ${r}autre"); Verifie "$($c.Nom) : lien de ce nom refuse" ($LASTEXITCODE -ne 0)
         Essaie "$($c.Nom) : ce nom reste permis ailleurs" { $null = New-Item -ItemType Directory "${r}attributs\.reiserfs_priv" -ErrorAction Stop; [IO.Directory]::Delete("${r}attributs\.reiserfs_priv") }
         [IO.File]::Delete("${r}autre")
         Essaie "$($c.Nom) : fichiers avec des attributs de Linux" {
