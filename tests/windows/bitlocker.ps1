@@ -101,15 +101,14 @@ if ($s -like 'FullyEncrypted*') {
     # Formatages par appel direct de la DLL, comme VolFormat : le volume reste chiffre
     foreach ($fois in 1..4) {
         Note "[formatage direct] fois $fois"
-        Direct "FAT32 a la place de ReiserFS, fois $fois" @('FAT32') 'FAT32'
         Direct "ReiserFS par FormatEx, fois $fois" @("$outils\urfsd.dll", 'FormatEx') '*RFSD*'; $c = Reserves; Verifie "FormatEx, fois $fois : zones reservees" ($c -like '50 sur 50*') $c
-        Direct "NTFS a la place de ReiserFS, fois $fois" @('NTFS') 'NTFS'
         Direct "ReiserFS par FormatVolume, fois $fois" @("$outils\urfsd.dll", 'FormatVolume') '*RFSD*'; $c = Reserves; Verifie "FormatVolume, fois $fois : zones reservees" ($c -like '50 sur 50*') $c
         Essaie "s'ecrit, fois $fois".Replace("'", ' ') { [IO.File]::WriteAllText("${r}apres", 'x') }
     }
     $c = Ferme; $null = Ouvre $x; Verifie 'formate par la DLL : verrouille, deverrouille, relu' ($c -eq 0 -and [IO.File]::ReadAllText("${r}apres") -eq 'x') $c
     $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie 'formate par la DLL : reiserfsck' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
-    # format.com, pour comparer
+    # Le formatage de Windows retire BitLocker lui-meme, par format.com comme par FormatEx de fmifs.dll : pour comparer
+    $null = Lance 'python' @('-I', "$here\direct.py", "\??\$x", 'FAT32'); Start-Sleep 3; Note "         apres fmifs : $([Vol]::Systeme($r)), $(Chiffrement)"
     $null = Lance 'format.com' @($x, '/FS:FAT32', '/Q', '/Y'); Start-Sleep 3; Note "         apres format.com : $([Vol]::Systeme($r)), $(Chiffrement)"
     $null = Ferme
 }
