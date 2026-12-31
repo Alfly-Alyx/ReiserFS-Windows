@@ -108,6 +108,7 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
         
         RtlZeroMemory(Buffer, Length);
         
+        EtudeNote(Irp, "info", FsInformationClass, 0);
         switch (FsInformationClass) {
 
         case FileFsVolumeInformation:
@@ -258,6 +259,8 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                 // Nor do the two processes behind Disk Management change the size of anything else (see change.c)
                 if (RfsdIsSizeTool(Irp) && RfsdCanResize(Vcb)) {
                     RtlCopyMemory(FsAttrInfo->FileSystemName, L"NTFS\0", 10);
+                    // vds.exe looks at these too, and refuses without a request to us
+                    FsAttrInfo->FileSystemAttributes |= FILE_UNICODE_ON_DISK | FILE_SUPPORTS_SPARSE_FILES;
                 }
 #endif
                 

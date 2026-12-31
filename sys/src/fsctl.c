@@ -610,6 +610,7 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
     case FSCTL_GET_VOLUME_BITMAP:
     case FSCTL_GET_NTFS_VOLUME_DATA:
     case FSCTL_GET_COMPRESSION:
+    case FSCTL_QUERY_PERSISTENT_VOLUME_STATE:
         Status = RfsdSizeRequest(IrpContext, FsControlCode);
         break;
 
