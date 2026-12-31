@@ -25,12 +25,13 @@ public static class Proto {
   static byte[] Octets(int g, int n) { var b = new byte[n]; new Random(g).NextBytes(b); return b; }
   static string Somme(byte[] b) { using (var s = SHA256.Create()) return Convert.ToBase64String(s.ComputeHash(b)); }
   public static void Fichier(string d, string nom, int g, int n) { var b = Octets(g, n); File.WriteAllBytes(d + nom, b); attendu[nom] = Somme(b); }
-  // Petits fichiers, dossiers, liens physiques, puis de grands fichiers jusqu'a ce qu'il reste `reste` Mo ; ensuite, les premiers grands sont effaces : ce qui reste est a la fin
+  // Petits fichiers, dossiers, liens physiques, puis de grands fichiers jusqu'a ce qu'il reste `reste` Mo ; ensuite, la plupart sont effaces
   public static string Remplit(string d, int reste, int garde) { attendu.Clear(); var i = new DriveInfo(d);
     for (int k = 0; k < 30; k++) { Directory.CreateDirectory(d + "d" + k); for (int j = 0; j < 40; j++) Fichier(d, "d" + k + "\\petit" + j, k * 40 + j, 1 + (k * 40 + j) * 37 % 9000); }
     for (int k = 0; k < 20; k++) { string n = "lien" + k, e = "d" + k + "\\petit3"; if (!CreateHardLinkW(d + n, d + e, IntPtr.Zero)) return "lien " + Marshal.GetLastWin32Error(); attendu[n] = attendu[e]; }
     int g = 0; while (i.AvailableFreeSpace > (reste + 4L) << 20) { Fichier(d, "grand" + g, 5000 + g, 3000000 + g); g++; }
-    for (int k = 0; k < g - garde; k++) { File.Delete(d + "grand" + k); attendu.Remove("grand" + k); }
+    // garde fichiers, repartis dans tout le volume : il y en a aussi a la fin
+    for (int k = 0; k < g; k++) if (k % Math.Max(1, g / garde) != 0) { File.Delete(d + "grand" + k); attendu.Remove("grand" + k); }
     return attendu.Count + " fichiers, " + (i.AvailableFreeSpace >> 20) + " Mo libres sur " + (i.TotalSize >> 20); }
   public static string Relit(string d) { int faux = 0, absents = 0; string premier = ""; foreach (var p in attendu) { try { if (Somme(File.ReadAllBytes(d + p.Key)) != p.Value) { faux++; if (premier == "") premier = p.Key; } } catch (Exception e) { absents++; if (premier == "") premier = p.Key + " " + e.Message; } }
     return faux == 0 && absents == 0 ? "" : faux + " faux et " + absents + " illisibles sur " + attendu.Count + " : " + premier; }

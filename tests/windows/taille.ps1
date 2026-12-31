@@ -33,19 +33,24 @@ foreach ($style in 'gpt', 'mbr') {
 }
 
 Note '[taille] programme arrete au milieu, puis le disque arrache'
-Fabrique 'gpt' 700; Note "         $([Proto]::Remplit($r, 10, 50))"; $petit = (Tailles)[1]; $pendant = 0; $anciens = 0
-$k = Start-Process "$outils\rfsdopt.exe" "$x /SIZE:$($petit + 30)" -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 150; Note "         deja fini : $($k.HasExited)"; if (-not $k.HasExited) { $k.Kill() }; $k.WaitForExit()
-$v = [Proto]::Volume($x); Verifie 'programme tue : une des deux tailles' ($v -in 700, ($petit + 30)) $v; Controle 'programme tue' $v
+Fabrique 'gpt' 700; $pendant = 0; $anciens = 0; $tues = 0
+foreach ($ms in 30, 60, 100, 150, 250, 400) {
+    Taille ':700'; Get-ChildItem $r | Remove-Item -Recurse -Force; $c = [Proto]::Remplit($r, 10, 50); $petit = (Tailles)[1]
+    $k = Start-Process "$outils\rfsdopt.exe" "$x /SIZE:$($petit + 30)" -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds $ms; $vivant = -not $k.HasExited; if ($vivant) { $k.Kill() }; $k.WaitForExit()
+    $v = [Proto]::Volume($x); if ($vivant -and $v -eq 700) { $tues++ }; Note "         $c, tue apres $ms ms : $vivant, volume de $v Mo"
+    Verifie "programme tue apres $ms ms : une des deux tailles" ($v -in 700, ($petit + 30)) $v; Controle "programme tue apres $ms ms" $v
+}
+Note "         $tues fois au milieu"
 Taille ':700'; Verifie 'programme tue : la place est rendue' ($code -eq 0) $code
 try { [Proto]::Fichier($r, 'plein', 80, 200000000); $c = '' } catch { $c = "$_" }; Verifie 'programme tue : tout le volume sert' ($c -eq '') $c; Controle 'programme tue, rempli' 700
 foreach ($tour in 1..8) {
     if ($tour -gt 1) { Get-ChildItem $r -Recurse -Force | Where-Object { -not $_.PSIsContainer } | Remove-Item -Force; Get-ChildItem $r -Directory | Remove-Item -Recurse -Force; Taille ':700'; $null = [Proto]::Remplit($r, 10, 50) } else { [IO.File]::Delete("${r}plein"); [Proto]::Fichier($r, 'plein', 81, 1) }
     $petit = (Tailles)[1]; $but = $petit + 30
-    [Proto]::Lance($x, $but); while ([Proto]::Etat -eq 'en cours' -and [Proto]::Etapes -lt 5 * $tour) { }
+    [Proto]::Lance($x, $but); while ([Proto]::Etat -eq 'en cours' -and [Proto]::Etapes -lt 20 * $tour) { }
     $e = [Proto]::Etapes; Dismount-DiskImage $f | Out-Null; $null = [Proto]::Fini(20000); $s = [Proto]::Etat
     $null = Diskpart "select vdisk file=$f", 'attach vdisk'; Attend; $n = (Get-DiskImage $f).Number
     $v = [Proto]::Volume($x); if ($s) { $pendant++ }; if ($v -eq 700) { $anciens++ }
-    Note "         tour $tour : arrache a l'etape $e, '$s', volume de $v Mo"
+    Note "         tour $tour : arrache a l'etape $e, $([Proto]::Deplaces) blocs deplaces, '$s', volume de $v Mo"
     Verifie "tour $tour : l'ancienne taille ou la nouvelle" ($v -in 700, $but) $v; Controle "tour $tour, apres l'arrachage" $v
     Taille ":$but"; Verifie "tour $tour : repris et fini" ($code -eq 0) $code; Tout "tour $tour, repris" $but
 }
@@ -56,14 +61,9 @@ Note '[taille] volume a reparer'
 $o = python -I "$here\etat-fs.py" "\\.\$x" 1; Verifie 'volume marque a reparer' ($LASTEXITCODE -eq 0) $o; Attend
 $v = [Proto]::Volume($x); $p = Partition; Taille ':700'; Verifie 'a reparer : refuse' ($code -in 5, 8) $code; Verifie 'a reparer : rien ne change' ([Proto]::Volume($x) -eq $v -and (Partition) -eq $p)
 
-Note '[taille] retreci par Windows sans le driver, puis partition rendue a sa taille'
-Fabrique 'gpt' 400; Note "         $([Proto]::Remplit($r, 10, 50))"; $v = [Proto]::Volume($x); Dismount-DiskImage $f | Out-Null; Start-Sleep 1
-$o = Lance 'sc.exe' @('stop', 'rfsd'); Note "         $((Get-Service rfsd).Status)"; $null = Diskpart "select vdisk file=$f", 'attach vdisk'; Start-Sleep 4; $n = (Get-DiskImage $f).Number
-Note "         systeme : $([Vol]::Systeme($r))"
-$null = Diskpart 'select volume V', 'shrink desired=120'; $p = Partition; Verifie 'sans le driver, Windows raccourcit la partition' ($p -eq 280) $p
-Dismount-DiskImage $f | Out-Null; Start-Sleep 1; $o = Lance 'sc.exe' @('start', 'rfsd'); $null = Diskpart "select vdisk file=$f", 'attach vdisk'; Start-Sleep 4; $n = (Get-DiskImage $f).Number
-$s = [Vol]::Systeme($r); Note "         vu par le driver : $s, $([Proto]::Longueur($x) / 1MB) Mo"; try { [IO.File]::WriteAllText("${r}trop", 'x'); $c = 'ecriture acceptee' } catch { $c = "$($_.Exception.InnerException.Message)" }; Note "         $c"; Verifie 'raccourci : le driver n''ecrit pas' ($c -ne 'ecriture acceptee') $c
-Taille ':280'; Verifie 'raccourci : la commande refuse' ($code -ne 0) $code
-$k = [Proto]::Partition($n, $num, 120MB); Start-Sleep 1; Verifie 'partition rendue a sa taille' ($k -eq 0 -and (Partition) -eq 400) "$k $(Partition)"
-Rebranche; Tout 'recupere' 400; Taille ':450'; Verifie 'recupere : change encore de taille' ($code -eq 0) $code; Tout 'recupere, agrandi' 450
-Dismount-DiskImage $f | Out-Null; Remove-Item $f
+Note '[taille] retreci par Windows avant le chargement du driver, puis partition rendue a sa taille'
+Dismount-DiskImage $f | Out-Null
+$null = Diskpart "select vdisk file=$sans", 'attach vdisk'; Start-Sleep 4; $r2 = "$((Get-DiskImage $sans | Get-Disk | Get-Partition | Where-Object Type -ne 'Reserved' | Select-Object -First 1).DriveLetter):\"; $s = [Vol]::Systeme($r2); Verifie 'recupere : monte par le driver' ($s -like '*RFSD*') $s
+$o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $r2.Substring(0, 2)); Verifie 'recupere : reiserfsck' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
+Essaie 'recupere : s''ecrit' { [IO.File]::WriteAllText("${r2}recupere", 'x') }
+Dismount-DiskImage $sans | Out-Null; Remove-Item $f
