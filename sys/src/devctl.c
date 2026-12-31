@@ -95,6 +95,7 @@ RfsdDeviceControlNormal (IN PRFSD_IRP_CONTEXT IrpContext)
         TargetDeviceObject = Vcb->TargetDeviceObject;
 
 #if RFSD_JOURNAL_WRITE
+        EtudeNote(Irp, "ioctl", IrpSp->Parameters.DeviceIoControl.IoControlCode, RfsdRefuseTool(Vcb, Irp));
         if (RfsdRefuseTool(Vcb, Irp)) {
             Status = STATUS_NOT_SUPPORTED;
             __leave;

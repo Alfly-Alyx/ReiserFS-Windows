@@ -630,7 +630,7 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         
     default:
 
-        RfsdPrint((DBG_ERROR, "RfsdUserFsRequest: Invalid User Request: %xh.\n", FsControlCode));
+        EtudeNote(Irp, "fsctl refuse", FsControlCode, STATUS_INVALID_DEVICE_REQUEST);
         Status = STATUS_INVALID_DEVICE_REQUEST;
 
         RfsdCompleteIrpContext(IrpContext,  Status);

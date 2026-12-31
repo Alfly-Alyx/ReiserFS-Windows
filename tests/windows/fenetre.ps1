@@ -32,3 +32,13 @@ function FenetreAssistant($titre) {
     foreach ($b in 'Next', 'Next', 'Finish') { $u = Sous $w "^&?$b" 'Button' 10; if (-not $u) { return "pas de bouton $b : $(Noms $w)" }; $dit = Noms $w; for ($i = 0; $i -lt 40 -and -not $u.Current.IsEnabled; $i++) { Start-Sleep -Milliseconds 250 }; Appuie $u; Start-Sleep 1 }
     $dit
 }
+# Le dialogue de reduction : note la place proposee, demande $mo, puis valide. Un avertissement qui suit est rendu et accepte
+function FenetreReduit($mo) {
+    $w = Sous $A::RootElement '^Shrink [A-Z]:|^Shrink Volume' 'Window' 90; if (-not $w) { return "pas de dialogue : $(Noms $A::RootElement)" }
+    $l = foreach ($e in $w.FindAll($P::Descendants, (New-Object Windows.Automation.PropertyCondition $A::ControlTypeProperty, ([Windows.Automation.ControlType]::Edit)))) { $m = $null; if ($e.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$m)) { "$($e.Current.Name) $($m.Current.Value)"; if (-not $m.Current.IsReadOnly -and $e.Current.IsEnabled) { $m.SetValue("$mo") } } }
+    Note "           dialogue : $($l -join ' ; ') ; $(Noms $w)"
+    $b = Sous $w '^&?Shrink$' 'Button' 5; if (-not $b -or -not $b.Current.IsEnabled) { $c = Sous $w '^Cancel' 'Button' 3; if ($c) { Appuie $c }; return 'bouton gris' }
+    $j = $b.Current.NativeWindowHandle; [Windows.Forms.SendKeys]::Flush(); $b.SetFocus(); [Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 2; $dit = ''
+    for ($i = 0; $i -lt 8; $i++) { $y = Sous $A::RootElement '^&?(Yes|OK)$' 'Button' 1; if ($y) { $u = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($y); $dit += "AVERTISSEMENT : $(Noms $u) "; Appuie $y; Start-Sleep 2 } else { Start-Sleep -Milliseconds 500 } }
+    $dit
+}

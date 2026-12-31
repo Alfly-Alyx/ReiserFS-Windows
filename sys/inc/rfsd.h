@@ -2513,6 +2513,7 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb);
 NTSTATUS
 RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext);
 
+VOID EtudeNote (PIRP Irp, PCSTR Quoi, ULONG Code, NTSTATUS Status);
 BOOLEAN
 RfsdIsSizeTool (IN PIRP Irp);
 

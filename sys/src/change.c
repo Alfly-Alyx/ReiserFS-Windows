@@ -2998,6 +2998,7 @@ RfsdSizeRequest (IN PRFSD_IRP_CONTEXT IrpContext, IN ULONG Code)
     } else {
         Status = Code == FSCTL_EXTEND_VOLUME ? RfsdToolExtend(Vcb, Irp) : RfsdToolShrink(Vcb, Irp);
     }
+    EtudeNote(Irp, "taille", Code, Status);
 
     RfsdCompleteIrpContext(IrpContext, Status);
     return Status;

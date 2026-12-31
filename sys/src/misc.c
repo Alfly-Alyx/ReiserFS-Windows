@@ -11,6 +11,17 @@
 /* INCLUDES *****************************************************************/
 
 #include "rfsd.h"
+// ETUDE SEULEMENT, jamais dans le driver
+#include <ntstrsafe.h>
+NTKERNELAPI PUCHAR NTAPI PsGetProcessImageFileName(PEPROCESS Process);
+VOID EtudeNote (PIRP Irp, PCSTR Quoi, ULONG Code, NTSTATUS Status)
+{
+    static LONG Rang; WCHAR Nom[100]; ULONG V;
+    if (!RfsdIsSizeTool(Irp)) return;
+    V = (ULONG) InterlockedIncrement(&Rang);
+    RtlStringCbPrintfW(Nom, sizeof(Nom), L"%05u %S %S %08x = %08x", V, (PCSTR) PsGetProcessImageFileName(IoGetRequestorProcess(Irp)), Quoi, Code, Status);
+    RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Etude", Nom, REG_DWORD, &V, sizeof(V));
+}
 
 /* GLOBALS ***************************************************************/
 
