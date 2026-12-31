@@ -23,6 +23,7 @@ void k_trim_freed(int);
 long k_trim(void);
 void k_trims(int);
 void k_pause(void);
+int k_failed(void);
 unsigned long k_reserved(void);
 extern unsigned long LateTrims, ShortTrims;
 unsigned long k_links(const unsigned long *);
@@ -953,6 +954,124 @@ static unsigned long owned_blocks(unsigned char *map)
     }
     k_fve(0, 1, 1);
     return count;
+}
+
+/* Le contenu ne depend que du fichier et de la place : quelle que soit la taille apres une coupure, il se verifie */
+static unsigned char refused_byte(int file, unsigned long at) { return (unsigned char) ((file * 37 + at * 13 + at / 4096) % 250 + 1); }
+
+enum { SLOTS = 12, LIMIT = 60000 };
+static struct { int exists, sure; unsigned long size, key[2]; } slot[SLOTS];
+static unsigned char written[SLOTS][LIMIT + 60000];
+
+/* Apres un montage : ce qui etait sur est la, le reste est avant ou apres. Tout devient alors connu. */
+static int check_slots(const char *when)
+{
+    static unsigned char data[LIMIT + 60000];
+    unsigned long root[2] = { 1, 2 }, i, got;
+    unsigned __int64 size;
+    char name[8];
+    long status;
+    int s;
+    for (s = 0; s < SLOTS; s++) {
+        snprintf(name, sizeof(name), "r%d", s);
+        status = k_lookup(root, name, slot[s].key);
+        if (slot[s].sure == 1 && (status >= 0) != slot[s].exists) { printf("  ECHEC  %s : %s devrait %s\n", when, name, slot[s].exists ? "exister" : "etre supprime"); return 0; }
+        size = 0;
+        if (status >= 0) {
+            int found = k_read(slot[s].key[0], slot[s].key[1], 0, data, sizeof(data), &size, &got) >= 0;
+            if (!found && size) { printf("  ECHEC  %s : %s illisible\n", when, name); return 0; }
+            if (slot[s].sure == 1 && size != slot[s].size) { printf("  ECHEC  %s : %s a %lu octets au lieu de %lu\n", when, name, (unsigned long) size, slot[s].size); return 0; }
+            for (i = 0; i < size; i++) if (slot[s].sure == 1 ? data[i] != (written[s][i] ? refused_byte(s, i) : 0) : data[i] && data[i] != refused_byte(s, i)) {
+                printf("  ECHEC  %s : %s contient autre chose a l'octet %lu sur %lu\n", when, name, i, (unsigned long) size); return 0;
+            }
+        }
+        slot[s].exists = status >= 0;
+        slot[s].size = (unsigned long) size;
+        slot[s].sure = 1;
+        for (i = 0; i < sizeof(written[s]); i++) written[s][i] = i < size && data[i];
+    }
+    return 1;
+}
+
+/*
+ * Le disque refuse quelques ecritures ou vidages, les accepte de nouveau, puis disparait. Le volume doit rester
+ * coherent, sans contenu etranger dans un fichier, et tout ce qui avait reussi doit y etre.
+ */
+static int check_refused(const char *image, const char *fsck)
+{
+    enum { TURNS = 1500 };
+    unsigned long root[2] = { 1, 2 }, i, j, stopped = 0, again = 0, went_on = 0, silent = 0, failed_at, checked = 0;
+    static unsigned char data[LIMIT + 60000];
+    char name[8], when[100];
+    int turn, op, s;
+    long status;
+
+    FewBlocks = 512;
+    if (!load_image(image)) return 1;
+    for (turn = 0; turn < TURNS; turn++) {
+        Seed = turn;
+        undo_from(0); Flushed = 0;
+        k_trim_freed(turn % 3 == 0);
+        MUST(k_mount() && k_start() >= 0);
+        memset(slot, 0, sizeof(slot));
+        memset(written, 0, sizeof(written));
+        for (s = 0; s < SLOTS; s++) slot[s].sure = 1;
+        RefuseAfter = 20 + next_random() % 120; RefuseCount = 1 + next_random() % 4; Refused = 0; failed_at = 0;
+        for (op = 0; op < 60; op++) {
+            unsigned long at, length, was = Refused, requests;
+            int what = next_random() % 10;
+            s = next_random() % SLOTS;
+            snprintf(name, sizeof(name), "r%d", s);
+            if (slot[s].sure < 0) continue;                 /* une operation y a echoue : avant ou apres, on ne sait plus */
+            requests = RequestCount;
+            if (!slot[s].exists) {
+                status = k_create(root, name, 0, 5, slot[s].key);
+                if (status >= 0) { slot[s].exists = 1; slot[s].size = 0; }
+            } else if (what < 7 && slot[s].size < LIMIT) {  /* ajout a la fin, ou contenu recrit */
+                at = what < 5 ? slot[s].size : next_random() % (slot[s].size + 1);
+                if (next_random() % 5 == 0) at = slot[s].size + next_random() % 40000;      /* un trou */
+                length = 1 + next_random() % (next_random() % 2 ? 8192 : 300);
+                for (i = 0; i < length; i++) data[i] = refused_byte(s, at + i);
+                status = k_write(slot[s].key[0], slot[s].key[1], at, data, length, 6);
+                if (status >= 0) slot[s].size = max(slot[s].size, at + length);
+                memset(written[s] + at, 1, length);     /* meme refuse : une partie a pu passer */
+            } else {
+                status = k_remove(root, name, 7);
+                if (status >= 0) { slot[s].exists = 0; memset(written[s], 0, sizeof(written[s])); }
+            }
+            slot[s].sure = status < 0 ? -1 : !Grouped ? 1 : 0;
+            if (Refused > was && status >= 0 && !Grouped) silent++;
+            if (next_random() % 3 == 0) k_trims(0);
+            if (Grouped && next_random() % 10 == 0 && k_sync() >= 0)
+                for (j = 0; j < SLOTS; j++) if (slot[j].sure == 0) slot[j].sure = 1;
+            if (next_random() % 12 == 0) k_place();
+
+            /* Une fois sur deux, le volume est remonte, et le disque peut refuser encore */
+            if (k_failed() && turn % 2 && next_random() % 4 == 0) {
+                if (next_random() % 2) { RefuseAfter = next_random() % 60; RefuseCount = 1 + next_random() % 3; }
+                failed_at = 0;
+                snprintf(when, sizeof(when), "refus %d, remonte", turn);
+                MUST(k_mount() && check_tree(when) && check_slots(when));
+                if (k_start() < 0) for (j = 0; j < SLOTS; j++) slot[j].sure = -1;   /* rien n'a encore atteint le disque a coup sur */
+                again++;
+            }
+            if (failed_at && RequestCount != failed_at - 1) { printf("  ECHEC  tour %d, operation %d : une ecriture repart apres l'arret\n", turn, op); return 1; }
+            if (k_failed() && !failed_at) { failed_at = RequestCount + 1; stopped++; }
+        }
+        if (Refused && !k_failed()) went_on++;
+        RefuseAfter = ~0UL;
+
+        /* Coupure : ce qui n'a pas ete vide peut manquer, en tout ou en partie */
+        for (i = RequestCount; i-- > Flushed; ) if (Requests[i].size) memcpy(Memory + Requests[i].offset, Requests[i].old, Requests[i].size);
+        for (i = Flushed, j = RequestCount; i < j; i++) if (Requests[i].size) write_torn(&Requests[i]);
+        snprintf(when, sizeof(when), "refus %d", turn);
+        MUST(k_mount() && check_tree(when));
+        if (!check_slots(when)) return 1;
+        if (turn % 25 == 0) { MUST(k_start() >= 0 && k_stop() >= 0 && fsck_now(fsck, when)); checked++; }
+    }
+    printf("  %d disques qui refusent puis acceptent : %lu arrets sans plus rien ecrire, %lu remontages, %lu continuent sans dommage, %lu refus sans effet, %lu controles par reiserfsck\n",
+        TURNS, stopped, again, went_on, silent, checked);
+    return 0;
 }
 
 /* Image formatee avec les blocs 9000 a 9016 et 20000 a 20015 reserves, comme mkreiserfs le fait pour BitLocker. */

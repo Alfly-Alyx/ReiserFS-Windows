@@ -67,6 +67,12 @@ if ($Image) {
         $env:RFSD_GROUPE = 1
         & "$Out\lecture.exe" -nombreux $Vide $Fsck
         if ($LASTEXITCODE) { $failed += 'nombreux groupes' }
+        '[refus, puis coupure]'
+        foreach ($n in 0..2) {
+            $env:RFSD_GROUPE = $n
+            & "$Out\lecture.exe" -refus $Vide $Fsck
+            if ($LASTEXITCODE) { $failed += "refus $n" }
+        }
         Remove-Item env:RFSD_GROUPE
     }
     if ($Format) {
