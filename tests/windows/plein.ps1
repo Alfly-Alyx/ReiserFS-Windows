@@ -42,6 +42,8 @@ if ($s -like 'FullyEncrypted*') {
     Etape 'rempli'
     # Ce que BitLocker fait hors du verrouillage : une cle de plus, protection suspendue puis reprise, et enfin dechiffrement
     Remove-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Etude -Recurse -ErrorAction SilentlyContinue; $null = New-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Etude -Force
+    # Sans place libre, BitLocker repond qu'il en manque
+    [Plein]::Efface("${r}plein\", 4); Start-Sleep 5; Note "         libre avant l'arret : $((New-Object IO.DriveInfo 'V').AvailableFreeSpace)"
     $w = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncryption Win32_EncryptableVolume | Where-Object DriveLetter -eq $x
     Note "         Decrypt : $('{0:x}' -f (Invoke-CimMethod -InputObject $w -MethodName Decrypt).ReturnValue)"
     $e = Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Etude; $e.PSObject.Properties | Where-Object Name -like 'fsctl*' | Group-Object Value | ForEach-Object { Note ("         FSCTL refuse {0:x} : {1} fois" -f [uint32]$_.Group[0].Value, $_.Count) }
