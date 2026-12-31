@@ -1,5 +1,5 @@
 /*
- * volopt.h: how a driver lets "defrag X:" optimize its volumes. DRAFT, see
+ * volopt.h: how a driver lets "defrag X:" optimize its volumes, see also
  * defrag/defrag.c.
  *
  * defrag.exe only accepts the filesystems of Microsoft. defrag.com of VolFormat
@@ -35,7 +35,9 @@
  *   is not 0.
  * - never optimizes a disk that is already being optimized. All programs have
  *   the same mutex for this, for each physical disk of the volume, in ascending
- *   order. defrag.com doesn't take it.
+ *   order. If the number of the disk can't be found, for example because
+ *   VeraCrypt refuses IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, it takes
+ *   VOLOPT_MUTEX_NO_DISK. defrag.com takes none of them.
  */
 
 #ifndef _VOLOPT_H_
@@ -43,6 +45,7 @@
 
 /* followed by the number of the disk in decimal, not needed only to analyze */
 #define VOLOPT_MUTEX    L"Global\\VolFormatOptimize-Disk"
+#define VOLOPT_MUTEX_NO_DISK    L"Global\\VolFormatOptimize-NoDisk"
 
 #define VOLOPT_PROGRAM  L"OptimizeProgram"
 #define VOLOPT_BEST     L"OptimizeArguments"
