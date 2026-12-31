@@ -11,6 +11,7 @@
 /* INCLUDES *****************************************************************/
 
 #include "rfsd.h"
+#include <ntstrsafe.h>
 
 /* GLOBALS ***************************************************************/
 
@@ -719,7 +720,6 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
     case FSCTL_GET_VOLUME_BITMAP:
     case FSCTL_GET_NTFS_VOLUME_DATA:
     case FSCTL_GET_COMPRESSION:
-    case FSCTL_QUERY_PERSISTENT_VOLUME_STATE:
         Status = RfsdSizeRequest(IrpContext, FsControlCode);
         break;
 
@@ -746,6 +746,11 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         RfsdCompleteIrpContext(IrpContext,  Status);
     }
     
+    if (!NT_SUCCESS(Status)) {      // Essai seulement : ce que BitLocker demande en vain
+        WCHAR Nom[48]; static LONG Rang; ULONG C = FsControlCode;
+        RtlStringCbPrintfW(Nom, sizeof(Nom), L"fsctl %05ld %08x = %08x", InterlockedIncrement(&Rang), C, Status);
+        RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\EtudeFsctl", Nom, REG_DWORD, &C, sizeof(C));
+    }
     return Status;
 }
 

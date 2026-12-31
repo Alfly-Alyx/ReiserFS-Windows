@@ -98,6 +98,7 @@ static NTSTATUS RfsdLink(IN PRFSD_FCB Fcb, IN PRFSD_MCB Directory, IN PUNICODE_S
 static NTSTATUS RfsdSetDisposition(IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN BOOLEAN Delete);
 static NTSTATUS RfsdSetBasic(IN PRFSD_FCB Fcb, IN PFILE_BASIC_INFORMATION Info);
 static NTSTATUS RfsdSkipVolumeName(IN PRFSD_VCB Vcb, IN OUT PUNICODE_STRING Path);
+static NTSTATUS RfsdTrueBitmap(IN PRFSD_VCB Vcb, IN PIRP Irp);
 static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, IN BOOLEAN FromRoot, OUT POEM_STRING Target);
 
 #ifdef ALLOC_PRAGMA
@@ -124,6 +125,7 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdIsSizeTool)
 #pragma alloc_text(PAGE, RfsdCanResize)
 #pragma alloc_text(PAGE, RfsdRefuseTool)
+#pragma alloc_text(PAGE, RfsdTrueBitmap)
 #pragma alloc_text(PAGE, RfsdSizeRequest)
 #pragma alloc_text(PAGE, RfsdResize)
 #pragma alloc_text(PAGE, RfsdNow)
@@ -2910,28 +2912,6 @@ RfsdToolData (IN PRFSD_VCB Vcb, IN PIRP Irp)
     return STATUS_SUCCESS;
 }
 
-/* FSCTL_QUERY_PERSISTENT_VOLUME_STATE: there are no short names, and nothing else to say. */
-static NTSTATUS
-RfsdToolState (IN PIRP Irp)
-{
-    PIO_STACK_LOCATION                      IrpSp = IoGetCurrentIrpStackLocation(Irp);
-    PFILE_FS_PERSISTENT_VOLUME_INFORMATION  State = Irp->AssociatedIrp.SystemBuffer;
-
-    PAGED_CODE();
-
-    if (!State || IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(*State) ||
-        IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(*State)) {
-        return STATUS_BUFFER_TOO_SMALL;
-    }
-    if (State->Version != 1) {
-        return STATUS_NOT_SUPPORTED;
-    }
-    State->VolumeFlags = State->FlagMask & PERSISTENT_VOLUME_STATE_SHORT_NAME_CREATION_DISABLED;
-    State->Reserved = 0;
-    Irp->IoStatus.Information = sizeof(*State);
-    return STATUS_SUCCESS;
-}
-
 /* FSCTL_SHRINK_VOLUME: nothing changes before the commit, and all of it is on the disk after. */
 static NTSTATUS
 RfsdToolShrink (IN PRFSD_VCB Vcb, IN PIRP Irp)
@@ -2998,6 +2978,101 @@ RfsdToolExtend (IN PRFSD_VCB Vcb, IN PIRP Irp)
     return RfsdResizeToEnd(Vcb, (ULONG) Blocks, IrpSp->FileObject);
 }
 
+/*
+ * FSCTL_GET_VOLUME_BITMAP, the true one: BitLocker asks for it before it decrypts a volume.  What it is
+ * told is free may never be decrypted: the disk must agree, and no damaged volume gets an answer.
+ */
+#define BITMAP_AT_ONCE  0x1000000                           // Bytes; the rest is asked for as if room was missing
+
+static NTSTATUS
+RfsdTrueBitmap (IN PRFSD_VCB Vcb, IN PIRP Irp)
+{
+    PIO_STACK_LOCATION      IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PVOID                   Input = IrpSp->Parameters.FileSystemControl.Type3InputBuffer;
+    PVOLUME_BITMAP_BUFFER   Out = Irp->UserBuffer;
+    ULONG                   Length = IrpSp->Parameters.FileSystemControl.OutputBufferLength;
+    ULONG                   Head = FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer), Bytes = 0, Done, Part, Skip, Group;
+    LONGLONG                First, Total, Left = 0;
+    PUCHAR                  Bits = NULL, Map = NULL;
+    NTSTATUS                Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    // The buffers of this request are addresses of the caller
+    if (!Input || !Out || IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(STARTING_LCN_INPUT_BUFFER) ||
+        (Irp->RequestorMode != KernelMode && IoGetRequestorProcess(Irp) != PsGetCurrentProcess())) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (Length <= Head) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    __try {
+        if (Irp->RequestorMode != KernelMode) {
+            ProbeForRead(Input, sizeof(First), sizeof(UCHAR));
+            ProbeForWrite(Out, Length, sizeof(UCHAR));
+        }
+        RtlCopyMemory(&First, Input, sizeof(First));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return GetExceptionCode();
+    }
+
+    Map = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
+    if (!Map) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    FsRtlEnterFileSystem();
+    ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
+    if (FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED | VCB_DISMOUNT_PENDING)) {
+        Status = STATUS_MEDIA_WRITE_PROTECTED;
+    } else if (Vcb->Damaged || Vcb->GroupFailed || Vcb->SuperBlock->s_fs_state != 0) {
+        Status = STATUS_FILE_CORRUPT_ERROR;
+    } else {
+        RfsdBeginChange(Vcb);
+        Total = Vcb->SuperBlock->s_blocks_count;
+        if (First < 0 || First >= Total) {
+            Status = STATUS_INVALID_PARAMETER;
+        } else {
+            First &= ~7LL;
+            Left = Total - First;
+            Bytes = (ULONG) min(min((LONGLONG) (Length - Head), BITMAP_AT_ONCE), (Left + 7) / 8);
+            Bits = ExAllocatePoolWithTag(PagedPool, Bytes, RFSD_POOL_TAG);
+            // A block freed since the last commit still belongs to a file on the disk
+            Status = Bits ? RfsdSyncVolume(Vcb) : STATUS_INSUFFICIENT_RESOURCES;
+        }
+        for (Done = 0; NT_SUCCESS(Status) && Done < Bytes; Done += Part) {
+            Skip = (ULONG) ((First / 8 + Done) % Vcb->BlockSize);
+            Group = (ULONG) ((First / 8 + Done) / Vcb->BlockSize);
+            Part = min(Bytes - Done, Vcb->BlockSize - Skip);
+            if (RfsdLoadBlock(Vcb, Group ? Group * Vcb->BlockSize * 8 : SUPER_BLOCK_OFFSET / Vcb->BlockSize + 1, Map)) {
+                RtlCopyMemory(Bits + Done, Map + Skip, Part);
+            } else {
+                Status = STATUS_IO_DEVICE_ERROR;
+            }
+        }
+        Status = RfsdEndChange(Vcb, Status);
+    }
+    ExReleaseResourceLite(&Vcb->MainResource);
+    FsRtlExitFileSystem();
+
+    if (NT_SUCCESS(Status)) {
+        __try {
+            RtlCopyMemory(&Out->StartingLcn, &First, sizeof(First));
+            RtlCopyMemory(&Out->BitmapSize, &Left, sizeof(Left));
+            RtlCopyMemory(Out->Buffer, Bits, Bytes);
+            Irp->IoStatus.Information = Head + Bytes;
+            Status = Bytes < (Left + 7) / 8 ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            Status = GetExceptionCode();
+        }
+    }
+    if (Bits) {
+        ExFreePool(Bits);
+    }
+    ExFreePool(Map);
+    return Status;
+}
+
 /* The requests above, on the volume itself. */
 NTSTATUS
 RfsdSizeRequest (IN PRFSD_IRP_CONTEXT IrpContext, IN ULONG Code)
@@ -3020,16 +3095,19 @@ RfsdSizeRequest (IN PRFSD_IRP_CONTEXT IrpContext, IN ULONG Code)
             Status = STATUS_SUCCESS;
         }
     } else if (IrpContext->DeviceObject == RfsdGlobal->DeviceObject || !Vcb || Vcb->Identifier.Type != RFSDVCB ||
-               !FileObject->FsContext2 || !RfsdIsSizeTool(Irp)) {
+               !FileObject->FsContext2) {
         Status = STATUS_INVALID_DEVICE_REQUEST;
+    } else if (!RfsdIsSizeTool(Irp)) {
+        Status = STATUS_INVALID_DEVICE_REQUEST;
+        if (Code == FSCTL_GET_VOLUME_BITMAP && Vcb->FveCount) {
+            Status = Irp->RequestorMode == KernelMode || FileObject->ReadAccess || FileObject->WriteAccess ? RfsdTrueBitmap(Vcb, Irp) : STATUS_ACCESS_DENIED;
+        }
     } else if (!RfsdCanResize(Vcb)) {
         Status = STATUS_NOT_SUPPORTED;
     } else if (Code == FSCTL_GET_VOLUME_BITMAP) {
         Status = RfsdToolBitmap(Vcb, Irp);
     } else if (Code == FSCTL_GET_NTFS_VOLUME_DATA) {
         Status = RfsdToolData(Vcb, Irp);
-    } else if (Code == FSCTL_QUERY_PERSISTENT_VOLUME_STATE) {
-        Status = RfsdToolState(Irp);
     } else if (!FileObject->ReadAccess && !FileObject->WriteAccess) {       // Only administrators have either
         Status = STATUS_ACCESS_DENIED;
     } else {

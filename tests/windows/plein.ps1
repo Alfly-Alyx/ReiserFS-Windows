@@ -40,17 +40,13 @@ if ($s -like 'FullyEncrypted*') {
     for ($i = 0; $i -lt 10 -and [Vol]::Systeme($r) -notlike '*RFSD*'; $i++) { Start-Sleep 1 }
     $null = New-Item -ItemType Directory "${r}plein"; [Plein]::Remplit("${r}plein\"); Note "         $([Plein]::Tailles.Count) fichiers, puis $([Plein]::Fin) ; libre : $((New-Object IO.DriveInfo 'V').AvailableFreeSpace)"
     Etape 'rempli'
-    foreach ($n in 1..4) {
-        $c = Ferme; Verifie "tour $n : verrouille" ($c -eq 0) $c
-        if ($n -eq 3) { Dismount-DiskImage $d | Out-Null; Start-Sleep 2; $null = Diskpart "select vdisk file=$d", 'attach vdisk'; Start-Sleep 4 }
-        $c = Ouvre $x; Verifie "tour $n : deverrouille" ($c -eq 0) (Verrou)
-        Etape "tour $n$(if ($n -eq 3) { ', disque rebranche' })"
-        if ($n -eq 2) { [Plein]::Efface("${r}plein\", 12); [Plein]::Remplit("${r}plein\"); Note "         12 fichiers effaces, rempli de nouveau : $([Plein]::Tailles.Count) fichiers, puis $([Plein]::Fin)"; Etape 'rempli de nouveau' }
-    }
     # Ce que BitLocker fait hors du verrouillage : une cle de plus, protection suspendue puis reprise, et enfin dechiffrement
-    Essaie 'cle de secours ajoutee' { Add-BitLockerKeyProtector $x -RecoveryPasswordProtector -ErrorAction Stop -WarningAction SilentlyContinue | Out-Null }; Etape 'cle ajoutee'
-    Essaie 'protection suspendue' { Suspend-BitLocker $x -ErrorAction Stop | Out-Null }; Etape 'protection suspendue'
-    Essaie 'protection reprise' { Resume-BitLocker $x -ErrorAction Stop | Out-Null }; Etape 'protection reprise'
+    Remove-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\EtudeFsctl -Recurse -ErrorAction SilentlyContinue; $null = New-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\EtudeFsctl -Force
+    # Sans place libre, BitLocker repond qu'il en manque
+    [Plein]::Efface("${r}plein\", 4); Start-Sleep 5; Note "         libre avant l'arret : $((New-Object IO.DriveInfo 'V').AvailableFreeSpace)"
+    $w = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncryption Win32_EncryptableVolume | Where-Object DriveLetter -eq $x
+    Note "         Decrypt : $('{0:x}' -f (Invoke-CimMethod -InputObject $w -MethodName Decrypt).ReturnValue)"
+    $e = Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\EtudeFsctl; $e.PSObject.Properties | Where-Object Name -like 'fsctl*' | Group-Object { $_.Name.Substring(12) } | ForEach-Object { Note "         FSCTL refuse $($_.Name) : $($_.Count) fois" }
     Essaie 'dechiffrement demande' { Disable-BitLocker $x -ErrorAction Stop | Out-Null }
     for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ($i % 5 -eq 0) { Note "         $($s.VolumeStatus) $($s.EncryptionPercentage) %, fichiers de BitLocker : '$(Fve)'" }; if ("$($s.VolumeStatus)" -eq 'FullyDecrypted' -or ($i -ge 10 -and "$($s.VolumeStatus)" -like 'FullyEncrypted*')) { break }; Start-Sleep 2 }
     Note "         $($s.VolumeStatus), fichiers de BitLocker : '$(Fve)'"
@@ -62,6 +58,15 @@ if ($s -like 'FullyEncrypted*') {
         Essaie 'dechiffre : s''ecrit' { [Plein]::Efface("${r}plein\", 5); [IO.File]::WriteAllText("${r}apres", 'x') }
         $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie 'dechiffre : reiserfsck' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
     } else { Verifie 'BitLocker desactive jusqu''au bout' $false "$($s.VolumeStatus)" }
+    # Etude : et l'activer de nouveau sur ce volume rempli, maintenant en clair ?
+    if ("$($s.VolumeStatus)" -eq 'FullyDecrypted') {
+        Remove-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\EtudeFsctl -Recurse; $null = New-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\EtudeFsctl -Force
+        try { Enable-BitLocker $x -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -ErrorAction Stop | Out-Null; Note '         activation acceptee' } catch { Note "         activation refusee : $_" }
+        for ($i = 0; $i -lt 30; $i++) { $q = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ("$($q.VolumeStatus)" -in 'FullyEncrypted', 'FullyDecrypted') { break }; Start-Sleep 2 }
+        Note "         apres activation : $($q.VolumeStatus) $($q.EncryptionPercentage) %, $([Plein]::Relit("${r}plein\")), fichiers de BitLocker : '$(Fve)'"
+        $e = Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\EtudeFsctl; $e.PSObject.Properties | Where-Object Name -like 'fsctl*' | Group-Object { $_.Name.Substring(12) } | ForEach-Object { Note "         FSCTL refuse $($_.Name) : $($_.Count) fois" }
+        $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Note "         reiserfsck apres activation : $LASTEXITCODE $o"
+    }
     Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Microsoft-Windows-BitLocker/BitLocker Management'; Level = 1, 2, 3 } -MaxEvents 200 -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -like '*BitLocker*' -or $_.ProviderName -in 'Ntfs', 'rfsd', 'disk' } | Select-Object -First 12 | ForEach-Object { Note "         evenement $($_.ProviderName) $($_.Id) : $(("$($_.Message)" -split "`n")[0])" }
     $null = Ferme
 }
