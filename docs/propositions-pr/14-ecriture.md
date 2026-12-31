@@ -6,9 +6,9 @@ The driver could only read. It can now create, write, resize, rename, move, repl
 
 Every change of the tree goes through the ReiserFS journal, so a disk unplugged at any time stays consistent. File contents are not in the journal, as in Linux by default: an interrupted overwrite can mix old and new contents.
 
-**Off by default.** `WritingSupport` = 1 in `HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters` turns it on. Without it, nothing changes. Only format 3.6 volumes whose names are sorted by `r5` can be written.
+**Off by default.** `WritingSupport` = 1 in `HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters` turns it on. Without it, nothing changes. The installation guide of ReiserFS for Windows sets it. Only format 3.6 volumes whose names are sorted by `r5` can be written.
 
-**Known limits:** the end of small files takes a whole block; Linux extended attributes are not deleted with their file; changed volumes have not been read by a real Linux yet.
+**Known limits:** the end of small files takes a whole block; Linux extended attributes are not deleted with their file; the Linux kernel has read changed volumes in one test only, every file identical.
 
 **Branch:** `ajout/ecriture-journalisee` (`transact.c`, `tree.c`, `object.c`, `change.c`).
 
@@ -22,9 +22,9 @@ Le pilote ne savait que lire. Il peut maintenant créer, écrire, redimensionner
 
 Chaque changement de l'arbre passe par le journal de ReiserFS : un disque arraché à tout moment reste cohérent. Le contenu des fichiers n'est pas dans le journal, comme sous Linux par défaut : un remplacement interrompu peut mélanger ancien et nouveau contenu.
 
-**Éteinte par défaut.** `WritingSupport` = 1 dans `HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters` l'allume. Sans cela, rien ne change. Seuls les volumes au format 3.6 dont les noms sont classés par `r5` peuvent être écrits.
+**Éteinte par défaut.** `WritingSupport` = 1 dans `HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters` l'allume. Sans cela, rien ne change. Le guide d'installation de ReiserFS for Windows la met. Seuls les volumes au format 3.6 dont les noms sont classés par `r5` peuvent être écrits.
 
-**Limites connues :** la fin des petits fichiers prend un bloc entier ; les attributs étendus de Linux ne sont pas supprimés avec leur fichier ; les volumes modifiés n'ont pas encore été relus par un vrai Linux.
+**Limites connues :** la fin des petits fichiers prend un bloc entier ; les attributs étendus de Linux ne sont pas supprimés avec leur fichier ; le noyau Linux n'a relu des volumes modifiés que dans un essai, tous les fichiers identiques.
 
 **Branche :** `ajout/ecriture-journalisee` (`transact.c`, `tree.c`, `object.c`, `change.c`).
 

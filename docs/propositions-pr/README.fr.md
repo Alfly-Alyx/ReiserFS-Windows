@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Aucune PR n'est ouverte. Ordre conseillé : 1 à 6. La PR 7, pour le formatage, est à part. Les PR 2 et 3 s'appuient sur la branche de la PR 1, la PR 8 sur `fix/demontage`, la PR 9 sur `integration/0.28`. Les PR 13 à 18 viennent après les autres, dans cet ordre.
+Aucune PR n'est ouverte. Ordre conseillé : 1 à 6. La PR 7, pour le formatage, est à part. Les PR 2 et 3 s'appuient sur la branche de la PR 1, la PR 8 sur `fix/demontage`, la PR 9 sur `integration/0.28`. Les PR 13 à 19 viennent après les autres, dans cet ordre.
 
 | N° | Branche | Texte |
 |---|---|---|
@@ -24,5 +24,6 @@ Aucune PR n'est ouverte. Ordre conseillé : 1 à 6. La PR 7, pour le formatage, 
 | 16 | `ajout/regroupement` | [16-regroupement.md](16-regroupement.md) |
 | 17 | `ajout/optimisation` | [17-optimisation.md](17-optimisation.md) |
 | 18 | `ajout/veille` | [18-veille.md](18-veille.md) |
+| 19 | `ajout/volume-abime` | [19-signaler-volume-abime.md](19-signaler-volume-abime.md) |
 
 Chaque texte indique ses issues : `Fixes #N` si elle est réglée et vérifiée, `Refs #N` si elle ne l'est qu'en partie ou reste à confirmer. Pour Bo Brantén, garder les liens d'origine : nos numéros ne lui diront rien.

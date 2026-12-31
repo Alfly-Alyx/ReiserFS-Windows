@@ -2,7 +2,7 @@
 
 [Français](README.fr.md)
 
-No pull request is open. Suggested order: 1 to 6. PR 7, for formatting, stands apart. PRs 2 and 3 build on the branch of PR 1, PR 8 on `fix/demontage`, PR 9 on `integration/0.28`. PRs 13 to 18 come after the others, in that order.
+No pull request is open. Suggested order: 1 to 6. PR 7, for formatting, stands apart. PRs 2 and 3 build on the branch of PR 1, PR 8 on `fix/demontage`, PR 9 on `integration/0.28`. PRs 13 to 19 come after the others, in that order.
 
 | No. | Branch | Text |
 |---|---|---|
@@ -24,5 +24,6 @@ No pull request is open. Suggested order: 1 to 6. PR 7, for formatting, stands a
 | 16 | `ajout/regroupement` | [16-regroupement.md](16-regroupement.md) |
 | 17 | `ajout/optimisation` | [17-optimisation.md](17-optimisation.md) |
 | 18 | `ajout/veille` | [18-veille.md](18-veille.md) |
+| 19 | `ajout/volume-abime` | [19-signaler-volume-abime.md](19-signaler-volume-abime.md) |
 
 Each text lists its issues: `Fixes #N` if fixed and checked, `Refs #N` if only partly fixed or still to be confirmed. For Bo Brantén, keep the original links: our numbers mean nothing to him.

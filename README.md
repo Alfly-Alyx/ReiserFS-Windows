@@ -2,11 +2,12 @@
 
 [Français](README.fr.md)
 
-Windows file system driver that reads ReiserFS v3 partitions. Read-only by default; writing is in the 0.28 branch, off by default, and tested on Windows Server 2022. In development: do not use it on data you have no copy of. Based on version 0.27b by Bo Brantén.
+Windows file system driver for ReiserFS v3 partitions. Version 0.28, in preparation, reads and writes them once [installed by hand](https://github.com/Alfly-Alyx/ReiserFS-Windows/blob/integration/0.28/outils/INSTALLATION.md). So far it has been tried only on Windows Server 2022, with virtual disks. In development: do not use it on data you have no copy of. Based on version 0.27b by Bo Brantén.
 
 - `main`: rfsd 0.27b of 24 June 2024, without the prebuilt binaries, from https://www.acc.umu.se/~bosse/
-- `integration/0.28`: 0.27b plus the prepared fixes and tests. It builds for x64 and passes its read tests on Windows Server 2022.
+- `integration/0.28`: 0.27b plus the prepared fixes and tests. It builds for x64 and passes its read, write and repair tests on Windows Server 2022.
 - The original 2005 code by Mark W Piper is not in this repository: https://sourceforge.net/projects/rfsd/
+- Before installing: [remaining bugs and known limits](docs/bugs-et-limites.md).
 - Plans: [roadmap](docs/feuille-de-route.md), [prepared pull requests](docs/propositions-pr), [useful Ext4Fsd fixes](docs/correctifs-ext4fsd.md), [64-bit assessment of the 2005 code](docs/etat-des-lieux-64-bits.md)
 - Old SourceForge tickets: [docs/issues-sourceforge](docs/issues-sourceforge)
 
