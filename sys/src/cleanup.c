@@ -266,7 +266,7 @@ RfsdCleanup (IN PRFSD_IRP_CONTEXT IrpContext)
 
             // Once closed, a file is safe even if the disk is unplugged
             if (Vcb->SyncOnClose) {
-                RfsdSyncChanges(Vcb);
+                RfsdSendChanges(Vcb);
             }
         }
 #endif

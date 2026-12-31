@@ -620,6 +620,8 @@ typedef struct _RFSD_VCB {
     BOOLEAN                     LoggedIdle;             // Nothing was added for a while
     BOOLEAN                     GroupFailed;            // The disk refused them: nothing more is written
     BOOLEAN                     DataWritten;            // Contents of files since the last flush of the disk
+    BOOLEAN                     CommitSent;             // The disk may still have the last commit block in its cache
+    BOOLEAN                     FreedSent;              // The same, and that commit frees blocks
     BOOLEAN                     MayGather;              // The contents being written may wait for the commit
     PUCHAR                      Gather;                 // Small contents that wait, one block after another
     PULONG                      GatherBlock;            // Where each one goes
@@ -2160,6 +2162,9 @@ RfsdGroupBlock (IN PRFSD_VCB Vcb, IN ULONG Block);
 NTSTATUS
 RfsdSyncVolume (IN PRFSD_VCB Vcb);
 
+NTSTATUS
+RfsdSendVolume (IN PRFSD_VCB Vcb);
+
 VOID
 RfsdFreeGroup (IN PRFSD_VCB Vcb);
 
@@ -2413,6 +2418,9 @@ RfsdAskForAlert (IN PRFSD_IRP_CONTEXT IrpContext);
 
 NTSTATUS
 RfsdSyncChanges (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdSendChanges (IN PRFSD_VCB Vcb);
 
 NTSTATUS
 RfsdSyncPlaces (IN PRFSD_VCB Vcb);

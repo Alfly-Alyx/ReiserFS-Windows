@@ -628,7 +628,7 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
     if (!States || !check_tree("avant de commencer")) return 1;
     Step = 0;
     FewBlocks = 512;
-    k_trim_freed(1);
+    k_trim_freed(Grouped != 2);     /* avec le TRIM, un bloc libere attend toujours le disque */
     if (k_start() < 0) return 1;
     allocated = Allocated;
     memcpy(States[0], Model, sizeof(Model));

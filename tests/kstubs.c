@@ -88,7 +88,8 @@ NTSTATUS RfsdTrimDisk(PRFSD_VCB Vcb, PRFSD_RUN Runs, ULONG Count)
     return STATUS_SUCCESS;
 }
 
-/* 0 : chaque operation est aussitot validee. 1 : elles restent groupees jusqu'a k_sync. */
+/* 0 : chaque operation est aussitot validee. 1 : elles restent groupees jusqu'a k_sync. 2 : validees
+   aussitot, sans attendre le disque a la fin, comme pour un disque USB. */
 int Grouped = 0;
 
 /* La valeur du pilote, sauf sur l'image de -arbre : trop petite, elle n'aurait jamais de groupe */
@@ -114,7 +115,7 @@ VOID RfsdReportDamage(PRFSD_VCB Vcb) { Damage++; }
 static long done(long Status)
 {
     if (Status == (long) 0xC0000102) Damage++;      /* STATUS_FILE_CORRUPT_ERROR, comme RfsdEndChange */
-    long Sync = Grouped ? 0 : k_sync();
+    long Sync = Grouped == 2 ? RfsdSendVolume(&TestVcb) : Grouped ? 0 : k_sync();
     k_sleep();
     return Status < 0 ? Status : Sync < 0 ? Sync : Status;
 }
@@ -211,7 +212,7 @@ long k_write(unsigned long DirId, unsigned long ObjectId, unsigned __int64 Offse
     RFSD_KEY_IN_MEMORY Key = { DirId, ObjectId };
     long Status;
     /* Groupees : trois ecritures sur quatre attendent en memoire, comme celles du cache sur un disque interne */
-    TestVcb.MayGather = Grouped && (Offset / 7 + Length + Time) % 4 != 0;
+    TestVcb.MayGather = Grouped == 1 && (Offset / 7 + Length + Time) % 4 != 0;
     Status = RfsdWriteToFile(&TestVcb, &Key, Offset, Data, Length, Time);
     TestVcb.MayGather = FALSE;
     if (TestVcb.GatherCount > Gathered) Gathered = TestVcb.GatherCount;

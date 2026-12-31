@@ -28,6 +28,10 @@
  * therefore on the disk before step 2.  A block that the group frees is not used again
  * before its commit, or the contents that the disk still refers to would be lost.
  *
+ * On a disk that can be unplugged, each new name is committed at once, and nobody waits for
+ * the disk after step 2: FAT32 does not either.  The next step 1 does.  Until then, nothing
+ * that needs this commit is written: neither step 3, nor contents in a block that it frees.
+ *
  * On a disk that stays in the computer, the small contents that the cache of Windows writes
  * wait in memory too, until the commit or until there are enough of them: thousands of small
  * files then take a few long writes.  Every read of a block looks there as well.
@@ -56,6 +60,7 @@
 #pragma alloc_text(PAGE, RfsdGroupBlock)
 #pragma alloc_text(PAGE, RfsdFreeGroup)
 #pragma alloc_text(PAGE, RfsdSyncVolume)
+#pragma alloc_text(PAGE, RfsdSendVolume)
 #pragma alloc_text(PAGE, RfsdPutInPlace)
 #pragma alloc_text(PAGE, RfsdTrimFreeBlocks)
 #pragma alloc_text(PAGE, RfsdCommitStep)
@@ -149,6 +154,23 @@ RfsdCheckDisk (IN PRFSD_VCB Vcb)
     return STATUS_SUCCESS;
 }
 
+/* Returns once everything written so far is on the disk, and not only in its cache. */
+static NTSTATUS
+RfsdWaitForDisk (IN PRFSD_VCB Vcb)
+{
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    Status = RfsdFlushDisk(Vcb);
+    if (NT_SUCCESS(Status)) {
+        Vcb->DataWritten = FALSE;
+        Vcb->CommitSent = FALSE;
+        Vcb->FreedSent = FALSE;
+    }
+    return Status;
+}
+
 /* Every write of a mounted volume comes here. */
 static NTSTATUS
 RfsdWriteAnywhere (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buffer)
@@ -224,6 +246,14 @@ RfsdWriteBlocks (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buff
 
     PAGED_CODE();
 
+    // It may be a block that the last commit frees: a cut would give it back to its file
+    if (Vcb->FreedSent) {
+        Status = RfsdWaitForDisk(Vcb);
+        if (!NT_SUCCESS(Status)) {
+            return Status;
+        }
+    }
+
     // It was a block of the tree a short while ago: the journal must forget it first
     for (i = 0; i < Vcb->LoggedCount; i++) {
         if (Vcb->Logged[i].Block >= Block && Vcb->Logged[i].Block - Block < Count) {
@@ -296,7 +326,7 @@ RfsdWriteJournalHeader (IN PRFSD_VCB Vcb, IN ULONG LastTransaction, IN ULONG Off
     Header->FirstUnflushedOffset = Offset;
     Header->MountId = Vcb->JournalMountId;
 
-    Status = RfsdFlushDisk(Vcb);
+    Status = RfsdWaitForDisk(Vcb);
     if (NT_SUCCESS(Status)) {
         Status = RfsdWriteAnywhere(Vcb, Block, 1, Buffer);
     }
@@ -623,6 +653,8 @@ RfsdFreeGroup (IN PRFSD_VCB Vcb)
     Vcb->DiskKnown = FALSE;
     Vcb->GroupFailed = FALSE;
     Vcb->DataWritten = FALSE;
+    Vcb->CommitSent = FALSE;
+    Vcb->FreedSent = FALSE;
 }
 
 #define RFSD_TRIM_RUNS      256             // Told at once to the disk
@@ -798,6 +830,11 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb)
     Vcb->JournalReady = FALSE;      // until everything has succeeded
     RfsdSortBlocks(Entry, Count);
 
+    // The commits must be safe before anything takes its place
+    if (Vcb->CommitSent) {
+        Status = RfsdWaitForDisk(Vcb);
+    }
+
     for (i = 0; NT_SUCCESS(Status) && i < Count; i += Blocks) {
         for (Blocks = 0; Blocks < PartBlocks && i + Blocks < Count && Entry[i + Blocks].Block == Entry[i].Block + Blocks; Blocks++) {
             RtlCopyMemory(Part + Blocks * Vcb->BlockSize, Entry[i + Blocks].Buffer, Vcb->BlockSize);
@@ -808,7 +845,7 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb)
         Status = RfsdWriteJournalHeader(Vcb, Vcb->JournalTransaction - 1, Vcb->JournalOffset, Part);
     }
     if (NT_SUCCESS(Status)) {
-        Status = RfsdFlushDisk(Vcb);
+        Status = RfsdWaitForDisk(Vcb);
     }
 
     if (NT_SUCCESS(Status)) {
@@ -820,7 +857,6 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb)
             ExFreePool(Entry[--Vcb->LoggedCount].Buffer);
         }
         Vcb->LoggedLength = 0;
-        Vcb->DataWritten = FALSE;
         Vcb->JournalReady = TRUE;
     } else {
         Vcb->GroupFailed = TRUE;
@@ -834,9 +870,10 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb)
  * change is made and the next mount finishes it.  Either way nothing more can be written: the
  * state of the disk is no longer known.  The group then stays in memory, for the readers.
  * When only memory is missing, nothing is lost and this can be called again.
+ * Without Wait, the commit block is sent, but may still be in the cache of the disk.
  */
 static NTSTATUS
-RfsdCommitGroup (IN PRFSD_VCB Vcb)
+RfsdCommitGroup (IN PRFSD_VCB Vcb, IN BOOLEAN Wait)
 {
     PRFSD_TRANSACTION_BLOCK Entry = Vcb->Group, Before;
     ULONG                   Count = Vcb->GroupCount;
@@ -908,7 +945,7 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
         Status = RfsdWriteAnywhere(Vcb, First + Position, Blocks, Part);
     }
     if (NT_SUCCESS(Status)) {
-        Status = RfsdFlushDisk(Vcb);
+        Status = RfsdWaitForDisk(Vcb);
     }
     if (!NT_SUCCESS(Status)) {
         goto errorout;
@@ -921,7 +958,12 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
     Commit->Length = Count;
     Status = RfsdWriteAnywhere(Vcb, First + (Start + 1 + Count) % Size, 1, Commit);
     if (NT_SUCCESS(Status)) {
-        Status = RfsdFlushDisk(Vcb);
+        if (Wait || (Vcb->TrimFreed && Vcb->GroupReleased > 0)) {
+            Status = RfsdWaitForDisk(Vcb);
+        } else {
+            Vcb->CommitSent = TRUE;
+            Vcb->FreedSent = Vcb->GroupReleased > 0;
+        }
     }
     if (!NT_SUCCESS(Status)) {
         goto errorout;
@@ -931,7 +973,6 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
     Vcb->JournalOffset = (Start + Count + 2) % Size;
     Vcb->JournalTransaction++;
     Vcb->JournalReady = TRUE;
-    Vcb->DataWritten = FALSE;
     if (Vcb->TrimFreed && Vcb->GroupReleased > 0) {
         RfsdTrimGroup(Vcb);
     }
@@ -979,16 +1020,25 @@ RfsdSyncVolume (IN PRFSD_VCB Vcb)
         return Status;
     }
     if (Vcb->GroupCount > 0) {
-        return RfsdCommitGroup(Vcb);
+        return RfsdCommitGroup(Vcb, TRUE);
     }
     Status = RfsdWriteGathered(Vcb);
     if (NT_SUCCESS(Status) && Vcb->DataWritten) {
-        Status = RfsdFlushDisk(Vcb);
-        if (NT_SUCCESS(Status)) {
-            Vcb->DataWritten = FALSE;
-        }
+        Status = RfsdWaitForDisk(Vcb);
     }
     return Status;
+}
+
+/* Every change made so far has left the computer when this succeeds, as with FAT32. */
+NTSTATUS
+RfsdSendVolume (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    if (Vcb->GroupCount > 0) {
+        return RfsdCommitGroup(Vcb, FALSE);
+    }
+    return RfsdWriteGathered(Vcb);
 }
 
 /*
@@ -1022,7 +1072,7 @@ RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction)
 
     // Each transaction works on whole blocks: this one is still right after the others are committed
     if (Vcb->GroupCount + Added > RfsdTransactionLimit(Vcb)) {
-        Status = RfsdCommitGroup(Vcb);
+        Status = RfsdCommitGroup(Vcb, TRUE);
         if (!NT_SUCCESS(Status)) {
             return Status;
         }
@@ -1060,7 +1110,7 @@ RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction)
     Transaction->Released = 0;
 
     if (Vcb->GroupReleased > 0 && Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + RFSD_FEW_BLOCKS) {
-        return RfsdCommitGroup(Vcb);
+        return RfsdCommitGroup(Vcb, TRUE);
     }
     return STATUS_SUCCESS;
 }
@@ -1159,7 +1209,7 @@ RfsdStartWriting (IN PRFSD_VCB Vcb)
         Vcb->JournalMountId++;
         Status = RfsdWriteJournalHeader(Vcb, Vcb->JournalTransaction - 1, Vcb->JournalOffset, Buffer);
         if (NT_SUCCESS(Status)) {
-            Status = RfsdFlushDisk(Vcb);
+            Status = RfsdWaitForDisk(Vcb);
         }
     }
     ExFreePool(Buffer);
@@ -1192,7 +1242,7 @@ RfsdStopWriting (IN PRFSD_VCB Vcb)
         Status = RfsdPutInPlace(Vcb);   // Tools that know nothing of the journal can now read it
     }
     if (NT_SUCCESS(Status)) {
-        Status = RfsdFlushDisk(Vcb);
+        Status = RfsdWaitForDisk(Vcb);
     }
     if (!NT_SUCCESS(Status)) {
         Vcb->GroupFailed = TRUE;        // Another program can now change the disk: never write these

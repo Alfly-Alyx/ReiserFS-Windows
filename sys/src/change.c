@@ -111,6 +111,7 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdSyncChanges)
 #pragma alloc_text(PAGE, RfsdSyncPlaces)
 #pragma alloc_text(PAGE, RfsdSyncNames)
+#pragma alloc_text(PAGE, RfsdSendChanges)
 #pragma alloc_text(PAGE, RfsdCanBeUnplugged)
 #pragma alloc_text(PAGE, RfsdDiskSays)
 #pragma alloc_text(PAGE, RfsdGetSetting)
@@ -735,7 +736,20 @@ RfsdSyncChanges (IN PRFSD_VCB Vcb)
     return RfsdEndChange(Vcb, RfsdSyncVolume(Vcb));
 }
 
-/* The same, and the journal is empty: the disk can be read without looking there. */
+/* Everything done so far has been sent to the disk, which may still have the end in its cache. */
+NTSTATUS
+RfsdSendChanges (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    if (Vcb->GroupCount == 0 && Vcb->GatherCount == 0) {
+        return Vcb->GroupFailed ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
+    }
+    RfsdBeginChange(Vcb);
+    return RfsdEndChange(Vcb, RfsdSendVolume(Vcb));
+}
+
+/* The same as RfsdSyncChanges, and the journal is empty: the disk can be read without looking there. */
 NTSTATUS
 RfsdSyncPlaces (IN PRFSD_VCB Vcb)
 {
@@ -766,7 +780,7 @@ RfsdSyncNames (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
     PAGED_CODE();
 
     if (NT_SUCCESS(Status) && Vcb->SyncOnClose) {
-        SyncStatus = RfsdSyncChanges(Vcb);
+        SyncStatus = RfsdSendChanges(Vcb);
         if (!NT_SUCCESS(SyncStatus) && Vcb->GroupFailed) {      // Otherwise it is only late
             return SyncStatus;
         }
