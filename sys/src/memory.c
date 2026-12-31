@@ -1698,6 +1698,11 @@ RfsdFreeVcb (IN PRFSD_VCB Vcb )
 
     FsRtlUninitializeLargeMcb(&(Vcb->DirtyMcbs));
 
+    // Whatever the purge could not free: no file is open any more
+    while (!IsListEmpty(&Vcb->FcbList)) {
+        RfsdFreeFcb(CONTAINING_RECORD(RemoveHeadList(&Vcb->FcbList), RFSD_FCB, Next));
+    }
+
     RfsdFreeMcbTree(Vcb->McbTree);
 
     if (Vcb->GroupDesc) {

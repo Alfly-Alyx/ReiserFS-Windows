@@ -2509,11 +2509,11 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb);
 NTSTATUS
 RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext);
 
+BOOLEAN
+RfsdCanExtend (IN PRFSD_VCB Vcb);
+
 NTSTATUS
 RfsdExtendVolume (IN PRFSD_IRP_CONTEXT IrpContext);
-
-ULONG EtudeLit (PCWSTR Nom);
-VOID EtudeNote (PCSTR Quoi, ULONG Code);
 
 VOID
 RfsdAllowWriting (IN PRFSD_VCB Vcb);

@@ -118,6 +118,8 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdDiskSays)
 #pragma alloc_text(PAGE, RfsdGetSetting)
 #pragma alloc_text(PAGE, RfsdOptimize)
+#pragma alloc_text(PAGE, RfsdCanExtend)
+#pragma alloc_text(PAGE, RfsdExtendVolume)
 #pragma alloc_text(PAGE, RfsdResize)
 #pragma alloc_text(PAGE, RfsdNow)
 #pragma alloc_text(PAGE, RfsdEndChange)
@@ -2655,6 +2657,21 @@ complete:
     return Status;
 }
 
+/*
+ * Disk Management makes the partition larger before it asks us to follow: whatever would be refused
+ * must be known before.  BitLocker, for one, is suspended by the change of the partition alone.
+ */
+BOOLEAN
+RfsdCanExtend (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    return !FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED | VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING) &&
+           !Vcb->GroupFailed && !Vcb->Damaged && Vcb->SuperBlock->s_fs_state == 0 &&
+           Vcb->FveCount == 0 && !Vcb->ShrinkTo &&
+           Vcb->Vpb->RealDevice->DriverObject != RfsdGlobal->DriverObject;      // Not inside LUKS or LVM
+}
+
 /* FSCTL_EXTEND_VOLUME: Windows has made the partition larger, and gives the sectors of the volume. */
 NTSTATUS
 RfsdExtendVolume (IN PRFSD_IRP_CONTEXT IrpContext)
@@ -2676,6 +2693,10 @@ RfsdExtendVolume (IN PRFSD_IRP_CONTEXT IrpContext)
     }
     if (!IrpSp->FileObject->WriteAccess) {
         Status = STATUS_ACCESS_DENIED;
+        goto complete;
+    }
+    if (!RfsdCanExtend(Vcb)) {
+        Status = STATUS_NOT_SUPPORTED;
         goto complete;
     }
     Blocks = *(PULONGLONG) Irp->AssociatedIrp.SystemBuffer / (Vcb->BlockSize / 512);

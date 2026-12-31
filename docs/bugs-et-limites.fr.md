@@ -39,14 +39,20 @@
 - La fin des petits fichiers prend un bloc entier, donc plus de place que sous Linux.
 - Les attributs étendus de Linux ne sont pas supprimés avec leur fichier. Leur place reste prise ; un nouveau fichier n'en hérite pas.
 - Sur un disque USB, un fichier est sur le disque dès qu'il est fermé, une suppression ou un nouveau nom tout de suite. Supprimer est donc bien plus lent que sur un disque interne, comme avec NTFS et FAT32.
-- Sur un disque USB, créer beaucoup de petits fichiers va environ deux fois moins vite qu'avec FAT32, parce que chaque nouveau nom passe deux fois par le journal, à la création et à la fermeture.
+- Sur un disque USB, créer beaucoup de petits fichiers va moins vite qu'avec FAT32 et NTFS. À la dernière mesure, 62 par seconde contre 89 avec FAT32 et 122 avec NTFS ; pour les supprimer, 108 contre 112 et 209. Le driver attend le disque entre la copie dans le journal et le bloc qui la valide. Cette attente est gardée exprès : sans elle, une coupure de courant pourrait laisser un volume abîmé, car le journal de ReiserFS n'a pas de somme de contrôle qui révélerait une copie incomplète. FAT32 n'a pas de journal et n'attend jamais.
 - Dans VeraCrypt, ou sur un disque que Windows dit interne, les fichiers des dernières secondes peuvent être perdus si le disque est arraché. Vu avec VeraCrypt, avec ReiserFS comme avec NTFS.
-- Sur un disque interne, créer beaucoup de petits fichiers va à peu près aussi vite qu'avec FAT32, mais près de trois fois moins vite qu'avec NTFS.
-- Quand le disque refuse d'écrire le journal, le volume passe en lecture seule jusqu'au montage suivant, et les derniers noms, tailles et suppressions sont perdus. Windows le dit.
+- Sur un disque interne, créer et supprimer beaucoup de petits fichiers ne va pas moins vite qu'avec NTFS. À la dernière mesure, 2 144 créés par seconde contre 1 120 avec NTFS et 446 avec FAT32. Toutes ces vitesses viennent de disques virtuels sous Windows Server 2022 ; un vrai disque en donnera d'autres.
+- Quand le disque refuse d'écrire le journal, ou sur un disque interne le contenu de petits fichiers, le volume passe en lecture seule jusqu'au montage suivant, et les derniers noms, tailles et suppressions sont perdus. Windows le dit.
+- Le message « Échec de l'écriture différée » peut ne pas nommer le fichier perdu. Son nom est dans le journal Système, événement 50. Vu sous Windows Server 2022.
+- Quand un disque refuse d'écrire, chaque perte est annoncée, mais pas toujours fichier par fichier : quand seuls les noms n'ont pas pu être écrits, un événement vaut pour tout le volume. Un fichier peut aussi être annoncé deux fois, par Windows (événement 141) et par le driver (événement 50). C'est gardé exprès : mieux vaut deux messages qu'une perte silencieuse.
 
 ## Fonctions de Windows
 
-- La taille d'un volume ne peut pas être changée.
+- La taille d'un volume se change avec `rfsdopt X: /SIZE`, pas avec les outils de Windows : la Gestion des disques, `diskpart` et `Resize-Partition` refusent ReiserFS, comme ils refusent FAT32.
+- Le changement de taille est refusé sous BitLocker, avant toute écriture. BitLocker garde ses propres places dans la partition, et ce qui est écrit dans la place ajoutée reste en clair sur le disque. La façon de faire de NTFS est notée, à étudier plus tard.
+- Dans VeraCrypt, LUKS ou LVM, seul le volume ReiserFS change. Ce qui le contient garde sa taille.
+- Ne jamais réduire un volume ReiserFS sur un PC sans le driver : Windows accepte, et la fin des fichiers est coupée. Le driver le monte ensuite en lecture seule. Si rien n'a été créé dans la place libérée, rendre à la partition son ancienne taille exacte rétablit tout : cela a été essayé, et aucun octet n'avait changé.
+- Pour un changement de taille, le retrait du disque et l'arrêt du programme en plein milieu ont été essayés sous Windows. La perte de ce que le disque avait encore dans son cache n'est prouvée que par simulation.
 - Windows refuse les clichés instantanés pour ce volume.
 - `chkdsk` a besoin de VolFormat 1.1 ou plus récent. Sans lui, utiliser `reiserfsck`.
 - `defrag X:` marchera avec les disques ReiserFS une fois installée la prochaine version de VolFormat, qui apporte un `defrag.com` commun. VolFormat 1.1 ne le contient pas, et Windows seul refuse le volume. D'ici là, l'optimisation est faite par notre propre tâche et par `rfsdopt`.

@@ -542,26 +542,6 @@ RfsdIsVolumeDirty (IN PRFSD_IRP_CONTEXT IrpContext)
     return Status;
 }
 
-NTKERNELAPI PUCHAR NTAPI PsGetProcessImageFileName (IN PEPROCESS Process);
-// ETUDE SEULEMENT, jamais dans le driver : qui demande quoi, dans le registre
-#include <ntstrsafe.h>
-#define ETUDE L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Etude"
-ULONG EtudeLit (PCWSTR Nom)
-{
-    RTL_QUERY_REGISTRY_TABLE T[2] = { 0 };
-    ULONG V = 0;
-    T[0].Flags = RTL_QUERY_REGISTRY_DIRECT; T[0].Name = (PWSTR) Nom; T[0].EntryContext = &V;
-    RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, ETUDE, T, NULL, NULL);
-    return V;
-}
-VOID EtudeNote (PCSTR Quoi, ULONG Code)
-{
-    WCHAR Nom[80]; ULONG V;
-    RtlStringCbPrintfW(Nom, sizeof(Nom), L"%S %S %08x", (PCSTR) PsGetProcessImageFileName(PsGetCurrentProcess()), Quoi, Code);
-    V = EtudeLit(Nom) + 1;
-    RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, ETUDE, Nom, REG_DWORD, &V, sizeof(V));
-}
-
 __drv_mustHoldCriticalRegion
 NTSTATUS
 RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
@@ -590,8 +570,6 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         IoStackLocation)->Parameters.FileSystemControl.FsControlCode;
 #endif
     
-    EtudeNote("demande", FsControlCode);
-
     switch (FsControlCode) {
 
     case FSCTL_LOCK_VOLUME:

@@ -254,14 +254,12 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                     _stricmp((PCSTR) PsGetProcessImageFileName(PsGetCurrentProcess()), "cmd.exe") == 0) {
                     RtlCopyMemory(FsAttrInfo->FileSystemName, L"NTFS\0", 10);
                 }
-                // ETUDE : 1, "ReFS" pour vds.exe ; 2, "NTFS"
-                if (Irp->RequestorMode == UserMode) {
-                    ULONG Mode = EtudeLit(L"Mode");
 
-                    if (Mode && Vcb->FveCount == 0 && !IsFlagOn(Vcb->Flags, VCB_READ_ONLY) && _stricmp((PCSTR) PsGetProcessImageFileName(PsGetCurrentProcess()), "vds.exe") == 0) {
-                        RtlCopyMemory(FsAttrInfo->FileSystemName, Mode == 1 ? L"ReFS\0" : L"NTFS\0", 10);
-                    }
-                    EtudeNote("nom", Mode);
+                // The service behind Disk Management and diskpart enlarges nothing but NTFS and ReFS.
+                // As ReFS, it does not shrink.  Nobody else is told so, repair and formatting included.
+                if (Irp->RequestorMode == UserMode &&
+                    _stricmp((PCSTR) PsGetProcessImageFileName(PsGetCurrentProcess()), "vds.exe") == 0 && RfsdCanExtend(Vcb)) {
+                    RtlCopyMemory(FsAttrInfo->FileSystemName, L"ReFS\0", 10);
                 }
 #endif
                 
