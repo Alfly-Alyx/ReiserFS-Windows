@@ -1253,6 +1253,8 @@ RfsdLuksOpen (IN PRFSD_LUKS_OPEN Request, OUT PRFSD_LUKS_ENTRY Answer)
     NTSTATUS            Status;
     ULONG               Number, i;
 
+    RtlZeroMemory(Text, sizeof(Text));              // All of it is given back to the program
+
     // The mount manager remembers names: one that was used is not given to another volume
     Number = (ULONG) InterlockedIncrement(&LuksNumber);
     Status = RtlStringCbPrintfW(Text, sizeof(Text), RFSD_LUKS_DEVICE L"%lu", Number);
