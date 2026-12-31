@@ -104,7 +104,7 @@ The driver makes every change, in short steps that go through the journal: the p
 | 5 | read-only, locked, or writing off in the driver |
 | 6 | failure |
 
-Only one optimization runs per disk: the program holds `Global\VolFormatOptimize-Disk<n>`, the same name as VolFormat. The installer adds the task `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), with the same settings as the `ScheduledDefrag` task of Windows: automatic maintenance, every 7 days, not on battery. It never replaces `defrag.exe`. For the shared `defrag.com` of VolFormat, it writes the `Optimize...` values in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS` (`volformat/volopt.h`). Tried on Windows Server 2022, except TRIM and the automatic start.
+Only one optimization runs per disk: the program holds `Global\VolFormatOptimize-Disk<n>`, the same name as VolFormat. The installer adds the task `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), with the same settings as the `ScheduledDefrag` task of Windows: automatic maintenance, every 7 days, not on battery. It never replaces `defrag.exe`. For the shared `defrag.com` of VolFormat, it writes the `Optimize...` values in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS` (`volformat/volopt.h`). `defrag X:` will work with ReiserFS disks once the next version of VolFormat is installed, which brings a shared `defrag.com`. VolFormat 1.1 does not contain it, and Windows alone refuses the volume. Tried on Windows Server 2022, except TRIM and the automatic start.
 
 ## Tests
 
