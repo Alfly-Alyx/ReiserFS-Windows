@@ -166,6 +166,28 @@ $avant = (Get-ChildItem "${r}cible" -Recurse).Count
 $o = Lance 'cmd.exe' @('/c', "ren ${r}liens\relatif renomme && ren ${r}liens\jonction jrenommee"); Verifie 'renommer un lien et une jonction' ((Get-Item "${r}liens\renomme").LinkType -and [IO.File]::ReadAllText("${r}liens\jrenommee\f") -eq 'par le lien') $o
 $o = Lance 'cmd.exe' @('/c', "del ${r}liens\renomme && rd ${r}liens\drelatif && rd ${r}liens\jrenommee")
 Verifie 'supprimer des liens garde les cibles' (-not (Test-Path "${r}liens\drelatif") -and -not (Test-Path "${r}liens\jrenommee") -and (Get-ChildItem "${r}cible" -Recurse).Count -eq $avant) $o
+# Supprimer puis refaire aussitot, sous le meme nom : rien de l'ancien ne doit rester en memoire
+$faux = @(); $null = New-Item -ItemType Directory "${r}refaits"
+foreach ($i in 1..60) {
+    $n = "${r}refaits\l$($i % 3)"; $c = "..\cible-$('{0:d3}' -f $i)$('x' * ($i % 5 * 40))"
+    try { [IO.File]::Delete($n) } catch { $faux += "effacer $i : $_" }
+    $null = Lance 'cmd.exe' @('/c', "mklink $n $c"); $lu = "$((Get-Item -LiteralPath $n -Force -ErrorAction SilentlyContinue).Target)"
+    if ($lu -notlike "*$($c.Substring(3))") { $faux += "$i : $lu au lieu de $c" }
+}
+Verifie 'lien supprime puis refait aussitot : sa nouvelle cible' ($faux.Count -eq 0) ($faux -join ' ; ')
+$faux = @()
+foreach ($i in 1..60) {
+    $n = "${r}refaits\f"; [IO.File]::Delete($n); $x = "$i ".PadRight(@(20, 3000, 9000, 70000)[$i % 4], [char](65 + $i % 26))
+    [IO.File]::WriteAllText($n, $x); if ([IO.File]::ReadAllText($n) -cne $x) { $faux += "$i" }
+}
+Verifie 'fichier supprime puis refait aussitot : son nouveau contenu' ($faux.Count -eq 0) "$faux"
+Essaie 'un nom devient fichier, lien, dossier, puis lien' {
+    $n = "${r}refaits\n"; [IO.File]::WriteAllText($n, 'fichier'); [IO.File]::Delete($n)
+    $null = Lance 'cmd.exe' @('/c', "mklink $n ..\cible\f"); if ((Get-Item -LiteralPath $n -Force).LinkType -ne 'SymbolicLink') { throw 'pas un lien' }
+    [IO.File]::Delete($n); $null = [IO.Directory]::CreateDirectory($n); $g = Get-Item -LiteralPath $n -Force; if ($g.LinkType -or -not $g.PSIsContainer) { throw 'pas un dossier' }
+    [IO.Directory]::Delete($n); $null = Lance 'cmd.exe' @('/c', "mklink $n ..\cible\plus-tard"); if ("$((Get-Item -LiteralPath $n -Force).Target)" -notlike '*plus-tard') { throw 'ancienne cible' }
+}
+$null = Lance 'cmd.exe' @('/c', "rd /s /q ${r}refaits")
 $o = Lance 'cmd.exe' @('/c', "rd /s /q ${r}liens")
 Verifie 'rd /s sur un dossier plein de liens garde les cibles' (-not (Test-Path "${r}liens") -and (Get-ChildItem "${r}cible" -Recurse).Count -eq $avant) $o
 $null = New-Item -ItemType Directory "${r}restent"; $o = Lance 'cmd.exe' @('/c', "mklink /J ${r}restent\j ${r}cible && mklink ${r}restent\s ..\cible\f")
