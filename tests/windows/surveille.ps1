@@ -12,7 +12,7 @@ function Marque($m) {
 
 # Apres un plantage, la machine redemarre et cette tache envoie le code de l'arret
 $jeton = $env:GH_TOKEN
-if ($env:ETAPE -in 'plein', 'luks', 'vitesse', 'coupe', 'refus') { $Total = 780 }
+if ($env:ETAPE -in 'plein', 'luks', 'vitesse', 'coupe', 'refus', 'taille') { $Total = 780 }
 if ($jeton) {
     $jeton | Set-Content "$t\jeton.txt"
     Copy-Item "$PSScriptRoot\apres-arret.ps1" $t
