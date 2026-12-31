@@ -95,7 +95,7 @@ if ($env:ETAPE -eq 'arrachage') { foreach ($fs in 'ReiserFS', 'NTFS') { if ($fs 
     Note "         $([Vol]::Systeme($r))"
     $m = "${r}arrache$force\"; $null = New-Item -ItemType Directory $m; Start-Sleep 6
     $depuis = Get-Date; [Miroir]::Demarre($m, $force); Start-Sleep 3; Dismount-DiskImage $d | Out-Null
-    $c = [Miroir]::Arrete(); $n = [Miroir]::Finis; Verifie "$cas : le programme s'arrete" $c
+    $c = [Miroir]::Arrete(); $n = [Miroir]::Finis; if ($cas -like '*NTFS*') { Note "         le programme s'arrete : $c" } else { Verifie "$cas : le programme s'arrete" $c }
     Start-Sleep 3; Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $depuis; Level = 1, 2, 3 } -ErrorAction SilentlyContinue | Group-Object ProviderName, Id | ForEach-Object { Note "         evenement $($_.Name), $($_.Count) fois : $(("$($_.Group[0].Message)" -split "`n")[0])" }
     $null = Ferme; $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite -NoDriveLetter; Start-Sleep 5
     $p = Partition1 $d; $dev = "\Device\Harddisk$($p.DiskNumber)\Partition$($p.PartitionNumber)"

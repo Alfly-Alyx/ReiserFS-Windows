@@ -230,7 +230,7 @@ RfsdCleanup (IN PRFSD_IRP_CONTEXT IrpContext)
 
             if( !IsFlagOn(Vcb->Flags, VCB_READ_ONLY) &&
                 !IsFlagOn(Vcb->Flags, VCB_WRITE_PROTECTED)) {
-                CcFlushCache(&Fcb->SectionObject, NULL, 0, NULL);
+                RfsdFlushContents(Fcb);
             }
 
             ExAcquireResourceExclusiveLite(&(Fcb->PagingIoResource), TRUE);

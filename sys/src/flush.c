@@ -76,6 +76,11 @@ RfsdFlushFiles (IN PRFSD_VCB Vcb, BOOLEAN bShutDown)
                 TRUE )) {
 
                 FileStatus = RfsdFlushFile(Fcb);
+#if RFSD_JOURNAL_WRITE
+                if (!NT_SUCCESS(FileStatus) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+                    RfsdTellLoss(Vcb, Fcb);     // Many callers have nobody to tell
+                }
+#endif
                 if (NT_SUCCESS(Status)) {
                     Status = FileStatus;        // The first failure, after trying them all
                 }

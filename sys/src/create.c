@@ -937,7 +937,7 @@ Openit:
                                 /* IsFlagOn(FileObject->Flags, FO_FILE_MODIFIED) */
 
                                 if(!IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
-                                    CcFlushCache(&Fcb->SectionObject, NULL, 0, NULL);
+                                    RfsdFlushContents(Fcb);
                                     ClearFlag(Fcb->Flags, FCB_FILE_MODIFIED);
                                 }
 

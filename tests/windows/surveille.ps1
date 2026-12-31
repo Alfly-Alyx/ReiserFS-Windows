@@ -1,6 +1,6 @@
 # Lance essai.ps1 a part et suit son journal. Un essai fige est arrete, et l'etat du noyau montre ou.
 # Avec GH_TOKEN, la derniere ligne est aussi notee sur le commit : elle reste si la machine meurt. ASCII seulement.
-param([switch]$Ecriture, [switch]$Installateur, [int]$Silence = 150, [int]$Total = 660)
+param([switch]$Ecriture, [switch]$Manuelle, [int]$Silence = 150, [int]$Total = 660)
 $t = Join-Path $env:SystemDrive 'rfsd-essai'; New-Item -ItemType Directory -Force $t | Out-Null
 $journal = "$t\journal.txt"; '' | Set-Content $journal
 $sha = "$(git rev-parse HEAD)"
@@ -12,7 +12,7 @@ function Marque($m) {
 
 # Apres un plantage, la machine redemarre et cette tache envoie le code de l'arret
 $jeton = $env:GH_TOKEN
-if ($env:ETAPE -in 'plein', 'luks', 'vitesse', 'coupe') { $Total = 780 }
+if ($env:ETAPE -in 'plein', 'luks', 'vitesse', 'coupe', 'refus') { $Total = 780 }
 if ($jeton) {
     $jeton | Set-Content "$t\jeton.txt"
     Copy-Item "$PSScriptRoot\apres-arret.ps1" $t
@@ -32,7 +32,7 @@ public static class Pilotes {
 }
 $tache = $false
 $env:GH_TOKEN = ''       # l'essai n'en a pas besoin
-$options = if ($Installateur) { '-Installateur' } elseif ($Ecriture) { '-Ecriture' } else { '' }
+$options = if ($Manuelle) { '-Manuelle' } elseif ($Ecriture) { '-Ecriture' } else { '' }
 $p = Start-Process cmd.exe -PassThru -NoNewWindow -ArgumentList "/c powershell -NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\essai.ps1`" $options > `"$journal`" 2>&1"
 $null = $p.Handle; $env:GH_TOKEN = $jeton
 $s = New-Object IO.StreamReader([IO.File]::Open($journal, 'Open', 'Read', 'ReadWrite'), [Text.Encoding]::Default)
