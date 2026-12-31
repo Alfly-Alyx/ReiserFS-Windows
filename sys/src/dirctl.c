@@ -146,6 +146,10 @@ RfsdProcessDirEntry(
 		  RtlZeroMemory(&inode, sizeof(inode));
 	  }
 
+#if RFSD_JOURNAL_WRITE
+	  RfsdLookAhead(Vcb, &key, &inode);
+#endif
+
 	  key.k_offset = key.k_type = 0;
 	  if (FileInformationClass != FileNamesInformation) {
 		  LinkAttributes = RfsdLinkAttributes(Vcb, pDirectoryKey, &key, &inode);

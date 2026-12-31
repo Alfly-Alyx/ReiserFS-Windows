@@ -20,12 +20,27 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 /* DEFINITIONS *************************************************************/
 
+static ULONG RfsdAvailableBlocks(IN PRFSD_VCB Vcb);
+
 #ifdef ALLOC_PRAGMA
+#pragma alloc_text(PAGE, RfsdAvailableBlocks)
 #pragma alloc_text(PAGE, RfsdQueryVolumeInformation)
 #if !RFSD_READ_ONLY
 #pragma alloc_text(PAGE, RfsdSetVolumeInformation)
 #endif // !RFSD_READ_ONLY
 #endif
+
+/* Without the blocks promised to files that the cache still holds (see change.c). */
+static ULONG
+RfsdAvailableBlocks (IN PRFSD_VCB Vcb)
+{
+    ULONG Free = ReadULongNoFence(&Vcb->SuperBlock->s_free_blocks_count);
+    ULONG Ahead = ReadULongNoFence(&Vcb->AheadBlocks);
+
+    PAGED_CODE();
+
+    return Free > Ahead ? Free - Ahead : 0;
+}
 
 __drv_mustHoldCriticalRegion
 NTSTATUS
@@ -151,7 +166,7 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
 					Vcb->SuperBlock->s_blocks_count;
                     
                 FsSizeInfo->AvailableAllocationUnits.QuadPart =
-					Vcb->SuperBlock->s_free_blocks_count;
+					RfsdAvailableBlocks(Vcb);
 
                 FsSizeInfo->SectorsPerAllocationUnit =
                     Vcb->BlockSize / Vcb->DiskGeometry.BytesPerSector;
@@ -274,12 +289,12 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
 						Vcb->SuperBlock->s_blocks_count;
 
                     PFFFSI->CallerAvailableAllocationUnits.QuadPart =
-						Vcb->SuperBlock->s_free_blocks_count;
+						RfsdAvailableBlocks(Vcb);
 
                     /* - Vcb->SuperBlock->s_r_blocks_count; */
 
                     PFFFSI->ActualAvailableAllocationUnits.QuadPart =
-						Vcb->SuperBlock->s_free_blocks_count;
+						RfsdAvailableBlocks(Vcb);
                 }
 
                 PFFFSI->SectorsPerAllocationUnit =

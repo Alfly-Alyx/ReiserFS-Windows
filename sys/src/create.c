@@ -851,8 +851,11 @@ Openit:
 
                 // Kept from an earlier open: another name of the file may have changed it since
                 if (Fcb->OpenHandleCount == 0 && !IsDirectory(Fcb)) {
-                    if (!bFcbAllocated && RfsdMcb) {
+                    if (IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
+                        RfsdReloadInode(Fcb);       // Its cache is right, and holds more than the disk
+                    } else if (!bFcbAllocated && RfsdMcb) {
                         RtlCopyMemory(Fcb->Inode, Inode, sizeof(RFSD_INODE));
+                        Fcb->DiskSize = (LONGLONG) Inode->i_size;
                         if (!IsFlagOn(RfsdMcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT) &&
                             Fcb->Header.FileSize.QuadPart != (LONGLONG) Inode->i_size) {
                             CcPurgeCacheSection(&Fcb->SectionObject, NULL, 0, FALSE);

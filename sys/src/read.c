@@ -687,6 +687,7 @@ RfsdReadFile(IN PRFSD_IRP_CONTEXT IrpContext)
     ULONG               Length;
     ULONG               ReturnedLength;
     LARGE_INTEGER       ByteOffset;
+    RFSD_INODE          OnDisk;
 
     BOOLEAN             PagingIo;
     BOOLEAN             Nocache;
@@ -773,6 +774,29 @@ RfsdReadFile(IN PRFSD_IRP_CONTEXT IrpContext)
             __leave;
         }
         
+#if RFSD_JOURNAL_WRITE
+        // Whoever reads the disk itself must find there what the cache still holds
+        if (Nocache && !PagingIo && Fcb->SectionObject.DataSectionObject && !IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
+            IO_STATUS_BLOCK Flushed;
+
+            if (!IrpContext->IsSynchronous) {
+                Status = STATUS_PENDING;
+                __leave;
+            }
+            ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+            if (IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
+                Flushed.Status = RfsdFlushFile(Fcb);
+            } else {
+                CcFlushCache(&Fcb->SectionObject, &ByteOffset, Length, &Flushed);
+            }
+            ExReleaseResourceLite(&Fcb->MainResource);
+            if (!NT_SUCCESS(Flushed.Status)) {
+                Status = Flushed.Status;
+                __leave;
+            }
+        }
+#endif
+
         if (!PagingIo) {
             if (!ExAcquireResourceSharedLite(
                 &Fcb->MainResource,
@@ -912,12 +936,15 @@ RfsdReadFile(IN PRFSD_IRP_CONTEXT IrpContext)
             Irp->IoStatus.Status = STATUS_SUCCESS;
             Irp->IoStatus.Information = Length;
 
+            // What the file has beyond its size on the disk reads as zeros, not as what the block held before
+            OnDisk = *Fcb->Inode;
+            OnDisk.i_size = Fcb->DiskSize;
             
             Status = RfsdReadInode(
                         IrpContext,
                         Vcb,
                         &(Fcb->RfsdMcb->Key),
-                        Fcb->Inode,
+                        &OnDisk,
                         ByteOffset.QuadPart,
                         RfsdGetUserBuffer(IrpContext->Irp),		//  NOTE: Ext2fsd just passes NULL for the buffer, and relies on the initial cache call to retrieve tha data.  We'll instead be explicitly putting it into the user's buffer, via a much different mechanism.
                         Length,
