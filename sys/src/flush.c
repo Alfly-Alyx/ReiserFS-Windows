@@ -20,6 +20,7 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, RfsdFlushFile)
+#pragma alloc_text(PAGE, RfsdFlushInList)
 #pragma alloc_text(PAGE, RfsdFlushFiles)
 #pragma alloc_text(PAGE, RfsdFlushVolume)
 #pragma alloc_text(PAGE, RfsdFlush)
@@ -46,6 +47,40 @@ RfsdFlushCompletionRoutine (
     return STATUS_SUCCESS;
 }
 
+/*
+ * One file of Vcb->FcbList, for a caller that goes through all of them; Next is the one after it.
+ * The flush can close the last file object of a closed file, in this very thread, which already
+ * has the resources that the close asks for: without a reference the Fcb would be freed under us.
+ * The caller holds Vcb->MainResource; if it is only shared, that close waits in a queue.
+ */
+__drv_mustHoldCriticalRegion
+NTSTATUS
+RfsdFlushInList (IN PRFSD_VCB Vcb, IN PRFSD_FCB Fcb, IN BOOLEAN Tell, OUT PLIST_ENTRY *Next)
+{
+    BOOLEAN     Used = Fcb->ReferenceCount != 0;
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    InterlockedIncrement((LONG *) &Fcb->ReferenceCount);
+    ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+    Status = RfsdFlushFile(Fcb);
+#if RFSD_JOURNAL_WRITE
+    if (Tell && !NT_SUCCESS(Status) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+        RfsdTellLoss(Vcb, Fcb);         // Many callers have nobody to tell
+    }
+#endif
+    ExReleaseResourceLite(&Fcb->MainResource);
+
+    *Next = Fcb->Next.Flink;
+    if (InterlockedDecrement((LONG *) &Fcb->ReferenceCount) == 0 && Used &&
+        ExIsResourceAcquiredExclusiveLite(&Vcb->MainResource)) {
+        RemoveEntryList(&Fcb->Next);
+        RfsdFreeFcb(Fcb);
+    }
+    return Status;
+}
+
 __drv_mustHoldCriticalRegion
 NTSTATUS
 RfsdFlushFiles (IN PRFSD_VCB Vcb, BOOLEAN bShutDown)
@@ -66,27 +101,13 @@ RfsdFlushFiles (IN PRFSD_VCB Vcb, BOOLEAN bShutDown)
     // Flush all Fcbs in Vcb list queue.
     {
         for (ListEntry = Vcb->FcbList.Flink;
-             ListEntry != &Vcb->FcbList;
-             ListEntry = ListEntry->Flink ) {
+             ListEntry != &Vcb->FcbList; ) {
 
             Fcb = CONTAINING_RECORD(ListEntry, RFSD_FCB, Next);
 
-            if (ExAcquireResourceExclusiveLite(
-                &Fcb->MainResource,
-                TRUE )) {
-
-                FileStatus = RfsdFlushFile(Fcb);
-#if RFSD_JOURNAL_WRITE
-                if (!NT_SUCCESS(FileStatus) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
-                    RfsdTellLoss(Vcb, Fcb);     // Many callers have nobody to tell
-                }
-#endif
-                if (NT_SUCCESS(Status)) {
-                    Status = FileStatus;        // The first failure, after trying them all
-                }
-                ExReleaseResourceForThreadLite(
-                    &Fcb->MainResource,
-                    ExGetCurrentResourceThread());
+            FileStatus = RfsdFlushInList(Vcb, Fcb, TRUE, &ListEntry);
+            if (NT_SUCCESS(Status)) {
+                Status = FileStatus;            // The first failure, after trying them all
             }
         }
     }
