@@ -1260,8 +1260,8 @@ static int check_sizes(const char *image, const char *dir, const char *fsck)
    contenu et ses blocs. Image vide. */
 static int check_moving(const char *image, const char *fsck)
 {
-    enum { TURNS = 600, FILES = 4, PIECE = 8192, PIECES = 160, MOST = 2 * PIECE * PIECES, ACTS = 7 };
-    static const char *acts[ACTS] = { "raccourci", "raccourci puis rallonge", "recrit au milieu", "recrit en entier", "rallonge", "supprime puis refait", "vide puis recrit" };
+    enum { TURNS = 600, FILES = 4, PIECE = 8192, PIECES = 160, MOST = 2 * PIECE * PIECES, ACTS = 8 };
+    static const char *acts[ACTS] = { "raccourci", "raccourci puis rallonge", "recrit au milieu", "recrit en entier", "rallonge", "supprime puis refait", "vide puis recrit", "supprime" };
     unsigned long root[2] = { 1, 2 }, keys[FILES][2], sizes[FILES], now[2], index, total, to, i, j, t, hits[2][ACTS] = { 0 }, after = 0, checked = 0;
     unsigned char *want[FILES], *data = malloc(MOST), *read = malloc(MOST);
     char name[8], when[100];
@@ -1273,7 +1273,7 @@ static int check_moving(const char *image, const char *fsck)
     KeepLog = 0;                                                   /* aucune coupure ici */
     for (f = 0; f < FILES; f++) want[f] = malloc(MOST);
     for (t = 0; t < TURNS; t++) {
-        int done = 0;
+        int done = 0, gone[FILES] = { 0 };
         Seed = 5000 + t;
         if (t % 50 == 0) MUST(load_image(image));
         MUST(k_start() >= 0 && check_tree("deplacements"));
@@ -1300,7 +1300,7 @@ static int check_moving(const char *image, const char *fsck)
             index = 0;
             if (shrink) f = next_random() % FILES;
             else if (k_moving(now, &index)) for (i = 0; i < FILES; i++) if (keys[i][0] == now[0] && keys[i][1] == now[1]) f = (int) i;
-            if (f < 0 || done == 3 || next_random() % 3) continue;
+            if (f < 0 || gone[f] || done == 3 || next_random() % 3) continue;
             /* le fichier meme qui est en train de bouger */
             done++;
             hits[shrink][act]++;
@@ -1313,20 +1313,25 @@ static int check_moving(const char *image, const char *fsck)
                     sizes[f] = cut;
                 }
                 /* Un voisin prend les blocs rendus : la suite ne doit pas les croire encore au premier */
-                i = (f + 1) % FILES;
+                for (i = (f + 1) % FILES; gone[i]; i = (i + 1) % FILES);
                 from = next_random() % (sizes[i] + 1);
                 if (from + more > MOST) more = MOST - from;
                 k_next(next_random() % total);
                 for (cut = 0; cut < more; cut++) want[i][from + cut] = (unsigned char) next_random();
                 if (more) TRY(k_write(keys[i][0], keys[i][1], from, want[i] + from, more, 6));
                 sizes[i] = max(sizes[i], from + more);
-                if (act == 5) {
+                if (act == 7) {
+                    snprintf(name, sizeof(name), "d%d", f);
+                    TRY(k_remove(root, name, 6));
+                    sizes[f] = 0;
+                    gone[f] = 1;
+                } else if (act == 5) {
                     snprintf(name, sizeof(name), "d%d", f);
                     TRY(k_remove(root, name, 6));
                     TRY(k_create(root, name, 0, 6, keys[f]));
                     sizes[f] = 0;
                 }
-                if (act) {
+                if (act && act != 7) {
                     from = act == 2 ? next_random() % (sizes[f] + 1) : act == 3 ? 0 : sizes[f];
                     more = act == 3 ? max(sizes[f], 1) : act == 5 || act == 6 ? PIECE * PIECES : 1 + next_random() % (PIECE * 40);
                     if (from + more > MOST) more = MOST - from;
@@ -1351,7 +1356,7 @@ static int check_moving(const char *image, const char *fsck)
         if (t % 20 < 2) { if (!fsck_now(fsck, when)) return 1; checked++; }
         MUST(k_start() >= 0);
         if (shrink) TRY(k_resize_volume(total));
-        for (f = 0; f < FILES; f++) { snprintf(name, sizeof(name), "d%d", f); TRY(k_remove(root, name, 7)); }
+        for (f = 0; f < FILES; f++) { snprintf(name, sizeof(name), "d%d", f); if (!gone[f]) TRY(k_remove(root, name, 7)); }
         MUST(k_stop() >= 0 && k_mount());
     }
     for (shrink = 0; shrink < 2; shrink++) {
