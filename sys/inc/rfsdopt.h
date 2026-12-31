@@ -23,6 +23,11 @@
 #define RFSD_OPTIMIZE_DEFRAG    2       // Refused if the disk is not known to be a hard disk
 #define RFSD_OPTIMIZE_TRIM      3       // Refused if the disk does not support it
 
+// The partition is up to the program: made larger before the volume, or smaller after it.
+// Closing the volume before Done leaves it with its size.
+#define RFSD_OPTIMIZE_RESIZE    4       // Block: its blocks from now on; 0: as many as the partition can hold
+#define RFSD_OPTIMIZE_SMALLEST  5       // Changes nothing.  Block: the fewest it can have, Left: those it has
+
 #define RFSD_OPTIMIZE_ANY_DISK  1       // Flags: defragment whatever the disk is (for the tests)
 
 typedef struct _RFSD_OPTIMIZE {
@@ -39,7 +44,7 @@ typedef struct _RFSD_OPTIMIZE {
     ULONG       Target;                 // Where it goes
     ULONG       Left;                   // Blocks that still fit there
     ULONG       TooLong;                // No free run is that long; 0: not known
-    ULONG       Block;                  // TRIM: next block of the volume
+    ULONG       Block;                  // TRIM: next block of the volume.  RESIZE, SMALLEST: see above
 
     // Totals
     ULONG       BlockSize;

@@ -187,6 +187,39 @@ long k_optimize(unsigned long Action)
     Status = done(Optimize.Action == RFSD_OPTIMIZE_TRIM ? trim_step(&Optimize) : RfsdOptimizeFiles(&TestVcb, &Optimize));
     return Status < 0 ? Status : Optimize.Done != 0;
 }
+/* Change la taille du volume, en blocs : une etape. Renvoie 1 a la fin. Le pilote arrete les TRIM autour. */
+static RFSD_OPTIMIZE Resize;
+int k_resizing(void) { return Resize.Action && !Resize.Done; }
+unsigned long k_total_blocks(void) { return TestVcb.SuperBlock->s_blocks_count; }
+long k_resize_step(unsigned long Blocks)
+{
+    long Status;
+    if (!k_resizing()) {
+        memset(&Resize, 0, sizeof(Resize));
+        Resize.Action = RFSD_OPTIMIZE_RESIZE;
+        Resize.Block = Blocks;
+        if (Blocks > TestVcb.SuperBlock->s_blocks_count) TestVcb.Header.FileSize.QuadPart = (LONGLONG) Blocks * TestVcb.BlockSize;
+    }
+    RfsdPauseTrims(&TestVcb);
+    Status = done(RfsdResizeStep(&TestVcb, &Resize));
+    RfsdAllowTrims(&TestVcb);
+    if (Status < 0) memset(&Resize, 0, sizeof(Resize));
+    return Status < 0 ? Status : Resize.Done != 0;
+}
+/* Jusqu'au bout. Renvoie le nombre d'etapes */
+long k_resize_volume(unsigned long Blocks)
+{
+    long Status, Steps = 0;
+    memset(&Resize, 0, sizeof(Resize));
+    do { Status = k_resize_step(Blocks); Steps++; } while (Status == 0);
+    return Status < 0 ? Status : Steps;
+}
+unsigned long k_smallest(void)
+{
+    ULONG Blocks;
+    if (!NT_SUCCESS(RfsdSyncVolume(&TestVcb)) || !NT_SUCCESS(RfsdSmallestSize(&TestVcb, &Blocks))) return 0;
+    return Blocks;
+}
 /* 0 fichiers, 1 en morceaux, 2 sans place, 3 morceaux, 4 blocs, 5 deplaces, 6 TRIM */
 unsigned __int64 k_total(int Which)
 {
@@ -209,6 +242,8 @@ int k_mount(void)
     if (!Ready++) { RfsdInitializeTrims(); }
     TestVcb.JournalReady = FALSE;
     TestVcb.TrimWorker = FALSE;
+    TestVcb.ShrinkTo = TestVcb.ShrinkLost = 0;
+    memset(&Resize, 0, sizeof(Resize));
     Flying = NULL;
     RfsdFreeGroup(&TestVcb);
     RfsdFreeReplay(&TestVcb);

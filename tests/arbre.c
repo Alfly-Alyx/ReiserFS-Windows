@@ -16,6 +16,11 @@
 unsigned long k_free(void);
 void k_rewind(void);
 long k_optimize(unsigned long);
+long k_resize_volume(unsigned long);
+unsigned long k_smallest(void);
+int k_resizing(void);
+long k_resize_step(unsigned long);
+unsigned long k_total_blocks(void);
 void k_fve(int, unsigned long, unsigned long);
 int k_fve_owned(void);
 unsigned __int64 k_total(int);
@@ -191,7 +196,7 @@ static int check_tree(const char *when)
     sb = block_at(65536 / BlockSize) + 65536 % BlockSize;
     Blocks = U32(sb);
     bits = BlockSize * 8;
-    if (!Used) Used = malloc(Blocks / 8 + 1);
+    if (!Used) Used = malloc(1 << 20);
     memset(Used, 0, Blocks / 8 + 1);
     TreeError = NULL;
     TreeBlocks = 0;
@@ -620,8 +625,50 @@ static int fsck_now(const char *fsck, const char *when)
     return !status;
 }
 
+/* reiserfsck, apres une coupure. Entre le superbloc et la fin de la derniere table, il peut signaler des bits
+   apres la fin du volume, et rien d'autre : le montage suivant les remet. */
+static unsigned long Ends;
+static int fsck_cut(const char *fsck, const char *when)
+{
+    static char line[1 << 20];
+    FILE *f;
+    int only = 0, other = 0;
+    if (!fsck || !run_fsck(fsck, "arbre.img")) return 1;
+    f = fopen("arbre.img.txt", "rb");
+    while (f && fgets(line, sizeof(line), f)) {
+        if (strstr(line, "Zero bit found in on-disk bitmap")) only = 1;
+        if (strstr(line, "vpf-") || strstr(line, "bad_") || (strstr(line, "found corruptions") && strncmp(line, "1 found", 7))) other = 1;
+    }
+    if (f) fclose(f);
+    if (only && !other && k_start() >= 0 && k_stop() >= 0 && k_mount()) { Ends++; return fsck_now(fsck, when); }
+    printf("\n  ECHEC  reiserfsck, %s\n", when);
+    return 0;
+}
+
+/* Une etape d'un changement de taille, entre deux operations. RFSD_TAILLE seulement. */
+static unsigned long OldSize, SizeSteps, SizesChanged;
+static int resize_between(void)
+{
+    unsigned long to = 0, now = U32(Memory + 65536);
+    long status;
+    if (!OldSize) OldSize = now;
+    if (!k_resizing()) {
+        unsigned long least = k_smallest();
+        if (next_random() % 6) return 1;
+        to = k_total_blocks() < OldSize && next_random() % 2 ? OldSize : least + 900;
+        if (to >= OldSize) to = OldSize;
+        if (to % (BlockSize * 8) == 1) to++;
+    }
+    status = k_resize_step(to);
+    if (status < 0 && status != (long) 0xC000007F) { printf("  ECHEC  changement de taille vers %lu : %08lx\n", to, status); return 0; }
+    SizeSteps++;
+    SizesChanged += status == 1;
+    return 1;
+}
+
 static int check_changes(const char *image, const char *dir, const char *fsck)
 {
+    int resize = getenv("RFSD_TAILLE") != NULL;
     unsigned long *cuts, log_count, base, i, j, checked = 0, again = 0, before = 0, after = 0, reserved = 0;
     REQUEST *log;
     char when[80];
@@ -639,7 +686,8 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
     memcpy(States[0], Model, sizeof(Model));
     for (step = 1; step <= OPS; step++) {
         Step = Seed = step;
-        if (!random_op(step, 40000)) return 1;
+        if (!random_op(step, resize ? 9000 : 40000)) return 1;
+        for (j = next_random() % 12; resize && j > 0; j--) if (!resize_between()) return 1;
         if (next_random() % 3 == 0) k_trims(next_random() % 8 == 0);
         if (next_random() % 40 == 0) k_pause();
         if (k_reserved() > reserved) reserved = k_reserved();
@@ -659,11 +707,13 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
     Ops[OPS + 1].what = "arret";
     Step = OPS + 1;
     k_trims(1);
+    while (k_resizing()) if (k_resize_step(0) < 0) return 1;
     if (k_stop() < 0 || !k_mount() || !is_model(Model, Model, &Ops[0], 0, 1)) { printf("  ECHEC  etat final : %s\n", Why); return 1; }
     if (!fsck_now(fsck, "etat final")) return 1;
     for (step = 1; step <= OPS + 1; step++) if (!Synced[step]) Synced[step] = Synced[step - 1];
     log = Requests;
     log_count = RequestCount;
+    if (resize) printf("  %lu etapes de changement de taille entre les operations, %lu tailles changees\n", SizeSteps, SizesChanged);
     printf("  %lu TRIM partis pendant d'autres operations, %lu blocs reserves au plus, %lu attentes\n", LateTrims, reserved, ShortTrims);
     printf("  %d operations, dont %d renommages sur le meme fichier, %lu demandes au disque, jusqu'a %ld blocs dans le seul journal, %lu blocs de contenu en attente\n", OPS, SameFile, log_count, most, Gathered);
 
@@ -716,7 +766,7 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
             before++;
         }
         if (i % (TREE_CUTS / CHECKS) == 0) {
-            if (!fsck_now(fsck, when)) return 1;
+            if (resize ? !fsck_cut(fsck, when) : !fsck_now(fsck, when)) return 1;
             checked++;
         }
 
@@ -1000,14 +1050,17 @@ static int check_slots(const char *when)
 static int check_refused(const char *image, const char *fsck)
 {
     enum { TURNS = 1500 };
-    unsigned long root[2] = { 1, 2 }, i, j, stopped = 0, again = 0, went_on = 0, silent = 0, failed_at, checked = 0;
+    int sizes = getenv("RFSD_TAILLE") != NULL;
+    unsigned long total;
+    unsigned long root[2] = { 1, 2 }, i, j, changed = 0, stopped = 0, again = 0, went_on = 0, silent = 0, failed_at, checked = 0;
     static unsigned char data[LIMIT + 60000];
     char name[8], when[100];
     int turn, op, s;
     long status;
 
     FewBlocks = 512;
-    if (!load_image(image)) return 1;
+    if (!load_image(image) || !check_tree("avant")) return 1;
+    total = Blocks;
     for (turn = 0; turn < TURNS; turn++) {
         Seed = turn;
         undo_from(0); Flushed = 0;
@@ -1045,6 +1098,10 @@ static int check_refused(const char *image, const char *fsck)
             if (Grouped && next_random() % 10 == 0 && k_sync() >= 0)
                 for (j = 0; j < SLOTS; j++) if (slot[j].sure == 0) slot[j].sure = 1;
             if (next_random() % 12 == 0) k_place();
+            if (sizes && (k_resizing() || next_random() % 8 == 0)) {
+                unsigned long to = next_random() % 2 ? total : k_smallest() + 600 + next_random() % 3000;
+                changed += 1 == k_resize_step(to % (BlockSize * 8) == 1 ? to + 1 : to > total ? total : to);
+            }
 
             /* Une fois sur deux, le volume est remonte, et le disque peut refuser encore */
             if (k_failed() && turn % 2 && next_random() % 4 == 0) {
@@ -1069,6 +1126,7 @@ static int check_refused(const char *image, const char *fsck)
         if (!check_slots(when)) return 1;
         if (turn % 25 == 0) { MUST(k_start() >= 0 && k_stop() >= 0 && fsck_now(fsck, when)); checked++; }
     }
+    if (sizes) printf("  %lu tailles changees\n", changed);
     printf("  %d disques qui refusent puis acceptent : %lu arrets sans plus rien ecrire, %lu remontages, %lu continuent sans dommage, %lu refus sans effet, %lu controles par reiserfsck\n",
         TURNS, stopped, again, went_on, silent, checked);
     return 0;
@@ -1111,5 +1169,86 @@ static int check_zones(const char *image, const char *fsck)
     MUST(check_tree("zones de BitLocker") && k_stop() >= 0 && fsck_now(fsck, "zones de BitLocker"));
     printf("  zones de BitLocker : reservees ou dans ses fichiers, qui ne bougent pas ; sinon refusees\n");
     free(data);
+    return 0;
+}
+
+/* Reduire puis agrandir un volume, et couper a tout moment : tous les fichiers restent, dans l'une des deux tailles. */
+static int check_sizes(const char *image, const char *dir, const char *fsck)
+{
+    enum { SIZE_CUTS = 1200 };
+    unsigned long root[2] = { 1, 2 }, old, less, i, j, n, turn, sizes[2] = { 0, 0 }, log_count, again = 0;
+    unsigned char *data = malloc(FILE_MAX);
+    char when[80], name[40];
+    REQUEST *log;
+    long status;
+
+    if (!load_image(image) || !adopt_files(dir) || !data) return 2;
+    Step = 0;
+    KeepLog = 0;
+    if (k_start() < 0) return 1;
+    for (i = 0; i < FILE_MAX; i++) data[i] = (unsigned char) next_random();
+    /* Remplir jusqu'au bout, puis retirer au debut : il reste des fichiers tout a la fin */
+    for (n = 0; k_free() > 300 && n < 100; n++) {
+        unsigned long key[2];
+        snprintf(name, sizeof(name), "taille %lu", n);
+        if ((status = k_create(root, name, 0, 1, key)) < 0 || (status = k_write(key[0], key[1], 0, data + n, FILE_MAX - n, 1)) < 0) { printf("  ECHEC  remplir %08lx\n", status); return 1; }
+        i = free_node();
+        Model[i].alive = 1; strcpy(Model[i].name, name); Model[i].key[0] = key[0]; Model[i].key[1] = key[1];
+        Model[i].size = FILE_MAX - n; Model[i].data = data + n;
+    }
+    for (i = 0; i < n * 2 / 3; i++) {
+        snprintf(name, sizeof(name), "taille %lu", i);
+        MUST(k_remove(root, name, 2) >= 0);
+        Model[find_node(Model, 0, name)].alive = 0;
+    }
+    MUST(check_tree("avant") && k_sync() >= 0 && is_model(Model, Model, &Ops[0], 0, 1));
+    old = Blocks;
+    less = k_smallest();                           /* presque plein ensuite */
+    MUST(less > 0 && less < old && k_resize_volume(less - 1) == (long) 0xC000007F && k_resize_volume(9000) == (long) 0xC000007F);      /* trop petit : refuse */
+    MUST(check_tree("refuse") && Blocks == old);
+    printf("  %lu blocs, %lu libres, vers %lu\n", old, k_free(), less);
+
+    for (turn = 0; turn < 2; turn++) {
+        unsigned long from = turn ? less : old, to = turn ? old : less, base = 0;
+        Requests = NULL; RequestCount = RequestMax = 0; KeepLog = 1;
+        status = k_resize_volume(to);
+        if (status < 0) { printf("  ECHEC  de %lu a %lu blocs : %08lx\n", from, to, status); return 1; }
+        snprintf(when, sizeof(when), "%lu a %lu blocs", from, to);
+        MUST(check_tree(when) && Blocks == to && is_model(Model, Model, &Ops[0], 0, 1));
+        MUST(k_stop() >= 0 && k_mount() && check_tree(when) && is_model(Model, Model, &Ops[0], 0, 1) && fsck_now(fsck, when));
+        log = Requests; log_count = RequestCount;
+        printf("  %s : %ld etapes, %lu demandes au disque, %lu blocs libres", when, status, log_count, k_free());
+        for (i = log_count; i-- > 0; ) if (log[i].size) memcpy(Memory + log[i].offset, log[i].old, log[i].size);
+        Requests = NULL; RequestCount = RequestMax = 0; sizes[0] = sizes[1] = again = 0;
+        {
+            unsigned long *cuts = malloc(SIZE_CUTS * sizeof(*cuts));
+            for (i = 0; i < SIZE_CUTS; i++) {
+                /* la moitie parmi les dernieres : c'est la que la taille change */
+                unsigned long c = i % 2 && log_count > 60 ? log_count - next_random() % 60 : next_random() % (log_count + 1);
+                for (j = i; j > 0 && cuts[j - 1] > c; j--) cuts[j] = cuts[j - 1];
+                cuts[j] = c;
+            }
+            for (i = 0; i < SIZE_CUTS; i++) {
+                unsigned long safe = cuts[i];
+                while (safe > 0 && log[safe - 1].size) safe--;
+                for (; base < safe; base++) if (log[base].size) memcpy(Memory + log[base].offset, log[base].data, log[base].size);
+                for (j = safe; j < cuts[i]; j++) write_torn(&log[j]);
+                snprintf(when, sizeof(when), "de %lu a %lu, coupure %lu sur %lu", from, to, cuts[i], log_count);
+                if (!k_mount() || !check_tree(when) || (Blocks != from && Blocks != to) || !is_model(Model, Model, &Ops[0], 0, i % 20 == 0)) { printf("\n  ECHEC  %s, %lu blocs : %s\n", when, Blocks, Why); return 1; }
+                sizes[Blocks == to]++;
+                if (i % 40 < 2 && !fsck_cut(fsck, when)) return 1;
+                if (i % 10 == 0) {          /* reprendre, et finir */
+                    if (k_start() < 0 || (status = k_resize_volume(to)) < 0 || k_stop() < 0 || !k_mount() || !check_tree(when) || Blocks != to || !is_model(Model, Model, &Ops[0], 0, 0) || (i % 100 == 0 && !fsck_now(fsck, when))) {
+                        printf("\n  ECHEC  reprise, %s : %08lx %s\n", when, status, Why); return 1; }
+                    again++;
+                }
+                undo_from(0);
+            }
+            for (; base < log_count; base++) if (log[base].size) memcpy(Memory + log[base].offset, log[base].data, log[base].size);
+        }
+        printf(" ; %d coupures : %lu a l'ancienne taille, %lu a la nouvelle, %lu reprises, %lu fois la fin de la table a remettre\n", SIZE_CUTS, sizes[0], sizes[1], again, Ends);
+        KeepLog = 0;
+        MUST(k_mount() && k_start() >= 0);
+    }
     return 0;
 }
