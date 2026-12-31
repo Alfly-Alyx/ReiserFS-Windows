@@ -1172,6 +1172,9 @@ RfsdScanDir (IN PRFSD_VCB       Vcb,
          IN OUT PRFSD_DENTRY_HEAD rfsd_dir,				// Directory entry of the found item
          OUT PUNICODE_STRING    FoundName);				// Its name on the disk, to be freed by the caller
 
+BOOLEAN
+RfsdIsLinuxFolder (IN PRFSD_KEY_IN_MEMORY Directory, IN POEM_STRING Name);
+
 NTSTATUS
 RfsdLookupFileName (
         IN PRFSD_VCB            Vcb,
