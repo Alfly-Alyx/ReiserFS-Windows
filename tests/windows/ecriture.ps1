@@ -465,6 +465,7 @@ Detache $d
 Fsck $d 'corrige par chkdsk'
 }
 
+$comptees = $script:reussis + $script:echecs
 if ($env:ETAPE -eq 'abime') { . "$here\abime.ps1" }
 if ($env:ETAPE -eq 'autres') { . "$here\autres.ps1" }
 if ($env:ETAPE -in 'chiffre', 'arrachage') { . "$here\chiffre.ps1" }
@@ -475,3 +476,4 @@ if ($env:ETAPE -eq 'coupe') { . "$here\coupe.ps1" }
 if ($env:ETAPE -eq 'refus') { . "$here\refus.ps1" }
 if ($env:ETAPE -eq 'taille') { . "$here\taille.ps1" }
 if ($env:ETAPE -eq 'memoire') { . "$here\memoire.ps1" }
+if ($env:ETAPE -and $env:ETAPE -ne 'ecriture') { Verifie "l'etape $env:ETAPE a eu lieu" ($script:reussis + $script:echecs -gt $comptees) }
