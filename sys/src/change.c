@@ -2684,7 +2684,7 @@ static const struct {
 } DefragService = { 1, 6, { 0, 0, 0, 0, 0, 5 }, { 80, 654447679, 1163530548, 981569129, 3608673666, 3128964045 } };
 
 /* Is this request from one of these two processes? */
-BOOLEAN
+RFSD_SIZE_TOOL
 RfsdIsSizeTool (IN PIRP Irp)
 {
     PEPROCESS       Process = IoGetRequestorProcess(Irp);
@@ -2697,14 +2697,14 @@ RfsdIsSizeTool (IN PIRP Irp)
     PAGED_CODE();
 
     if (Irp->RequestorMode != UserMode || !Process) {
-        return FALSE;
+        return NotSizeTool;
     }
     Name = (PCSTR) PsGetProcessImageFileName(Process);
     if (_stricmp(Name, "vds.exe") == 0) {
-        return TRUE;
+        return DiskService;
     }
     if (_stricmp(Name, "svchost.exe") != 0) {
-        return FALSE;
+        return NotSizeTool;
     }
     Token = PsReferencePrimaryToken(Process);
     if (NT_SUCCESS(SeQueryInformationToken(Token, TokenGroups, (PVOID *) &Groups))) {
@@ -2714,7 +2714,7 @@ RfsdIsSizeTool (IN PIRP Irp)
         ExFreePool(Groups);
     }
     PsDereferencePrimaryToken(Token);
-    return Found;
+    return Found ? OptimizeService : NotSizeTool;
 }
 
 /*
@@ -2732,7 +2732,10 @@ RfsdCanResize (IN PRFSD_VCB Vcb)
            Vcb->Vpb->RealDevice->DriverObject != RfsdGlobal->DriverObject;      // Not inside LUKS or LVM
 }
 
-/* A TRIM sent through the volume by one of these tools would follow the wrong map, and erase files. */
+/*
+ * A TRIM sent through the volume by one of these tools would follow the wrong map, and erase files.
+ * It is refused even when they are told the right name: they may have read the map just before.
+ */
 BOOLEAN
 RfsdRefuseTool (IN PRFSD_VCB Vcb, IN PIRP Irp)
 {
@@ -2744,10 +2747,17 @@ RfsdRefuseTool (IN PRFSD_VCB Vcb, IN PIRP Irp)
     switch (IrpSp->Parameters.DeviceIoControl.IoControlCode) {
 
     case IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES:
-        return !IsFlagOn(Vcb->Flags, VCB_VOLUME_LOCKED) && RfsdIsSizeTool(Irp);     // Locked: it is formatted
+        switch (RfsdIsSizeTool(Irp)) {
+        case OptimizeService:
+            return TRUE;
+        case DiskService:
+            return !IsFlagOn(Vcb->Flags, VCB_VOLUME_LOCKED);        // Locked: it is formatted
+        }
+        return FALSE;
 
     case IOCTL_VOLUME_PREPARE_FOR_SHRINK:
-        // The partition is about to end there: never before the end of the volume
+        // Sent between the two halves of FSCTL_SHRINK_VOLUME.  The partition is about to end there:
+        // never before the end that was accepted, or that the volume has.
         if (IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(VOLUME_SHRINK_INFO) || !Irp->AssociatedIrp.SystemBuffer) {
             return FALSE;
         }
