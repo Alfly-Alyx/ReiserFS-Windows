@@ -2651,4 +2651,58 @@ complete:
     return Status;
 }
 
+/* FSCTL_EXTEND_VOLUME: Windows has made the partition larger, and gives the sectors of the volume. */
+NTSTATUS
+RfsdExtendVolume (IN PRFSD_IRP_CONTEXT IrpContext)
+{
+    PIRP                Irp = IrpContext->Irp;
+    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PRFSD_VCB           Vcb = (PRFSD_VCB) IrpSp->FileObject->FsContext;
+    RFSD_OPTIMIZE       Optimize = { 0 };
+    ULONGLONG           Blocks;
+    NTSTATUS            Status = STATUS_INVALID_PARAMETER;
+
+    PAGED_CODE();
+
+    Irp->IoStatus.Information = 0;
+
+    if (!Vcb || Vcb->Identifier.Type != RFSDVCB || !IrpSp->FileObject->FsContext2 || !Irp->AssociatedIrp.SystemBuffer ||
+        IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(ULONGLONG)) {
+        goto complete;
+    }
+    if (!IrpSp->FileObject->WriteAccess) {
+        Status = STATUS_ACCESS_DENIED;
+        goto complete;
+    }
+    Blocks = *(PULONGLONG) Irp->AssociatedIrp.SystemBuffer / (Vcb->BlockSize / 512);
+    if (Blocks < Vcb->SuperBlock->s_blocks_count || Blocks > 0xFFFFFFFF) {
+        goto complete;
+    }
+    Optimize.Block = (ULONG) Blocks - (Blocks % (Vcb->BlockSize * 8) == 1);
+
+    RfsdPauseTrims(Vcb);
+    FsRtlEnterFileSystem();
+    ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
+    Status = STATUS_SUCCESS;
+    while (NT_SUCCESS(Status) && !Optimize.Done) {
+        if (FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED | VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING)) {
+            Status = STATUS_MEDIA_WRITE_PROTECTED;
+        } else {
+            RfsdBeginChange(Vcb);
+            Status = RfsdEndChange(Vcb, RfsdResize(Vcb, &Optimize, IrpSp->FileObject));
+        }
+    }
+    ExReleaseResourceLite(&Vcb->MainResource);
+    FsRtlExitFileSystem();
+    RfsdAllowTrims(Vcb);
+    if (NT_SUCCESS(Status)) {
+        FsRtlNotifyVolumeEvent(Vcb->StreamObj, FSRTL_VOLUME_CHANGE_SIZE);
+    }
+
+complete:
+
+    RfsdCompleteIrpContext(IrpContext, Status);
+    return Status;
+}
+
 #endif // RFSD_JOURNAL_WRITE

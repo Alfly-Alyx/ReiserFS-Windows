@@ -254,6 +254,15 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                     _stricmp((PCSTR) PsGetProcessImageFileName(PsGetCurrentProcess()), "cmd.exe") == 0) {
                     RtlCopyMemory(FsAttrInfo->FileSystemName, L"NTFS\0", 10);
                 }
+                // ETUDE : 1, "ReFS" pour vds.exe ; 2, "NTFS"
+                if (Irp->RequestorMode == UserMode) {
+                    ULONG Mode = EtudeLit(L"Mode");
+
+                    if (Mode && !IsFlagOn(Vcb->Flags, VCB_READ_ONLY) && _stricmp((PCSTR) PsGetProcessImageFileName(PsGetCurrentProcess()), "vds.exe") == 0) {
+                        RtlCopyMemory(FsAttrInfo->FileSystemName, Mode == 1 ? L"ReFS\0" : L"NTFS\0", 10);
+                    }
+                    EtudeNote("nom", Mode);
+                }
 #endif
                 
                 Irp->IoStatus.Information = RequiredLength;
