@@ -54,6 +54,12 @@ Rebranche; Tout 'diskpart, retreci, rebranche' 450
 # La fin de la reduction echoue : la partition ne doit pas avoir bouge
 $pa = 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters'; $null = New-ItemProperty $pa RefuseFin -PropertyType DWord -Value 1 -Force; Dit (Diskpart 'select volume V', 'shrink desired=50'); Remove-ItemProperty $pa RefuseFin
 Tout 'fin refusee : rien ne change' 450; Demandes 'fin refusee'
+# La marque de BitLocker arrive au debut de la partition apres le montage : plus aucun changement de taille
+$null = New-ItemProperty $pa MarqueFve -PropertyType DWord -Value 1 -Force; $o = Lance "$outils\rfsdopt.exe" @($x, '/SIZE:440'); $k = $LASTEXITCODE; Verifie 'marque BitLocker apres le montage : rfsdopt refuse' ($k -ne 0) "$k $o"
+$h = [IO.File]::Open("\\.\PhysicalDrive$n", 'Open', 'Read', 'ReadWrite'); $b = New-Object byte[] 4096; $null = $h.Seek((Get-Partition -DiskNumber $n -PartitionNumber $num).Offset, 'Begin'); $null = $h.Read($b, 0, 4096); $h.Dispose(); $m = [Text.Encoding]::ASCII.GetString($b, 3, 8); Verifie 'la marque est bien sur le disque' ($m -eq '-FVE-FS-') $m
+foreach ($q in 'extend size=50', 'shrink desired=50') { Dit (Diskpart 'select volume V', $q); Verifie "marque BitLocker, diskpart $q : partition inchangee" ((Partition) -eq 450) (Partition) }
+$null = New-ItemProperty $pa MarqueFve -PropertyType DWord -Value 2 -Force; $null = Lance "$outils\rfsdopt.exe" @($x, '/SIZE'); $null = Lance "$outils\rfsdopt.exe" @($x, '/SIZE:450'); Remove-ItemProperty $pa MarqueFve
+Tout 'marque BitLocker enlevee : rien n a change' 450; Demandes 'marque BitLocker'; Rebranche; Tout 'marque BitLocker enlevee, rebranche' 450
 Dit (Diskpart 'select volume V', 'shrink desired=5000'); Tout 'diskpart, trop retrecir : refuse' 450
 Dit (Diskpart 'select volume V', 'extend size=50'); Tout 'diskpart, de nouveau 500' 500; Demandes 'le reste'
 $q = try { Get-PartitionSupportedSize -DiskNumber $n -PartitionNumber $num -ErrorAction Stop | Format-List SizeMin, SizeMax | Out-String; Resize-Partition -DiskNumber $n -PartitionNumber $num -Size 480MB -ErrorAction Stop } catch { "Resize-Partition : $_" }; Dit $q; Tout 'Resize-Partition' (Partition); Demandes 'Resize-Partition'

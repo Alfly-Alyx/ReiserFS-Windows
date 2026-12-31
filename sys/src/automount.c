@@ -338,6 +338,9 @@ RfsdIsUnderBitLocker (IN PRFSD_VCB Vcb)
         return TRUE;
     }
     Page = ExAllocatePoolWithTag(NonPagedPool, RFSD_OTHER_PAGE, RFSD_POOL_TAG);
+    { RTL_QUERY_REGISTRY_TABLE T[2] = { 0 }; ULONG V = 0; T[0].Flags = RTL_QUERY_REGISTRY_DIRECT; T[0].Name = L"MarqueFve"; T[0].EntryContext = &V;
+      RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Parameters", T, NULL, NULL);
+      if (V && Page && NT_SUCCESS(RfsdReadAt(Vcb->TargetDeviceObject, 0, Page))) { if (V == 1) RtlCopyMemory(Page + 3, "-FVE-FS-", 8); else RtlZeroMemory(Page + 3, 8); RfsdWriteDisk(Vcb, 0, RFSD_OTHER_PAGE, Page); } }
     Count = Page ? RfsdReadFveAreas(Vcb, Page, Areas) : -1;
     if (Page) {
         ExFreePool(Page);
