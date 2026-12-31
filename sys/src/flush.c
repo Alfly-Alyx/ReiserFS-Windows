@@ -111,7 +111,7 @@ RfsdFlushVolume (IN PRFSD_VCB Vcb, BOOLEAN bShutDown)
 
 #if RFSD_JOURNAL_WRITE
     {
-        NTSTATUS Status = RfsdSyncChanges(Vcb);
+        NTSTATUS Status = RfsdSyncPlaces(Vcb);         // Whoever flushes the volume may read the disk itself
 
         if (!NT_SUCCESS(Status)) {
             return Status;

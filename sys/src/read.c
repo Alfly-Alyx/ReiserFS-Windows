@@ -469,7 +469,7 @@ RfsdIsBlockAsOnDisk (IN PRFSD_VCB Vcb, IN ULONG Block)
     PAGED_CODE();
 
 #if RFSD_JOURNAL_WRITE
-    if (Vcb->GroupCount > 0 && RfsdGroupBlock(Vcb, Block)) {
+    if (RfsdGroupBlock(Vcb, Block)) {
         return FALSE;
     }
 #endif
@@ -592,8 +592,8 @@ RfsdReadBlocks (
 			  }
 
 #if RFSD_JOURNAL_WRITE
-			  // A tail in a block of the tree that is changed, but not on the disk yet
-			  if (Vcb->GroupCount > 0) {
+			  // A tail in a block of the tree that is changed, but not in its place on the disk yet
+			  {
 				  PUCHAR Changed = RfsdGroupBlock(Vcb, (ULONG) (offsetFromDisk / Vcb->BlockSize));
 
 				  if (Changed) {

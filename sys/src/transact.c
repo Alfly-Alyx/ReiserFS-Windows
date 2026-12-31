@@ -10,15 +10,21 @@
  * all of it takes place, or nothing.  RfsdCommitTransaction then adds the copies to those of
  * the transactions before it, the group, where every read of a block looks first.
  *
- * RfsdSyncVolume writes the whole group at once, waiting for the disk between each step:
+ * RfsdSyncVolume writes the whole group at once, waiting for the disk after each step:
  *
  *   1. the description and the copies, in the journal
  *   2. the commit block: from here on, the changes have taken place
+ *
+ * RfsdPutInPlace does the rest for several groups together, when the journal is full, when
+ * the volume is quiet for a while, or when it stops being written:
+ *
  *   3. the copies, in their place
- *   4. the header of the journal, which says that the group is no longer needed
+ *   4. the header of the journal, which says that the groups are no longer needed
  *
  * Unplugged before 2, the volume is as the group before left it; after 2, the replay
- * finishes the work.  File contents are not logged: they are written at once, before step 1,
+ * finishes the work.  Until 3, reads look in the memory where the copies are kept.  A block
+ * that the journal holds never receives the contents of a file before 4: the replay would
+ * destroy them.  File contents are not logged: they are written at once, before step 1,
  * and are therefore on the disk before step 2.  A block that the group frees is not used
  * again before its commit, or the contents that the disk still refers to would be lost.
  *
@@ -46,6 +52,7 @@
 #pragma alloc_text(PAGE, RfsdGroupBlock)
 #pragma alloc_text(PAGE, RfsdFreeGroup)
 #pragma alloc_text(PAGE, RfsdSyncVolume)
+#pragma alloc_text(PAGE, RfsdPutInPlace)
 #pragma alloc_text(PAGE, RfsdTrimFreeBlocks)
 #pragma alloc_text(PAGE, RfsdCommitStep)
 #pragma alloc_text(PAGE, RfsdEndTransaction)
@@ -73,15 +80,17 @@ RfsdReadHeader (IN PRFSD_VCB Vcb, OUT PVOID Buffer)
     return RfsdReadDisk(Vcb, (ULONGLONG) Block * Vcb->BlockSize, Vcb->BlockSize, Buffer, FALSE);
 }
 
-/* The disk now holds this header and Vcb->SuperBlock. */
+/* The disk now holds this header, and this super block if there is one. */
 static VOID
-RfsdRememberDisk (IN PRFSD_VCB Vcb, IN PRFSD_JOURNAL_HEADER Header)
+RfsdRememberDisk (IN PRFSD_VCB Vcb, IN PRFSD_JOURNAL_HEADER Header, IN PVOID SuperBlock OPTIONAL)
 {
     PAGED_CODE();
 
     *Vcb->DiskHeader = *Header;
-    RtlCopyMemory(Vcb->DiskSuper, Vcb->SuperBlock, SUPER_BLOCK_SIZE);
-    Vcb->DiskKnown = TRUE;
+    if (SuperBlock) {
+        RtlCopyMemory(Vcb->DiskSuper, SuperBlock, SUPER_BLOCK_SIZE);
+        Vcb->DiskKnown = TRUE;
+    }
 }
 
 /*
@@ -134,8 +143,8 @@ RfsdCheckDisk (IN PRFSD_VCB Vcb)
 }
 
 /* Every write of a mounted volume comes here. */
-NTSTATUS
-RfsdWriteBlocks (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buffer)
+static NTSTATUS
+RfsdWriteAnywhere (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buffer)
 {
     NTSTATUS Status;
 
@@ -149,6 +158,28 @@ RfsdWriteBlocks (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buff
     return RfsdWriteDisk(Vcb, (ULONGLONG) Block * Vcb->BlockSize, Count * Vcb->BlockSize, Buffer);
 }
 
+/* Contents of files, and the tail that moves to a block. */
+NTSTATUS
+RfsdWriteBlocks (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buffer)
+{
+    NTSTATUS    Status;
+    ULONG       i;
+
+    PAGED_CODE();
+
+    // It was a block of the tree a short while ago: the journal must forget it first
+    for (i = 0; i < Vcb->LoggedCount; i++) {
+        if (Vcb->Logged[i].Block >= Block && Vcb->Logged[i].Block - Block < Count) {
+            Status = RfsdPutInPlace(Vcb);
+            if (!NT_SUCCESS(Status)) {
+                return Status;
+            }
+            break;
+        }
+    }
+    return RfsdWriteAnywhere(Vcb, Block, Count, Buffer);
+}
+
 NTSTATUS
 RfsdWriteBlock (IN PRFSD_VCB Vcb, IN ULONG Block, IN PVOID Buffer)
 {
@@ -158,10 +189,8 @@ RfsdWriteBlock (IN PRFSD_VCB Vcb, IN ULONG Block, IN PVOID Buffer)
 }
 
 /* Every write done so far is safe on the disk when this returns.  Nothing before Offset will
-   be replayed any more once the disk is flushed again; until then, replaying the last
-   transaction only writes again what is already there: a block that it holds can only get
-   another use from the next one, whose own commit flushes the disk.
-   Buffer is a work area of one block. */
+   be replayed any more once the disk is flushed again: only then can that part of the journal
+   be written again.  Buffer is a work area of one block. */
 static NTSTATUS
 RfsdWriteJournalHeader (IN PRFSD_VCB Vcb, IN ULONG LastTransaction, IN ULONG Offset, IN PVOID Buffer)
 {
@@ -181,7 +210,7 @@ RfsdWriteJournalHeader (IN PRFSD_VCB Vcb, IN ULONG LastTransaction, IN ULONG Off
 
     Status = RfsdFlushDisk(Vcb);
     if (NT_SUCCESS(Status)) {
-        Status = RfsdWriteBlock(Vcb, Block, Buffer);
+        Status = RfsdWriteAnywhere(Vcb, Block, 1, Buffer);
     }
     return Status;
 }
@@ -426,6 +455,21 @@ RfsdFindInGroup (IN PRFSD_VCB Vcb, IN ULONG Block)
     return NULL;
 }
 
+static PRFSD_TRANSACTION_BLOCK
+RfsdFindLogged (IN PRFSD_VCB Vcb, IN ULONG Block)
+{
+    ULONG i;
+
+    PAGED_CODE();
+
+    for (i = 0; i < Vcb->LoggedCount; i++) {
+        if (Vcb->Logged[i].Block == Block) {
+            return &Vcb->Logged[i];
+        }
+    }
+    return NULL;
+}
+
 /* The block as the last changes left it, or NULL if the disk has it.  Not to be kept. */
 PUCHAR
 RfsdGroupBlock (IN PRFSD_VCB Vcb, IN ULONG Block)
@@ -435,6 +479,9 @@ RfsdGroupBlock (IN PRFSD_VCB Vcb, IN ULONG Block)
     PAGED_CODE();
 
     Entry = RfsdFindInGroup(Vcb, Block);
+    if (!Entry) {
+        Entry = RfsdFindLogged(Vcb, Block);
+    }
     return Entry ? Entry->Buffer : NULL;
 }
 
@@ -464,6 +511,14 @@ RfsdFreeGroup (IN PRFSD_VCB Vcb)
         ExFreePool(Vcb->Group);
         Vcb->Group = NULL;
     }
+    while (Vcb->LoggedCount > 0) {
+        ExFreePool(Vcb->Logged[--Vcb->LoggedCount].Buffer);
+    }
+    if (Vcb->Logged) {
+        ExFreePool(Vcb->Logged);
+        Vcb->Logged = NULL;
+    }
+    Vcb->LoggedLength = 0;
     if (Vcb->DiskHeader) {
         ExFreePool(Vcb->DiskHeader);
         Vcb->DiskHeader = NULL;
@@ -598,6 +653,89 @@ RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
     return STATUS_SUCCESS;
 }
 
+/* In the order of the disk. */
+static VOID
+RfsdSortBlocks (IN OUT PRFSD_TRANSACTION_BLOCK Entry, IN ULONG Count)
+{
+    ULONG i, j;
+
+    PAGED_CODE();
+
+    for (i = 1; i < Count; i++) {
+        RFSD_TRANSACTION_BLOCK Moved = Entry[i];
+
+        for (j = i; j > 0 && Entry[j - 1].Block > Moved.Block; j--) {
+            Entry[j] = Entry[j - 1];
+        }
+        Entry[j] = Moved;
+    }
+}
+
+/*
+ * Steps 3 and 4: what the journal holds goes to its place, and the journal is empty again.  The
+ * changes themselves are already safe.  After a failure of the disk nothing more is written.
+ */
+NTSTATUS
+RfsdPutInPlace (IN PRFSD_VCB Vcb)
+{
+    PRFSD_TRANSACTION_BLOCK Entry = Vcb->Logged, Super;
+    ULONG                   Count = Vcb->LoggedCount;
+    ULONG                   PartBlocks = max(RFSD_COMMIT_PART / Vcb->BlockSize, 1);
+    PUCHAR                  Part;
+    NTSTATUS                Status;
+    ULONG                   i, Blocks;
+
+    PAGED_CODE();
+
+    if (Count == 0) {
+        return STATUS_SUCCESS;
+    }
+    if (!Vcb->JournalReady) {
+        return STATUS_MEDIA_WRITE_PROTECTED;
+    }
+    Status = RfsdCheckDisk(Vcb);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    Part = ExAllocatePoolWithTag(PagedPool, PartBlocks * Vcb->BlockSize, RFSD_POOL_TAG);
+    if (!Part) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Vcb->JournalReady = FALSE;      // until everything has succeeded
+    RfsdSortBlocks(Entry, Count);
+
+    for (i = 0; NT_SUCCESS(Status) && i < Count; i += Blocks) {
+        for (Blocks = 0; Blocks < PartBlocks && i + Blocks < Count && Entry[i + Blocks].Block == Entry[i].Block + Blocks; Blocks++) {
+            RtlCopyMemory(Part + Blocks * Vcb->BlockSize, Entry[i + Blocks].Buffer, Vcb->BlockSize);
+        }
+        Status = RfsdWriteAnywhere(Vcb, Entry[i].Block, Blocks, Part);
+    }
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdWriteJournalHeader(Vcb, Vcb->JournalTransaction - 1, Vcb->JournalOffset, Part);
+    }
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdFlushDisk(Vcb);
+    }
+
+    if (NT_SUCCESS(Status)) {
+        // The changes made since then are not in this super block
+        Super = RfsdFindLogged(Vcb, SUPER_BLOCK_OFFSET / Vcb->BlockSize);
+        RfsdRememberDisk(Vcb, (PRFSD_JOURNAL_HEADER) Part, Super ? Super->Buffer + SUPER_BLOCK_OFFSET % Vcb->BlockSize : NULL);
+
+        while (Vcb->LoggedCount > 0) {
+            ExFreePool(Entry[--Vcb->LoggedCount].Buffer);
+        }
+        Vcb->LoggedLength = 0;
+        Vcb->DataWritten = FALSE;
+        Vcb->JournalReady = TRUE;
+    } else {
+        Vcb->GroupFailed = TRUE;
+    }
+    ExFreePool(Part);
+    return Status;
+}
+
 /*
  * If this fails before the commit block, the disk has not changed.  If it fails later, the
  * change is made and the next mount finishes it.  Either way nothing more can be written: the
@@ -607,7 +745,7 @@ RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
 static NTSTATUS
 RfsdCommitGroup (IN PRFSD_VCB Vcb)
 {
-    PRFSD_TRANSACTION_BLOCK Entry = Vcb->Group;
+    PRFSD_TRANSACTION_BLOCK Entry = Vcb->Group, Before;
     ULONG                   Count = Vcb->GroupCount;
     ULONG                   First = Vcb->SuperBlock->s_journal.jp_journal_1st_block;
     ULONG                   Size = Vcb->SuperBlock->s_journal.jp_journal_size;
@@ -633,6 +771,14 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
         return Status;
     }
 
+    // No more room, in the journal or in memory
+    if (Vcb->LoggedLength + Count + 2 > Size || Vcb->LoggedCount + Count > RFSD_TRANSACTION_MAX) {
+        Status = RfsdPutInPlace(Vcb);
+        if (!NT_SUCCESS(Status)) {
+            return Status;
+        }
+    }
+
     // Allocate everything first, so that only the disk can fail afterwards
     Desc = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
     Part = ExAllocatePoolWithTag(PagedPool, PartBlocks * Vcb->BlockSize, RFSD_POOL_TAG);
@@ -644,17 +790,7 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
 
     Vcb->JournalReady = FALSE;      // until everything has succeeded
 
-    // In the order of the disk, for the last step
-    for (i = 1; i < Count; i++) {
-        RFSD_TRANSACTION_BLOCK Moved = Entry[i];
-
-        for (j = i; j > 0 && Entry[j - 1].Block > Moved.Block; j--) {
-            Entry[j] = Entry[j - 1];
-        }
-        Entry[j] = Moved;
-    }
-
-    // 1. Description and copies
+    // 1. Description and copies, together: the first block is the description
     RtlZeroMemory(Desc, Vcb->BlockSize);
     Desc->TransactionId = Vcb->JournalTransaction;
     Desc->Length = Count;
@@ -664,14 +800,13 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
     }
     RtlCopyMemory((PUCHAR) Desc + Vcb->BlockSize - JOURNAL_MAGIC_FROM_END, JOURNAL_DESC_MAGIC, 8);
 
-    Status = RfsdWriteBlock(Vcb, First + Start, Desc);
-    for (i = 0; NT_SUCCESS(Status) && i < Count; i += Blocks) {
-        Position = (Start + 1 + i) % Size;
-        Blocks = min(min(PartBlocks, Count - i), Size - Position);
+    for (i = 0; NT_SUCCESS(Status) && i < Count + 1; i += Blocks) {
+        Position = (Start + i) % Size;
+        Blocks = min(min(PartBlocks, Count + 1 - i), Size - Position);
         for (j = 0; j < Blocks; j++) {
-            RtlCopyMemory(Part + j * Vcb->BlockSize, Entry[i + j].Buffer, Vcb->BlockSize);
+            RtlCopyMemory(Part + j * Vcb->BlockSize, i + j == 0 ? (PVOID) Desc : Entry[i + j - 1].Buffer, Vcb->BlockSize);
         }
-        Status = RfsdWriteBlocks(Vcb, First + Position, Blocks, Part);
+        Status = RfsdWriteAnywhere(Vcb, First + Position, Blocks, Part);
     }
     if (NT_SUCCESS(Status)) {
         Status = RfsdFlushDisk(Vcb);
@@ -685,7 +820,7 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
     RtlZeroMemory(Commit, Vcb->BlockSize);
     Commit->TransactionId = Vcb->JournalTransaction;
     Commit->Length = Count;
-    Status = RfsdWriteBlock(Vcb, First + (Start + 1 + Count) % Size, Commit);
+    Status = RfsdWriteAnywhere(Vcb, First + (Start + 1 + Count) % Size, 1, Commit);
     if (NT_SUCCESS(Status)) {
         Status = RfsdFlushDisk(Vcb);
     }
@@ -693,29 +828,32 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
         goto errorout;
     }
 
-    // 3. In place
-    for (i = 0; NT_SUCCESS(Status) && i < Count; i += Blocks) {
-        for (Blocks = 0; Blocks < PartBlocks && i + Blocks < Count && Entry[i + Blocks].Block == Entry[i].Block + Blocks; Blocks++) {
-            RtlCopyMemory(Part + Blocks * Vcb->BlockSize, Entry[i + Blocks].Buffer, Vcb->BlockSize);
+    // The rest can wait: see RfsdPutInPlace
+    Vcb->JournalOffset = (Start + Count + 2) % Size;
+    Vcb->JournalTransaction++;
+    Vcb->JournalReady = TRUE;
+    Vcb->DataWritten = FALSE;
+    if (Vcb->TrimFreed && Vcb->GroupReleased > 0) {
+        RfsdTrimGroup(Vcb);
+    }
+    for (i = 0; i < Count; i++) {
+        Before = RfsdFindLogged(Vcb, Entry[i].Block);
+        if (Before) {
+            ExFreePool(Before->Buffer);
+        } else {
+            Before = &Vcb->Logged[Vcb->LoggedCount++];
         }
-        Status = RfsdWriteBlocks(Vcb, Entry[i].Block, Blocks, Part);
-    }
-
-    // 4. Header
-    if (NT_SUCCESS(Status)) {
-        Status = RfsdWriteJournalHeader(Vcb, Vcb->JournalTransaction, (Start + Count + 2) % Size, Desc);
-    }
-    if (NT_SUCCESS(Status)) {
-        RfsdRememberDisk(Vcb, (PRFSD_JOURNAL_HEADER) Desc);
-        Vcb->JournalOffset = (Start + Count + 2) % Size;
-        Vcb->JournalTransaction++;
-        Vcb->JournalReady = TRUE;
-        Vcb->DataWritten = FALSE;
-        if (Vcb->TrimFreed && Vcb->GroupReleased > 0) {
-            RfsdTrimGroup(Vcb);
+        RtlZeroMemory(Before, sizeof(*Before));
+        Before->Block = Entry[i].Block;
+        Before->Buffer = Entry[i].Buffer;
+        if (Entry[i].Released) {
+            ExFreePool(Entry[i].Released);
         }
-        RfsdEmptyGroup(Vcb);
     }
+    Vcb->GroupCount = 0;
+    Vcb->GroupReleased = 0;
+    Vcb->LoggedLength += Count + 2;
+    Vcb->LoggedIdle = FALSE;
 
 errorout:
 
@@ -877,6 +1015,12 @@ RfsdStartWriting (IN PRFSD_VCB Vcb)
             return STATUS_INSUFFICIENT_RESOURCES;
         }
     }
+    if (!Vcb->Logged) {
+        Vcb->Logged = ExAllocatePoolWithTag(PagedPool, RFSD_TRANSACTION_MAX * sizeof(RFSD_TRANSACTION_BLOCK), RFSD_POOL_TAG);
+        if (!Vcb->Logged) {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+    }
     if (!Vcb->DiskHeader) {
         Vcb->DiskHeader = ExAllocatePoolWithTag(PagedPool, sizeof(RFSD_JOURNAL_HEADER), RFSD_POOL_TAG);
     }
@@ -897,7 +1041,7 @@ RfsdStartWriting (IN PRFSD_VCB Vcb)
     for (i = 0; NT_SUCCESS(Status) && i < Vcb->ReplayCount; i++) {
         Status = RfsdReadDisk(Vcb, (ULONGLONG) Vcb->Replay[i].JournalBlock * Vcb->BlockSize, Vcb->BlockSize, Buffer, FALSE);
         if (NT_SUCCESS(Status)) {
-            Status = RfsdWriteBlock(Vcb, Vcb->Replay[i].Block, Buffer);
+            Status = RfsdWriteAnywhere(Vcb, Vcb->Replay[i].Block, 1, Buffer);
         }
     }
 
@@ -915,6 +1059,9 @@ RfsdStartWriting (IN PRFSD_VCB Vcb)
         RfsdFreeReplay(Vcb);
         Vcb->JournalReady = TRUE;
         Status = RfsdSetVolumeState(Vcb, REISERFS_ERROR_FS);
+        if (NT_SUCCESS(Status)) {
+            Status = RfsdPutInPlace(Vcb);
+        }
         if (!NT_SUCCESS(Status)) {
             Vcb->JournalReady = FALSE;
             Vcb->GroupFailed = TRUE;
@@ -932,6 +1079,9 @@ RfsdStopWriting (IN PRFSD_VCB Vcb)
     PAGED_CODE();
 
     Status = RfsdSetVolumeState(Vcb, REISERFS_VALID_FS);
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdPutInPlace(Vcb);   // Tools that know nothing of the journal can now read it
+    }
     if (NT_SUCCESS(Status)) {
         Status = RfsdFlushDisk(Vcb);
     }

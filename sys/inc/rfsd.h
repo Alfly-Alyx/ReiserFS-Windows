@@ -614,6 +614,10 @@ typedef struct _RFSD_VCB {
     struct _RFSD_TRANSACTION_BLOCK *Group;
     ULONG                       GroupCount;
     ULONG                       GroupReleased;          // Blocks freed, but not to be given again yet
+    struct _RFSD_TRANSACTION_BLOCK *Logged;             // Blocks that only the journal of the disk has
+    ULONG                       LoggedCount;
+    ULONG                       LoggedLength;           // What they take in the journal
+    BOOLEAN                     LoggedIdle;             // Nothing was added for a while
     BOOLEAN                     GroupFailed;            // The disk refused them: nothing more is written
     BOOLEAN                     DataWritten;            // Contents of files since the last flush of the disk
     BOOLEAN                     DiskKnown;              // The next three are set
@@ -2392,6 +2396,12 @@ RfsdReportDamage (IN PRFSD_VCB Vcb);
 
 NTSTATUS
 RfsdSyncChanges (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdSyncPlaces (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdPutInPlace (IN PRFSD_VCB Vcb);
 
 NTSTATUS
 RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext);

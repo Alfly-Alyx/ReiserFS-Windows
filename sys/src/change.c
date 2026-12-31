@@ -21,8 +21,9 @@
  * Files changed through a mapping are written later on every disk.
  *
  * The names, the sizes and the places of the blocks follow within a second, together, in one
- * transaction (see transact.c).  They do not wait when a program flushes the file, writes
- * through, or closes a file it has changed on a disk that can be unplugged.
+ * transaction (see transact.c).  They do not wait when a program flushes the file or writes
+ * through, nor, on a disk that can be unplugged, when it closes a file it has changed or when
+ * it creates, renames or deletes one.
  *
  * Locks, in this order:
  *   Vcb->MainResource       names and lists; exclusive for everything but reads and writes
@@ -64,6 +65,7 @@ static BOOLEAN RfsdDiskSays(IN PRFSD_VCB Vcb, IN STORAGE_PROPERTY_ID Property);
 static ULONG RfsdGetSetting(IN ULONG Root, IN PCWSTR Path, IN PCWSTR Name, IN ULONG Default);
 static ULONG RfsdNow(VOID);
 static NTSTATUS RfsdEndChange(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
+static NTSTATUS RfsdSyncNames(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
 static NTSTATUS RfsdNameToDisk(IN PUNICODE_STRING Name, OUT POEM_STRING Disk);
 static BOOLEAN RfsdIsNewNameValid(IN PUNICODE_STRING Name);
 static VOID RfsdReloadInodes(IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key);
@@ -96,6 +98,8 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdLogDamage)
 #pragma alloc_text(PAGE, RfsdTellDamage)
 #pragma alloc_text(PAGE, RfsdSyncChanges)
+#pragma alloc_text(PAGE, RfsdSyncPlaces)
+#pragma alloc_text(PAGE, RfsdSyncNames)
 #pragma alloc_text(PAGE, RfsdCanBeUnplugged)
 #pragma alloc_text(PAGE, RfsdDiskSays)
 #pragma alloc_text(PAGE, RfsdGetSetting)
@@ -465,6 +469,15 @@ RfsdCommitThread (PVOID Context)
                 if (Vcb->GroupCount > 0 && !Vcb->GroupFailed && !NT_SUCCESS(RfsdSyncChanges(Vcb)) && !Vcb->GroupFailed) {
                     Again = TRUE;                   // Not enough memory
                 }
+                // One quiet second later, the journal is emptied too
+                if (Vcb->LoggedCount > 0 && !Vcb->GroupFailed) {
+                    if (!Vcb->LoggedIdle) {
+                        Vcb->LoggedIdle = TRUE;
+                        Again = TRUE;
+                    } else if (!NT_SUCCESS(RfsdSyncPlaces(Vcb)) && !Vcb->GroupFailed) {
+                        Again = TRUE;
+                    }
+                }
                 if (Vcb->Damaged && !Vcb->DamageHandled) {
                     if (Damaged || !ExAcquireResourceExclusiveLite(&Vcb->MainResource, FALSE)) {
                         Again = TRUE;
@@ -507,6 +520,45 @@ RfsdSyncChanges (IN PRFSD_VCB Vcb)
     }
     RfsdBeginChange(Vcb);
     return RfsdEndChange(Vcb, RfsdSyncVolume(Vcb));
+}
+
+/* The same, and the journal is empty: the disk can be read without looking there. */
+NTSTATUS
+RfsdSyncPlaces (IN PRFSD_VCB Vcb)
+{
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (Vcb->LoggedCount == 0) {
+        Status = RfsdSyncChanges(Vcb);
+        if (!NT_SUCCESS(Status) || Vcb->LoggedCount == 0) {
+            return Status;
+        }
+    }
+    RfsdBeginChange(Vcb);
+    Status = RfsdSyncVolume(Vcb);
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdPutInPlace(Vcb);
+    }
+    return RfsdEndChange(Vcb, Status);
+}
+
+/* After a new name, a renaming or a deletion: a disk that can be unplugged has it at once. */
+static NTSTATUS
+RfsdSyncNames (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
+{
+    NTSTATUS SyncStatus;
+
+    PAGED_CODE();
+
+    if (NT_SUCCESS(Status) && Vcb->SyncOnClose) {
+        SyncStatus = RfsdSyncChanges(Vcb);
+        if (!NT_SUCCESS(SyncStatus) && Vcb->GroupFailed) {      // Otherwise it is only late
+            return SyncStatus;
+        }
+    }
+    return Status;
 }
 
 /* VOLUME *******************************************************************/
@@ -1310,7 +1362,7 @@ RfsdNewObject (IN PRFSD_VCB Vcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name
     if (NT_SUCCESS(Status) && !IsDirectory && IsFlagOn(Attributes, FILE_ATTRIBUTE_READONLY)) {
         Status = RfsdSetObjectInfo(Vcb, &Key, TRUE, FALSE, 0, 0, RfsdNow());
     }
-    Status = RfsdEndChange(Vcb, Status);
+    Status = RfsdSyncNames(Vcb, RfsdEndChange(Vcb, Status));
 
     RfsdReloadInodes(Vcb, &Directory->Key);
     ExFreePool(Disk.Buffer);
@@ -1691,6 +1743,7 @@ RfsdDeleteOnCleanup (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN PFILE
         RfsdDeleteMcbNode(Vcb, Vcb->McbTree, Mcb);
         RfsdReloadInodes(Vcb, &Key);
         RfsdReloadInodes(Vcb, &Directory);
+        RfsdSyncNames(Vcb, Status);
     } else {
         RfsdReloadInode(Fcb);               // A long file may have been shortened
         RfsdSetSizes(Fcb, IsFlagOn(Mcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT) ? 0 : (LONGLONG) Fcb->Inode->i_size);
@@ -1899,6 +1952,10 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
 
         if (NT_SUCCESS(Status) && Filter) {
             RfsdNotifyReportChange(IrpContext, Vcb, Fcb, Filter, FILE_ACTION_MODIFIED);
+        }
+        // A new size waits for the contents, and for the end of the program that writes them
+        if (Class != FileEndOfFileInformation && Class != FileAllocationInformation) {
+            Status = RfsdSyncNames(Vcb, Status);
         }
 
     } __finally {
@@ -2128,7 +2185,7 @@ RfsdSetReparsePoint (IN PRFSD_IRP_CONTEXT IrpContext)
             Mcb->Key.k_dir_id = Key.k_dir_id;
             Mcb->Key.k_objectid = Key.k_objectid;
         }
-        Status = RfsdEndChange(Vcb, Status);
+        Status = RfsdSyncNames(Vcb, RfsdEndChange(Vcb, Status));
 
         if (IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
             RfsdDeleteMcbNode(Vcb, Vcb->McbTree, Mcb);

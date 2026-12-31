@@ -176,6 +176,8 @@ unsigned long k_mtime(unsigned long, unsigned long);
 long k_write(unsigned long, unsigned long, unsigned __int64, void *, unsigned long, unsigned long);
 unsigned long k_map(unsigned long);
 long k_sync(void);
+long k_logged(void);
+long k_place(void);
 const unsigned char *k_changed(unsigned long);
 extern int Grouped;
 extern unsigned long FewBlocks;
