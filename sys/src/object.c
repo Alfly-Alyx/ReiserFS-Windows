@@ -41,7 +41,6 @@
 #define RFSD_SYMLINK            0xA000
 
 #define RFSD_MAX_POINTERS(BlockSize)    ((ULONG) (RFSD_ITEM_MAX(BlockSize) / sizeof(ULONG)))
-#define RFSD_FILE_MAX(BlockSize)        ((ULONGLONG) 0xFFFFFFFF * (BlockSize))
 
 /* Where a name is, or would be, in a directory */
 typedef struct _RFSD_NAME_PLACE {
@@ -550,7 +549,7 @@ RfsdWriteToFile (
     }
     if (NT_SUCCESS(Status)) {
         Inode->i_mtime = Time;
-        Inode->i_ctime = Time;
+        Inode->i_ctime = max(Inode->i_ctime, Time);     // What the cache kept can be older
         if (End > Inode->i_size) {
             ULONGLONG Size = Inode->i_size;
 
@@ -646,7 +645,7 @@ RfsdWriteToFile (
             Inode->i_size = max(Inode->i_size, Position);
             Inode->sd_blocks += Added * (BlockSize / 512);
             Inode->i_mtime = Time;
-            Inode->i_ctime = Time;
+            Inode->i_ctime = max(Inode->i_ctime, Time);
         }
     }
 

@@ -1,0 +1,98 @@
+# Le disque part pendant l'ecriture, avec les deux reglages : "interne" (les contenus attendent dans le cache de Windows)
+# et "USB" (tout est sur le disque quand l'operation finit). Lance par ecriture.ps1. ASCII seulement.
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Threading; using Microsoft.Win32.SafeHandles;
+public static class Coupe {
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool MoveFileExW(string a, string b, uint f);
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  [DllImport("kernel32", SetLastError=true)] static extern bool WriteFile(SafeFileHandle h, IntPtr b, int n, out int lu, IntPtr o);
+  [DllImport("kernel32", SetLastError=true)] static extern bool ReadFile(SafeFileHandle h, IntPtr b, int n, out int lu, IntPtr o);
+  [DllImport("kernel32", SetLastError=true)] static extern bool FlushFileBuffers(SafeFileHandle h);
+  [DllImport("kernel32")] static extern IntPtr VirtualAlloc(IntPtr a, IntPtr n, uint t, uint p);
+  static IntPtr tampon = VirtualAlloc(IntPtr.Zero, (IntPtr)(1 << 20), 0x3000, 4);
+  const byte Vieux = 0xA5;
+  public static int Finis; public static string Erreur; static bool tout; static Thread fil;
+  static HashSet<int> surs = new HashSet<int>(); static HashSet<int> partis = new HashSet<int>(); static List<int> documents = new List<int>();
+  // Ni zero ni l'ancien contenu : chaque octet relu dit d'ou il vient
+  static byte[] Contenu(int i, int multiple = 1) { var r = new Random(i + 77); var b = new byte[(200 + (int)((long)i * 7919 % 150000) + multiple - 1) / multiple * multiple]; r.NextBytes(b); for (int k = 0; k < b.Length; k++) { if (b[k] == 0) b[k] = 1; if (b[k] == Vieux) b[k] = 0xA6; } return b; }
+  static byte[] Attendu(int i) { return Contenu(i, i % 7 == 4 ? 4096 : 1); }
+  public static void Vide(string volume) { using (var h = CreateFileW(volume, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) if (h.IsInvalid || !FlushFileBuffers(h)) throw new System.ComponentModel.Win32Exception(); }
+  // Les blocs libres gardent un ancien contenu reconnaissable
+  public static long Salit(string r, string volume) { var b = new byte[1 << 20]; for (int k = 0; k < b.Length; k++) b[k] = Vieux; long n = 0;
+    using (var f = new FileStream(r + "sale", FileMode.Create, FileAccess.Write, FileShare.None, 1)) { try { for (; ; n++) f.Write(b, 0, b.Length); } catch (IOException) { } f.Flush(true); } File.Delete(r + "sale"); Vide(volume); return n; }
+  static void Morceaux(Stream f, byte[] b, Random r) { for (int k = 0; k < b.Length; ) { int n = Math.Min(b.Length - k, 1 + r.Next(20000)); f.Write(b, k, n); k += n; } }
+  static void Un(string d, int i) {
+    var b = Attendu(i); var r = new Random(i); string nom = d + "a" + i; bool sur = tout;
+    switch (i % 7) {
+    case 0: using (var f = new FileStream(nom, FileMode.Create, FileAccess.Write, FileShare.Read, 1)) Morceaux(f, b, r); break;
+    case 1: using (var f = new FileStream(nom, FileMode.Create, FileAccess.Write, FileShare.Read, 1)) { f.SetLength(b.Length); Morceaux(f, b, r); } break;
+    case 2: using (var f = new FileStream(nom, FileMode.Create, FileAccess.Write, FileShare.Read, 1)) { Morceaux(f, b, r); f.Flush(true); lock (surs) surs.Add(i); } break;
+    case 3: using (var f = new FileStream(nom, FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.WriteThrough)) { Morceaux(f, b, r); lock (surs) surs.Add(i); } break;
+    case 4: using (var h = CreateFileW(nom, 0x40000000, 1, IntPtr.Zero, 2, 0x20000000, IntPtr.Zero)) { if (h.IsInvalid) throw new IOException("ouvrir"); int n; Marshal.Copy(b, 0, tampon, b.Length); if (!WriteFile(h, tampon, b.Length, out n, IntPtr.Zero) || !FlushFileBuffers(h)) throw new IOException("sans cache"); lock (surs) surs.Add(i); } break;
+    case 5: // Comme un programme qui enregistre : un nouveau fichier prend la place de l'ancien
+      using (var f = new FileStream(d + "nouveau", FileMode.Create, FileAccess.Write, FileShare.Read, 1)) Morceaux(f, b, r);
+      lock (surs) documents.Add(i); if (!MoveFileExW(d + "nouveau", d + "document", 1)) throw new IOException("remplacer"); return;
+    case 6: // Un nom cree, un autre change, un troisieme supprime
+      File.WriteAllBytes(d + "t" + i, b); File.WriteAllBytes(d + "s" + i, b); File.Move(d + "t" + i, nom); File.Delete(d + "s" + i); if (tout) lock (surs) partis.Add(i); break;
+    }
+    if (sur) lock (surs) surs.Add(i);
+  }
+  public static void Demarre(string d, bool toutSur) { tout = toutSur; Finis = 0; Erreur = ""; surs.Clear(); partis.Clear(); documents.Clear();
+    fil = new Thread(() => { try { for (int i = 0; i < 1000000; i++) { Un(d, i); Finis = i + 1; if (i >= 700) lock (surs) { surs.Remove(i - 700); partis.Remove(i - 700); } if (i >= 700) File.Delete(d + "a" + (i - 700)); } } catch (Exception e) { Erreur = e.Message; } }); fil.Start(); }
+  public static bool Arrete() { return fil.Join(60000); }
+  static bool Egal(byte[] a, byte[] b) { if (a.Length != b.Length) return false; for (int k = 0; k < a.Length; k++) if (a[k] != b[k]) return false; return true; }
+  // "" si tout ce qui devait etre sur le disque y est, et si rien d'ancien ne se voit
+  public static string Relit(string d, out string compte) {
+    int entiers = 0, courts = 0, zeros = 0, absents = 0; compte = "";
+    for (int i = Math.Max(0, Finis - 700); i <= Finis; i++) { if (i % 7 == 5) continue; string nom = d + "a" + i; var y = Attendu(i); bool sur = surs.Contains(i);
+      if (!File.Exists(nom)) { if (sur) return "a" + i + " manque"; absents++; continue; }
+      var x = File.ReadAllBytes(nom); if (sur && !Egal(x, y)) return "a" + i + " (sorte " + i % 7 + ") devait etre entier : " + x.Length + " octets, attendu " + y.Length;
+      if (x.Length > y.Length) return "a" + i + " est trop long"; int z = 0;
+      for (int k = 0; k < x.Length; k++) { if (x[k] == Vieux) return "a" + i + " montre un ancien contenu, octet " + k; if (x[k] == 0) z++; else if (x[k] != y[k]) return "a" + i + " : octet " + k + " d'un autre fichier"; }
+      if (z > 0) zeros++; else if (x.Length < y.Length) courts++; else entiers++; }
+    foreach (int i in partis) if (File.Exists(d + "s" + i) || File.Exists(d + "t" + i)) return "l'ancien nom de " + i + " est revenu";
+    if (File.Exists(d + "document")) { var x = File.ReadAllBytes(d + "document"); int v = documents.FindLastIndex(i => Egal(x, Attendu(i))); if (v < 0) return "le document enregistre n'est aucune de ses versions"; if (tout && v < documents.Count - 2) return "le document est une vieille version"; compte = "document : version " + (v + 1) + " sur " + documents.Count + " ; "; }
+    else if (documents.Count > 300 || tout && documents.Count > 1) return "le document manque";
+    compte += entiers + " entiers, " + courts + " plus courts, " + zeros + " finis par des zeros, " + absents + " absents"; return ""; }
+  // Remplit le disque par le cache ; rend ce que le programme croit avoir ecrit
+  public static long Plein(string n) { long t = 0; var b = Contenu(5); try { using (var f = new FileStream(n, FileMode.Create, FileAccess.Write, FileShare.None, 1)) for (; ; ) { f.Write(b, 0, b.Length); t += b.Length; } } catch (IOException e) { Erreur = e.Message; } return t; }
+  public static string RelitPlein(string n, long t) { var b = Contenu(5); var x = new byte[b.Length]; using (var f = File.OpenRead(n)) { if (f.Length < t) return f.Length + " octets, attendu " + t; for (long p = 0; p < t; p += b.Length) { int k = 0, j; while (k < x.Length && (j = f.Read(x, k, x.Length - k)) > 0) k += j; if (!Egal(x, b)) return "different vers " + p; } } return ""; }
+  // Lu sans le cache pendant qu'un autre programme le tient ouvert
+  public static string SansCache(string n) { var b = Contenu(9, 4096); using (var f = new FileStream(n, FileMode.Create, FileAccess.Write, FileShare.ReadWrite, 1)) { f.Write(b, 0, b.Length); using (var h = CreateFileW(n, 0x80000000, 3, IntPtr.Zero, 3, 0x20000000, IntPtr.Zero)) { int lu; if (h.IsInvalid || !ReadFile(h, tampon, b.Length, out lu, IntPtr.Zero)) return "erreur " + Marshal.GetLastWin32Error(); var x = new byte[lu]; Marshal.Copy(tampon, x, 0, lu); return Egal(x, b) ? "" : lu + " octets differents"; } } }
+  public static string Dossier(string d) { var date = new DateTime(2019, 5, 4, 3, 2, 0); using (var f = new FileStream(d + "date", FileMode.Create, FileAccess.Write, FileShare.ReadWrite, 1)) { f.Write(new byte[12345], 0, 12345); foreach (var e in new DirectoryInfo(d).GetFiles("date")) if (e.Length != 12345) return "taille dans le dossier : " + e.Length; } File.SetLastWriteTime(d + "date", date); foreach (var e in new DirectoryInfo(d).GetFiles("date")) if (e.LastWriteTime != date) return "date dans le dossier : " + e.LastWriteTime; return ""; }
+  public static string Date(string d) { var e = new FileInfo(d + "date"); return e.Length == 12345 && e.LastWriteTime == new DateTime(2019, 5, 4, 3, 2, 0) ? "" : e.Length + " " + e.LastWriteTime; }
+}
+'@
+$cle = 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters'
+$d = Attache "$t\ecrit.img" @('gpt')
+foreach ($mode in 'interne', 'USB') {
+    $null = New-ItemProperty $cle SyncOnClose -PropertyType DWord -Value ([int]($mode -eq 'USB')) -Force
+    Detache $d; $r = Rattache $d; $v = "\\.\$($r.Substring(0, 2))"
+    Note "[coupe, $mode]"
+    $m = "$t\temoin$mode\"; $null = New-Item -ItemType Directory -Force $m, "${r}hasard"
+    Essaie "$mode : 800 operations comme sur NTFS" { $null = [Miroir]::Hasard("${r}hasard\", $m, 11, 800) }
+    foreach ($essai in 'Dossier', 'SansCache') { $c = try { [Coupe]::$essai("$r$(if ($essai -eq 'SansCache') { 'sans' })") } catch { "$_" }; Verifie "$mode : $essai" ($c -eq '') $c }
+    $n = [Coupe]::Plein("${r}plein"); Note "         disque plein apres $n octets : $([Coupe]::Erreur)"
+    [Coupe]::Vide($v); Detache $d; Fsck $d "$mode, disque plein"; $r = Rattache $d
+    $c = [Coupe]::RelitPlein("${r}plein", $n); Verifie "$mode : tout ce que le disque plein a accepte est la" ($n -gt 50MB -and $c -eq '') $c
+    $c = [Coupe]::Date($r); Verifie "$mode : la date choisie par le programme reste" ($c -eq '') $c
+    [IO.File]::Delete("${r}plein"); [Coupe]::Vide($v)
+    $c = Pareil "${r}hasard\" $m; Verifie "$mode : les 800 operations apres remontage" ($c -eq '') $c
+    Note "         $([Coupe]::Salit($r, $v)) Mio d'ancien contenu dans l'espace libre"
+    $n = 0
+    foreach ($ms in 700, 1600, 3000, 5000, 8000, 12000) {
+        $n++; $null = New-Item -ItemType Directory "${r}c$n"; [Coupe]::Vide($v)
+        [Coupe]::Demarre("${r}c$n\", $mode -eq 'USB'); Start-Sleep -Milliseconds $ms
+        Detache $d; Verifie "$mode, coupure $n : le programme s'arrete" ([Coupe]::Arrete())
+        Fsck $d "$mode, coupure $n"
+        $r = Rattache $d; $k = ''
+        $c = try { [Coupe]::Relit("${r}c$n\", [ref]$k) } catch { "$_" }
+        Verifie "$mode, coupure $n apres $ms ms, $([Coupe]::Finis) fichiers" ($c -eq '' -and [Coupe]::Finis -gt 0) $c; Note "         $k"
+        $c = Pareil "${r}hasard\" $m; Verifie "$mode, coupure $n : les autres fichiers" ($c -eq '') $c
+        $null = Lance 'cmd.exe' @('/c', "rd /s /q ${r}c$n")
+    }
+    $null = Lance 'cmd.exe' @('/c', "rd /s /q ${r}hasard")
+    Detache $d; Fsck $d "$mode, a la fin"; $r = Rattache $d
+}
+Remove-ItemProperty $cle SyncOnClose
+Detache $d

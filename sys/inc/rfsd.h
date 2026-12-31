@@ -614,6 +614,10 @@ typedef struct _RFSD_VCB {
     struct _RFSD_TRANSACTION_BLOCK *Group;
     ULONG                       GroupCount;
     ULONG                       GroupReleased;          // Blocks freed, but not to be given again yet
+    struct _RFSD_TRANSACTION_BLOCK *Logged;             // Blocks that only the journal of the disk has
+    ULONG                       LoggedCount;
+    ULONG                       LoggedLength;           // What they take in the journal
+    BOOLEAN                     LoggedIdle;             // Nothing was added for a while
     BOOLEAN                     GroupFailed;            // The disk refused them: nothing more is written
     BOOLEAN                     DataWritten;            // Contents of files since the last flush of the disk
     BOOLEAN                     DiskKnown;              // The next three are set
@@ -621,6 +625,7 @@ typedef struct _RFSD_VCB {
     struct _RFSD_JOURNAL_HEADER *DiskHeader;            // As we left them on the disk
     PRFSD_SUPER_BLOCK           DiskSuper;
     BOOLEAN                     SyncOnClose;            // The disk may be unplugged at any time
+    BOOLEAN                     NoAhead;                // Writing is about to stop: nothing more waits in the cache
     BOOLEAN                     CanTrim;                // The disk wants to know which blocks are free
     BOOLEAN                     TrimFreed;              // At once, as Windows does by default
     BOOLEAN                     IsHardDisk;             // Known to be slow to go from one place to another
@@ -633,6 +638,11 @@ typedef struct _RFSD_VCB {
 
     LONG                        Damaged;                // Read-only until it is repaired and mounted again
     BOOLEAN                     DamageHandled;          // Writing has stopped, and Windows knows why
+
+    // Files whose cache holds more than the disk (see change.c)
+    FAST_MUTEX                  AheadMutex;             // For what follows, and for the same fields of the Fcb
+    LIST_ENTRY                  AheadList;
+    ULONG                       AheadBlocks;            // Free blocks promised to them
     
 } RFSD_VCB, *PRFSD_VCB;
 
@@ -718,6 +728,13 @@ typedef struct _RFSD_FCB {
     // Full Path Name
     UNICODE_STRING                  LongName;
 
+    // Contents that only the cache holds (see change.c), with FCB_AHEAD
+    LIST_ENTRY                      AheadLink;
+    ULONG                           AheadBlocks;    // Free blocks promised to this file
+    LONGLONG                        AheadSafe;      // Up to there, every block that will be needed exists
+    ULONG                           AheadTime;      // When a program last wrote: the disk hears of it later
+    LONGLONG                        DiskSize;       // Size of the file on the disk
+
 #if DBG
     // The Ansi Filename for debugging
     OEM_STRING                      AnsiFileName;   
@@ -736,6 +753,9 @@ typedef struct _RFSD_FCB {
 #define FCB_DELETE_PENDING          0x00000008
 #define FCB_FILE_DELETED            0x00000010
 #define FCB_FILE_MODIFIED           0x00000020
+#define FCB_AHEAD                   0x00000040
+
+#define RFSD_FILE_MAX(BlockSize)    ((ULONGLONG) 0xFFFFFFFF * (BlockSize))
 
 // Mcb Node
 
@@ -1734,21 +1754,6 @@ RfsdFastIoRead (IN PFILE_OBJECT FileObject,
         IN PDEVICE_OBJECT       DeviceObject);
 
 #ifdef _PREFAST_
-FAST_IO_WRITE RfsdFastIoWrite;
-#endif // _PREFAST_
-
-BOOLEAN
-RfsdFastIoWrite (
-        IN PFILE_OBJECT         FileObject,
-        IN PLARGE_INTEGER       FileOffset,
-        IN ULONG                Length,
-        IN BOOLEAN              Wait,
-        IN ULONG                LockKey,
-        OUT PVOID               Buffer,
-        OUT PIO_STATUS_BLOCK    IoStatus,
-        IN PDEVICE_OBJECT       DeviceObject);
-
-#ifdef _PREFAST_
 FAST_IO_QUERY_BASIC_INFO RfsdFastIoQueryBasicInfo;
 #endif // _PREFAST_
 
@@ -2393,6 +2398,12 @@ NTSTATUS
 RfsdSyncChanges (IN PRFSD_VCB Vcb);
 
 NTSTATUS
+RfsdSyncPlaces (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdPutInPlace (IN PRFSD_VCB Vcb);
+
+NTSTATUS
 RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext);
 
 VOID
@@ -2420,6 +2431,18 @@ RfsdNewObject (
 
 NTSTATUS
 RfsdCheckOtherNames (IN PRFSD_FCB Fcb, IN BOOLEAN Write);
+
+VOID
+RfsdReloadInode (IN PRFSD_FCB Fcb);
+
+NTSTATUS
+RfsdSettleFile (IN PRFSD_FCB Fcb);
+
+VOID
+RfsdLeaveAhead (IN PRFSD_FCB Fcb);
+
+VOID
+RfsdLookAhead (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key, IN OUT PRFSD_INODE Inode);
 
 NTSTATUS
 RfsdDeleteOnCleanup (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject);

@@ -336,17 +336,11 @@ DriverEntry (
     FastIoDispatch->FastIoCheckIfPossible       = RfsdFastIoCheckIfPossible;
 #if DBG
     FastIoDispatch->FastIoRead                  = RfsdFastIoRead;
-#if !RFSD_READ_ONLY
-    FastIoDispatch->FastIoWrite                 = RfsdFastIoWrite;
-#endif // !RFSD_READ_ONLY
 #else
 #pragma prefast( suppress: 28155, "allowed in file system drivers" )
     FastIoDispatch->FastIoRead                  = FsRtlCopyRead;
-#if !RFSD_READ_ONLY
-#pragma prefast( suppress: 28155, "allowed in file system drivers" )
-    FastIoDispatch->FastIoWrite                 = FsRtlCopyWrite;
-#endif // !RFSD_READ_ONLY
 #endif
+    // No FastIoWrite: every write goes through RfsdWriteFile, which knows what the disk needs
     FastIoDispatch->FastIoQueryBasicInfo        = RfsdFastIoQueryBasicInfo;
     FastIoDispatch->FastIoQueryStandardInfo     = RfsdFastIoQueryStandardInfo;
     FastIoDispatch->FastIoLock                  = RfsdFastIoLock;

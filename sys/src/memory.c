@@ -486,6 +486,7 @@ RfsdAllocateFcb (IN PRFSD_VCB   Vcb,
         CEILING_ALIGNED(Fcb->Header.FileSize.QuadPart, (ULONGLONG)Vcb->BlockSize);
 
 	Fcb->Header.ValidDataLength.QuadPart = (LONGLONG)(0x7fffffffffffffff);
+    Fcb->DiskSize = (LONGLONG) Fcb->Inode->i_size;
     
     Fcb->SectionObject.DataSectionObject = NULL;
     Fcb->SectionObject.SharedCacheMap = NULL;
@@ -558,6 +559,10 @@ RfsdFreeFcb (IN PRFSD_FCB Fcb)
         (Fcb->Identifier.Size == sizeof(RFSD_FCB)));
 
     Vcb = Fcb->Vcb;
+
+#if RFSD_JOURNAL_WRITE
+    RfsdLeaveAhead(Fcb);
+#endif
 
     FsRtlTeardownPerStreamContexts(&Fcb->Header);
 
@@ -1326,6 +1331,8 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
 
         ExInitializeResourceLite(&Vcb->McbResource);
         ExInitializeResourceLite(&Vcb->TreeResource);
+        ExInitializeFastMutex(&Vcb->AheadMutex);
+        InitializeListHead(&Vcb->AheadList);
         
         VcbResourceInitialized = TRUE;
 

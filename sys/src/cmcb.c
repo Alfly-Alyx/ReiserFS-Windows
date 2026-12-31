@@ -49,7 +49,8 @@ RfsdAcquireForLazyWrite (
         "ACQUIRE_FOR_LAZY_WRITE",
         Fcb->AnsiFileName.Buffer        ));
 
-    if (!IsFlagOn(Fcb->Vcb->Flags, VCB_READ_ONLY)) {
+    // Even if the volume is read-only: that can change before the release
+    {
         RfsdPrint(( DBG_INFO, "RfsdAcquireForLazyWrite: Key=%x,%xh %S\n", 
 			Fcb->RfsdMcb->Key.k_dir_id, Fcb->RfsdMcb->Key.k_objectid, Fcb->RfsdMcb->ShortName.Buffer ));
 
@@ -87,7 +88,7 @@ RfsdReleaseFromLazyWrite (IN PVOID Context)
         Fcb->AnsiFileName.Buffer
         ));
 
-    if (!IsFlagOn(Fcb->Vcb->Flags, VCB_READ_ONLY)) {
+    {
         RfsdPrint(( DBG_INFO, "RfsdReleaseFromLazyWrite: Inode=%x%xh %S\n", 
 			Fcb->RfsdMcb->Key.k_dir_id, Fcb->RfsdMcb->Key.k_objectid, Fcb->RfsdMcb->ShortName.Buffer ));
 
