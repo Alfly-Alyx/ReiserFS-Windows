@@ -95,6 +95,9 @@ int Grouped = 0;
 unsigned long FewBlocks = 4096;
 
 long k_sync(void) { return RfsdSyncVolume(&TestVcb); }
+/* Les blocs que seul le journal contient encore, gardes en memoire ; k_place les met a leur place */
+long k_logged(void) { return (long) TestVcb.LoggedCount; }
+long k_place(void) { return RfsdPutInPlace(&TestVcb); }
 /* Le PC dort deux secondes apres chaque operation : le disque est donc controle a chaque fois */
 static LONGLONG SleepTime = 0;
 LONGLONG RfsdSleepTime(VOID) { return SleepTime; }

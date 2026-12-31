@@ -21,9 +21,6 @@ extern PRFSD_GLOBAL RfsdGlobal;
 #ifdef ALLOC_PRAGMA
 #if DBG
 #pragma alloc_text(PAGE, RfsdFastIoRead)
-#if !RFSD_READ_ONLY
-#pragma alloc_text(PAGE, RfsdFastIoWrite)
-#endif // !RFSD_READ_ONLY
 #endif // DBG
 #pragma alloc_text(PAGE, RfsdFastIoCheckIfPossible)
 #pragma alloc_text(PAGE, RfsdFastIoQueryBasicInfo)
@@ -92,19 +89,8 @@ RfsdFastIoCheckIfPossible (
 
             } else {
 
-                // Written to the disk at once: see change.c
-                if (RFSD_READ_ONLY || IsFlagOn(Fcb->Vcb->Flags, VCB_READ_ONLY) ||
-                    IsFlagOn(Fcb->Vcb->Flags, VCB_WRITE_PROTECTED)) {
-                    bPossible = FastIoIsNotPossible;
-                } else {
-                    bPossible = FsRtlFastCheckLockForWrite(
-                        &Fcb->FileLockAnchor,
-                        FileOffset,
-                        &lLength,
-                        LockKey,
-                        FileObject,
-                        PsGetCurrentProcess());
-                }
+                // RfsdWriteFile must know of every write: see change.c
+                bPossible = FastIoIsNotPossible;
             }
 
             RfsdPrint((DBG_INFO, "RfsdFastIoCheckIfPossible: %s %s %s\n",
@@ -173,57 +159,6 @@ RfsdFastIoRead (IN PFILE_OBJECT         FileObject,
     
     return Status;
 }
-
-#if !RFSD_READ_ONLY
-
-BOOLEAN
-RfsdFastIoWrite (
-           IN PFILE_OBJECT         FileObject,
-           IN PLARGE_INTEGER       FileOffset,
-           IN ULONG                Length,
-           IN BOOLEAN              Wait,
-           IN ULONG                LockKey,
-           OUT PVOID               Buffer,
-           OUT PIO_STATUS_BLOCK    IoStatus,
-           IN PDEVICE_OBJECT       DeviceObject)
-{
-    BOOLEAN      bRet;
-    PRFSD_FCB    Fcb;
-
-    PAGED_CODE();
-
-    Fcb = (PRFSD_FCB) FileObject->FsContext;
-    
-    ASSERT(Fcb != NULL);
-    
-    ASSERT((Fcb->Identifier.Type == RFSDFCB) &&
-        (Fcb->Identifier.Size == sizeof(RFSD_FCB)));
-
-    RfsdPrint((DBG_INFO,
-        "RfsdFastIoWrite: %s %s %s\n",
-        RfsdGetCurrentProcessName(),
-        "FASTIO_WRITE",
-        Fcb->AnsiFileName.Buffer     ));
-
-    RfsdPrint((DBG_INFO,
-        "RfsdFastIoWrite: Offset: %I64xh Length: %xh Key: %xh\n",
-        FileOffset->QuadPart,
-        Length,
-        LockKey       ));
-
-    if (IsFlagOn(Fcb->Vcb->Flags, VCB_READ_ONLY)) {
-        DbgBreak();
-        return FALSE;
-    }
-
-    bRet = FsRtlCopyWrite (
-        FileObject, FileOffset, Length, Wait,
-        LockKey, Buffer, IoStatus, DeviceObject);
-    
-    return bRet;
-}
-
-#endif // !RFSD_READ_ONLY
 
 #endif /* DBG */
 

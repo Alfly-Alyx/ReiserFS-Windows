@@ -7,19 +7,30 @@
  * Off unless the registry value WritingSupport is set, and only for volumes that object.c
  * can change safely.  Any other volume stays read-only, as before.
  *
- * What a program writes goes to the disk before its request ends: the cache never holds data
- * that is not there yet, except for files changed through a mapping, which Windows writes
- * later with paging requests.  A full disk or a failure is thus reported to the program.
+ * On a disk that can be unplugged, what a program writes goes there before its request ends.
+ *
+ * On the others, as Windows does with its own file systems, it stays in the cache first and
+ * Windows writes it a little later, with paging requests.  Meanwhile the file is "ahead" of the
+ * disk:
+ *   - the blocks it will need are promised to it at once, so that a full disk is reported to
+ *     the program, never discovered later;
+ *   - on the disk the file only grows with its contents: after a power cut the end is missing,
+ *     or reads as zeros, but nothing old ever shows;
+ *   - flushing the file or the volume, writing through and writing without the cache leave
+ *     nothing behind.
+ * Files changed through a mapping are written later on every disk.
  *
  * The names, the sizes and the places of the blocks follow within a second, together, in one
- * transaction (see transact.c).  They do not wait when a program flushes the file, writes
- * through, or closes a file it has changed on a disk that can be unplugged.
+ * transaction (see transact.c).  They do not wait when a program flushes the file or writes
+ * through, nor, on a disk that can be unplugged, when it closes a file it has changed or when
+ * it creates, renames or deletes one.
  *
  * Locks, in this order:
  *   Vcb->MainResource       names and lists; exclusive for everything but reads and writes
  *   Fcb->MainResource       contents of a file, as seen by programs
  *   Fcb->PagingIoResource   sizes and blocks of a file; never held during a flush or a purge
  *   Vcb->TreeResource       the blocks of the tree: shared to read, exclusive for a transaction
+ *   Vcb->AheadMutex         the files that are ahead; nothing else is taken while it is held
  */
 
 /* INCLUDES *****************************************************************/
@@ -37,6 +48,9 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 #define WRITE_PART      (1024 * 1024)       // Lets the readers in between two parts
 
+#define AHEAD_MARGIN    2048                // Free blocks that no file waiting in the cache can count on
+#define ROOM_MARGIN     256                 // For the names and the tree
+
 #define COMMIT_DELAY    (-10 * 1000 * 1000)     // 1 second
 
 static KEVENT   CommitStop;     // Set when the driver is about to unload
@@ -51,12 +65,19 @@ static BOOLEAN RfsdDiskSays(IN PRFSD_VCB Vcb, IN STORAGE_PROPERTY_ID Property);
 static ULONG RfsdGetSetting(IN ULONG Root, IN PCWSTR Path, IN PCWSTR Name, IN ULONG Default);
 static ULONG RfsdNow(VOID);
 static NTSTATUS RfsdEndChange(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
+static NTSTATUS RfsdSyncNames(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
 static NTSTATUS RfsdNameToDisk(IN PUNICODE_STRING Name, OUT POEM_STRING Disk);
 static BOOLEAN RfsdIsNewNameValid(IN PUNICODE_STRING Name);
-static VOID RfsdReloadInode(IN PRFSD_FCB Fcb);
 static VOID RfsdReloadInodes(IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key);
 static VOID RfsdSetSizes(IN PRFSD_FCB Fcb, IN LONGLONG Size);
-static NTSTATUS RfsdWriteParts(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, OUT PULONG Written);
+static NTSTATUS RfsdWriteParts(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, OUT PULONG Written);
+static ULONG RfsdBlocksFor(IN PRFSD_VCB Vcb, IN LONGLONG Size);
+static VOID RfsdPromise(IN PRFSD_FCB Fcb, IN ULONG Blocks);
+static BOOLEAN RfsdGoAhead(IN PRFSD_FCB Fcb, IN LONGLONG Size);
+static VOID RfsdCatchUp(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN LONGLONG End);
+static VOID RfsdMakeRoom(IN PRFSD_VCB Vcb, IN ULONG Blocks);
+static VOID RfsdSetSizeAhead(IN PRFSD_FCB Fcb, IN LONGLONG Size);
+static NTSTATUS RfsdWriteAhead(IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN PLARGE_INTEGER Offset, IN ULONG Length, IN PVOID Buffer);
 static VOID RfsdForgetMcb(IN PRFSD_VCB Vcb, IN PRFSD_MCB Mcb);
 static BOOLEAN RfsdIsBelow(IN PRFSD_MCB Mcb, IN PRFSD_MCB Top);
 static VOID RfsdNotifyName(IN PRFSD_VCB Vcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN ULONG Filter, IN ULONG Action);
@@ -77,6 +98,8 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdLogDamage)
 #pragma alloc_text(PAGE, RfsdTellDamage)
 #pragma alloc_text(PAGE, RfsdSyncChanges)
+#pragma alloc_text(PAGE, RfsdSyncPlaces)
+#pragma alloc_text(PAGE, RfsdSyncNames)
 #pragma alloc_text(PAGE, RfsdCanBeUnplugged)
 #pragma alloc_text(PAGE, RfsdDiskSays)
 #pragma alloc_text(PAGE, RfsdGetSetting)
@@ -89,6 +112,16 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdReloadInodes)
 #pragma alloc_text(PAGE, RfsdSetSizes)
 #pragma alloc_text(PAGE, RfsdWriteParts)
+#pragma alloc_text(PAGE, RfsdBlocksFor)
+#pragma alloc_text(PAGE, RfsdPromise)
+#pragma alloc_text(PAGE, RfsdGoAhead)
+#pragma alloc_text(PAGE, RfsdCatchUp)
+#pragma alloc_text(PAGE, RfsdMakeRoom)
+#pragma alloc_text(PAGE, RfsdLeaveAhead)
+#pragma alloc_text(PAGE, RfsdLookAhead)
+#pragma alloc_text(PAGE, RfsdSettleFile)
+#pragma alloc_text(PAGE, RfsdSetSizeAhead)
+#pragma alloc_text(PAGE, RfsdWriteAhead)
 #pragma alloc_text(PAGE, RfsdForgetMcb)
 #pragma alloc_text(PAGE, RfsdIsBelow)
 #pragma alloc_text(PAGE, RfsdNotifyName)
@@ -214,16 +247,31 @@ RfsdIsNewNameValid (IN PUNICODE_STRING Name)
     return TRUE;
 }
 
-static VOID
+/* What the disk says, but for what only the cache knows yet. */
+VOID
 RfsdReloadInode (IN PRFSD_FCB Fcb)
 {
-    RFSD_INODE Inode;
+    PRFSD_VCB   Vcb = Fcb->Vcb;
+    RFSD_INODE  Inode;
 
     PAGED_CODE();
 
-    if (RfsdLoadInode(Fcb->Vcb, &Fcb->RfsdMcb->Key, &Inode)) {
-        RtlCopyMemory(Fcb->Inode, &Inode, sizeof(Inode));
+    if (!RfsdLoadInode(Vcb, &Fcb->RfsdMcb->Key, &Inode)) {
+        return;
     }
+    ExAcquireFastMutex(&Vcb->AheadMutex);
+    if (IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
+        // The lazy writer may have made it longer since it was read
+        Fcb->DiskSize = max(Fcb->DiskSize, (LONGLONG) Inode.i_size);
+        Inode.i_size = Fcb->Header.FileSize.QuadPart;
+        if (Fcb->AheadTime) {
+            Inode.i_mtime = Fcb->AheadTime;
+        }
+    } else {
+        Fcb->DiskSize = (LONGLONG) Inode.i_size;
+    }
+    RtlCopyMemory(Fcb->Inode, &Inode, sizeof(Inode));
+    ExReleaseFastMutex(&Vcb->AheadMutex);
 }
 
 /* Every open name of this object.  The caller holds Vcb->MainResource. */
@@ -421,6 +469,15 @@ RfsdCommitThread (PVOID Context)
                 if (Vcb->GroupCount > 0 && !Vcb->GroupFailed && !NT_SUCCESS(RfsdSyncChanges(Vcb)) && !Vcb->GroupFailed) {
                     Again = TRUE;                   // Not enough memory
                 }
+                // One quiet second later, the journal is emptied too
+                if (Vcb->LoggedCount > 0 && !Vcb->GroupFailed) {
+                    if (!Vcb->LoggedIdle) {
+                        Vcb->LoggedIdle = TRUE;
+                        Again = TRUE;
+                    } else if (!NT_SUCCESS(RfsdSyncPlaces(Vcb)) && !Vcb->GroupFailed) {
+                        Again = TRUE;
+                    }
+                }
                 if (Vcb->Damaged && !Vcb->DamageHandled) {
                     if (Damaged || !ExAcquireResourceExclusiveLite(&Vcb->MainResource, FALSE)) {
                         Again = TRUE;
@@ -463,6 +520,45 @@ RfsdSyncChanges (IN PRFSD_VCB Vcb)
     }
     RfsdBeginChange(Vcb);
     return RfsdEndChange(Vcb, RfsdSyncVolume(Vcb));
+}
+
+/* The same, and the journal is empty: the disk can be read without looking there. */
+NTSTATUS
+RfsdSyncPlaces (IN PRFSD_VCB Vcb)
+{
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    if (Vcb->LoggedCount == 0) {
+        Status = RfsdSyncChanges(Vcb);
+        if (!NT_SUCCESS(Status) || Vcb->LoggedCount == 0) {
+            return Status;
+        }
+    }
+    RfsdBeginChange(Vcb);
+    Status = RfsdSyncVolume(Vcb);
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdPutInPlace(Vcb);
+    }
+    return RfsdEndChange(Vcb, Status);
+}
+
+/* After a new name, a renaming or a deletion: a disk that can be unplugged has it at once. */
+static NTSTATUS
+RfsdSyncNames (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
+{
+    NTSTATUS SyncStatus;
+
+    PAGED_CODE();
+
+    if (NT_SUCCESS(Status) && Vcb->SyncOnClose) {
+        SyncStatus = RfsdSyncChanges(Vcb);
+        if (!NT_SUCCESS(SyncStatus) && Vcb->GroupFailed) {      // Otherwise it is only late
+            return SyncStatus;
+        }
+    }
+    return Status;
 }
 
 /* VOLUME *******************************************************************/
@@ -561,6 +657,8 @@ RfsdSuspendWriting (IN PRFSD_VCB Vcb, IN BOOLEAN ForGood)
 
     if (!IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
 
+        // A program can still be writing: once its file is flushed, nothing more may wait
+        Vcb->NoAhead = TRUE;
         RfsdFlushFiles(Vcb, FALSE);
 
         InterlockedOr((LONG *) &Vcb->Flags, VCB_READ_ONLY);
@@ -594,6 +692,7 @@ RfsdResumeWriting (IN PRFSD_VCB Vcb)
             RfsdStopWriting(Vcb);
             InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_CAN_WRITE);
         } else {
+            Vcb->NoAhead = FALSE;
             InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_READ_ONLY);
         }
     } else {
@@ -604,12 +703,256 @@ RfsdResumeWriting (IN PRFSD_VCB Vcb)
 
 /* CONTENTS *****************************************************************/
 
-static NTSTATUS
-RfsdWriteParts (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, OUT PULONG Written)
+static ULONG
+RfsdBlocksFor (IN PRFSD_VCB Vcb, IN LONGLONG Size)
+{
+    PAGED_CODE();
+
+    return (ULONG) ((Size + Vcb->BlockSize - 1) / Vcb->BlockSize);
+}
+
+/* The caller holds Vcb->AheadMutex. */
+static VOID
+RfsdPromise (IN PRFSD_FCB Fcb, IN ULONG Blocks)
+{
+    PAGED_CODE();
+
+    Fcb->Vcb->AheadBlocks += Blocks - Fcb->AheadBlocks;
+    Fcb->AheadBlocks = Blocks;
+}
+
+/*
+ * Can the cache hold what the disk does not have yet, in a file that will reach this size?  Only
+ * if every block that may be missing is free, and nobody else counts on it.  The caller holds
+ * Fcb->MainResource exclusively.
+ */
+static BOOLEAN
+RfsdGoAhead (IN PRFSD_FCB Fcb, IN LONGLONG Size)
+{
+    PRFSD_VCB   Vcb = Fcb->Vcb;
+    LONGLONG    Safe;
+    ULONG       Blocks;
+    BOOLEAN     Enough;
+
+    PAGED_CODE();
+
+    ExAcquireFastMutex(&Vcb->AheadMutex);
+
+    if (IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
+        Safe = Fcb->AheadSafe;
+    } else {
+        // With a hole, any block may be missing
+        Safe = (ULONGLONG) Fcb->Inode->sd_blocks * 512 >= (ULONGLONG) RfsdBlocksFor(Vcb, Fcb->DiskSize) * Vcb->BlockSize ?
+               Fcb->DiskSize : 0;
+    }
+    Blocks = RfsdBlocksFor(Vcb, Size) - RfsdBlocksFor(Vcb, min(Safe, Size)) + 1;     // One for a tail that moves to a block
+
+    Enough = Blocks <= Fcb->AheadBlocks ||
+             (ULONGLONG) (Vcb->AheadBlocks - Fcb->AheadBlocks) + Blocks + Blocks / 256 + AHEAD_MARGIN <= Vcb->SuperBlock->s_free_blocks_count;
+    if (Enough) {
+        if (Blocks > Fcb->AheadBlocks) {
+            RfsdPromise(Fcb, Blocks);
+        }
+        if (!IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
+            Fcb->AheadSafe = Safe;
+            Fcb->AheadTime = 0;
+            InsertTailList(&Vcb->AheadList, &Fcb->AheadLink);
+            SetFlag(Fcb->Flags, FCB_AHEAD);
+        }
+    }
+
+    ExReleaseFastMutex(&Vcb->AheadMutex);
+    return Enough;
+}
+
+/* This part of the file has just reached the disk. */
+static VOID
+RfsdCatchUp (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN LONGLONG End)
+{
+    PRFSD_VCB   Vcb = Fcb->Vcb;
+    ULONG       Blocks;
+
+    PAGED_CODE();
+
+    ExAcquireFastMutex(&Vcb->AheadMutex);
+    Fcb->DiskSize = max(Fcb->DiskSize, End);
+    if (IsFlagOn(Fcb->Flags, FCB_AHEAD) && Offset <= Fcb->AheadSafe && End > Fcb->AheadSafe) {
+        Fcb->AheadSafe = End;
+        Blocks = RfsdBlocksFor(Vcb, max(Fcb->Header.FileSize.QuadPart, End)) - RfsdBlocksFor(Vcb, End) + 1;
+        if (Blocks < Fcb->AheadBlocks) {
+            RfsdPromise(Fcb, Blocks);
+        }
+    }
+    ExReleaseFastMutex(&Vcb->AheadMutex);
+}
+
+/* Nothing of this file waits in the cache any more, or it does not matter: it is deleted. */
+VOID
+RfsdLeaveAhead (IN PRFSD_FCB Fcb)
+{
+    PRFSD_VCB Vcb = Fcb->Vcb;
+
+    PAGED_CODE();
+
+    ExAcquireFastMutex(&Vcb->AheadMutex);
+    if (IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
+        RfsdPromise(Fcb, 0);
+        RemoveEntryList(&Fcb->AheadLink);
+        ClearFlag(Fcb->Flags, FCB_AHEAD);
+    }
+    ExReleaseFastMutex(&Vcb->AheadMutex);
+}
+
+/* For a directory: the size and the date that a program would see in the file itself. */
+VOID
+RfsdLookAhead (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key, IN OUT PRFSD_INODE Inode)
+{
+    PLIST_ENTRY Entry;
+    PRFSD_FCB   Fcb;
+
+    PAGED_CODE();
+
+    ExAcquireFastMutex(&Vcb->AheadMutex);
+    for (Entry = Vcb->AheadList.Flink; Entry != &Vcb->AheadList; Entry = Entry->Flink) {
+        Fcb = CONTAINING_RECORD(Entry, RFSD_FCB, AheadLink);
+        if (SAME_OBJECT(&Fcb->RfsdMcb->Key, Key)) {
+            Inode->i_size = Fcb->Header.FileSize.QuadPart;
+            if (Fcb->AheadTime) {
+                Inode->i_mtime = Fcb->AheadTime;
+            }
+            break;
+        }
+    }
+    ExReleaseFastMutex(&Vcb->AheadMutex);
+}
+
+/*
+ * The cache of this file has just been flushed, without a failure: the disk has everything.  The
+ * caller holds Fcb->MainResource exclusively.
+ */
+NTSTATUS
+RfsdSettleFile (IN PRFSD_FCB Fcb)
 {
     PRFSD_VCB   Vcb = Fcb->Vcb;
     NTSTATUS    Status = STATUS_SUCCESS;
-    ULONG       Time = RfsdNow();
+
+    PAGED_CODE();
+
+    ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
+
+    // After a write that failed halfway, the two sizes can differ
+    if (Fcb->DiskSize != Fcb->Header.FileSize.QuadPart && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+        RfsdBeginChange(Vcb);
+        Status = RfsdEndChange(Vcb, RfsdSetFileSize(Vcb, &Fcb->RfsdMcb->Key, (ULONGLONG) Fcb->Header.FileSize.QuadPart,
+                                                    Fcb->AheadTime ? Fcb->AheadTime : RfsdNow()));
+    }
+    if (NT_SUCCESS(Status)) {
+        RfsdLeaveAhead(Fcb);
+        if (!IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+            RfsdReloadInode(Fcb);
+        }
+    }
+    ExReleaseResourceLite(&Fcb->PagingIoResource);
+    return Status;
+}
+
+/*
+ * This many blocks are about to be used by something else than the files that are ahead.  When
+ * few are left, what was promised to them must first be on the disk.  The caller holds no
+ * Fcb->MainResource, or also Vcb->MainResource exclusively.
+ */
+static VOID
+RfsdMakeRoom (IN PRFSD_VCB Vcb, IN ULONG Blocks)
+{
+    PLIST_ENTRY Entry;
+    PRFSD_FCB   Fcb;
+
+    PAGED_CODE();
+
+    if (Vcb->AheadBlocks == 0 ||
+        Vcb->SuperBlock->s_free_blocks_count >= (ULONGLONG) Vcb->AheadBlocks + Blocks + Blocks / 256 + ROOM_MARGIN) {
+        return;
+    }
+    ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
+    for (Entry = Vcb->FcbList.Flink; Entry != &Vcb->FcbList; Entry = Entry->Flink) {
+        Fcb = CONTAINING_RECORD(Entry, RFSD_FCB, Next);
+        if (IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
+            ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+            RfsdFlushFile(Fcb);
+            ExReleaseResourceLite(&Fcb->MainResource);
+        }
+    }
+    ExReleaseResourceLite(&Vcb->MainResource);
+}
+
+/* The size that programs see, before the disk knows it. */
+static VOID
+RfsdSetSizeAhead (IN PRFSD_FCB Fcb, IN LONGLONG Size)
+{
+    PAGED_CODE();
+
+    ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
+    ExAcquireFastMutex(&Fcb->Vcb->AheadMutex);
+    RfsdSetSizes(Fcb, Size);
+    Fcb->Inode->i_size = Size;
+    ExReleaseFastMutex(&Fcb->Vcb->AheadMutex);
+    ExReleaseResourceLite(&Fcb->PagingIoResource);
+}
+
+/* RfsdGoAhead has agreed.  The write begins in the file or at its end. */
+static NTSTATUS
+RfsdWriteAhead (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN PLARGE_INTEGER Offset, IN ULONG Length, IN PVOID Buffer)
+{
+    LONGLONG    OldSize = Fcb->Header.FileSize.QuadPart;
+    LONGLONG    End = Offset->QuadPart + Length;
+    NTSTATUS    Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    if (End > OldSize) {
+        RfsdSetSizeAhead(Fcb, End);
+    }
+    __try {
+        if (!FileObject->PrivateCacheMap) {
+            CcInitializeCacheMap(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize, FALSE,
+                                 &RfsdGlobal->CacheManagerCallbacks, Fcb);
+        }
+        if (End > OldSize) {
+            CcSetFileSizes(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize);
+        }
+        if (!CcCopyWrite(FileObject, Offset, Length, TRUE, Buffer)) {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+        }
+    } __except (FsRtlIsNtstatusExpected(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        Status = GetExceptionCode();
+    }
+
+    if (NT_SUCCESS(Status)) {
+        ExAcquireFastMutex(&Fcb->Vcb->AheadMutex);
+        Fcb->AheadTime = RfsdNow();
+        Fcb->Inode->i_mtime = Fcb->AheadTime;
+        ExReleaseFastMutex(&Fcb->Vcb->AheadMutex);
+        return Status;
+    }
+
+    if (End > OldSize) {
+        RfsdSetSizeAhead(Fcb, OldSize);
+        __try {
+            if (FileObject->PrivateCacheMap) {
+                CcSetFileSizes(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize);
+            }
+        } __except (FsRtlIsNtstatusExpected(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+            NOTHING;
+        }
+    }
+    return Status;
+}
+
+static NTSTATUS
+RfsdWriteParts (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, OUT PULONG Written)
+{
+    PRFSD_VCB   Vcb = Fcb->Vcb;
+    NTSTATUS    Status = STATUS_SUCCESS;
     ULONG       Part;
 
     PAGED_CODE();
@@ -640,7 +983,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
     LARGE_INTEGER       Offset = IrpSp->Parameters.Write.ByteOffset;
     BOOLEAN             PagingIo = BooleanFlagOn(Irp->Flags, IRP_PAGING_IO);
     BOOLEAN             MainAcquired = FALSE, PagingIoAcquired = FALSE;
-    BOOLEAN             Cached, Purged = TRUE;
+    BOOLEAN             Cached, Purged = TRUE, Ahead;
     IO_STATUS_BLOCK     IoStatus;
     LARGE_INTEGER       First;
     LONGLONG            OldSize, NewSize, Range;
@@ -700,14 +1043,30 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
             // Such a write never makes the file longer
             OldSize = Fcb->Header.FileSize.QuadPart;
             if (Offset.QuadPart < OldSize && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
-                Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer,
-                                        (ULONG) min((LONGLONG) Length, OldSize - Offset.QuadPart), &Written);
+                ULONG Time = IsFlagOn(Fcb->Flags, FCB_AHEAD) ? Fcb->AheadTime : 0;
+
+                Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, (ULONG) min((LONGLONG) Length, OldSize - Offset.QuadPart),
+                                        Time ? Time : RfsdNow(), &Written);
+                if (Written > 0) {
+                    RfsdCatchUp(Fcb, Offset.QuadPart, Offset.QuadPart + Written);
+                }
             }
             if (NT_SUCCESS(Status)) {
                 Irp->IoStatus.Information = Length;
             }
             __leave;
         }
+
+        // Whoever asks for the disk, or has one that can be unplugged, does not get the cache
+        Ahead = !Vcb->SyncOnClose && CommitThread &&
+                !IsFlagOn(Irp->Flags, IRP_NOCACHE) && !IsFlagOn(IrpSp->Flags, SL_WRITE_THROUGH) &&
+                !FlagOn(FileObject->Flags, FO_WRITE_THROUGH | FO_NO_INTERMEDIATE_BUFFERING);
+
+        // Both can wait for the lazy writer, so no lock is held
+        if (Ahead && !CcCanIWrite(FileObject, Length, TRUE, FALSE)) {
+            Ahead = FALSE;
+        }
+        RfsdMakeRoom(Vcb, Length / Vcb->BlockSize + 1);
 
         ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
         MainAcquired = TRUE;
@@ -733,6 +1092,32 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
             __leave;
         }
 
+        // A file with several names has several caches
+        if (Ahead && !Vcb->NoAhead && Offset.QuadPart <= OldSize && Fcb->Inode->i_links_count == 1 &&
+            (ULONGLONG) Offset.QuadPart + Length <= RFSD_FILE_MAX(Vcb->BlockSize) &&
+            RfsdGoAhead(Fcb, max(Offset.QuadPart + Length, OldSize))) {
+
+            Status = RfsdWriteAhead(Fcb, FileObject, &Offset, Length, Buffer);
+            if (NT_SUCCESS(Status)) {
+                SetFlag(FileObject->Flags, FO_FILE_MODIFIED);
+                SetFlag(Fcb->Flags, FCB_FILE_MODIFIED);
+                if (Fcb->Header.FileSize.QuadPart != OldSize) {
+                    SetFlag(FileObject->Flags, FO_FILE_SIZE_CHANGED);
+                }
+                Irp->IoStatus.Information = Length;
+                if (IsFlagOn(FileObject->Flags, FO_SYNCHRONOUS_IO)) {
+                    FileObject->CurrentByteOffset.QuadPart = Offset.QuadPart + Length;
+                }
+            }
+            __leave;
+        }
+        if (IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
+            Status = RfsdFlushFile(Fcb);
+            if (!NT_SUCCESS(Status)) {
+                __leave;
+            }
+        }
+
         // The pages that change, with the one that holds the current end of the file
         First.QuadPart = min(Offset.QuadPart, OldSize) & ~((LONGLONG) PAGE_SIZE - 1);
         Range = Offset.QuadPart + Length - First.QuadPart;
@@ -754,7 +1139,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
         ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
         PagingIoAcquired = TRUE;
 
-        Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, Length, &Written);
+        Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, Length, RfsdNow(), &Written);
 
         // Even after a failure, part of it may be written
         RfsdReloadInode(Fcb);
@@ -830,7 +1215,6 @@ RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size)
     PRFSD_VCB       Vcb = Fcb->Vcb;
     LONGLONG        OldSize = Fcb->Header.FileSize.QuadPart;
     LARGE_INTEGER   NewSize, First;
-    IO_STATUS_BLOCK IoStatus;
     BOOLEAN         Initialized = FALSE;
     NTSTATUS        Status;
 
@@ -849,9 +1233,9 @@ RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size)
     }
 
     if (Fcb->SectionObject.DataSectionObject) {
-        CcFlushCache(&Fcb->SectionObject, NULL, 0, &IoStatus);
-        if (!NT_SUCCESS(IoStatus.Status)) {
-            return IoStatus.Status;
+        Status = RfsdFlushFile(Fcb);
+        if (!NT_SUCCESS(Status)) {
+            return Status;
         }
     }
 
@@ -971,13 +1355,14 @@ RfsdNewObject (IN PRFSD_VCB Vcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name
     if (!NT_SUCCESS(Status)) {
         return Status;
     }
+    RfsdMakeRoom(Vcb, 0);
 
     RfsdBeginChange(Vcb);
     Status = RfsdCreateObject(Vcb, &Directory->Key, Disk.Buffer, Disk.Length, IsDirectory, NULL, 0, RfsdNow(), &Key);
     if (NT_SUCCESS(Status) && !IsDirectory && IsFlagOn(Attributes, FILE_ATTRIBUTE_READONLY)) {
         Status = RfsdSetObjectInfo(Vcb, &Key, TRUE, FALSE, 0, 0, RfsdNow());
     }
-    Status = RfsdEndChange(Vcb, Status);
+    Status = RfsdSyncNames(Vcb, RfsdEndChange(Vcb, Status));
 
     RfsdReloadInodes(Vcb, &Directory->Key);
     ExFreePool(Disk.Buffer);
@@ -999,6 +1384,7 @@ RfsdForgetMcb (IN PRFSD_VCB Vcb, IN PRFSD_MCB Mcb)
         return;
     }
     SetFlag(Fcb->Flags, FCB_FILE_DELETED);
+    RfsdLeaveAhead(Fcb);
     if (Fcb->ReferenceCount == 0) {
         RemoveEntryList(&Fcb->Next);
         RfsdFreeFcb(Fcb);                   // and the Mcb with it
@@ -1206,6 +1592,15 @@ RfsdRename (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN PRFSD_MCB Dire
         }
     }
 
+    // Programs save a file by writing another one that takes its place: never leave the new name
+    // with neither the old contents nor the new ones
+    if (Replaced && IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
+        Status = RfsdFlushFile(Fcb);
+        if (!NT_SUCCESS(Status)) {
+            return Status;
+        }
+    }
+
     OldDirectory = Before->Key;
     RfsdNotifyReportChange(IrpContext, Vcb, Fcb, Filter,
                            Before == Directory ? FILE_ACTION_RENAMED_OLD_NAME : FILE_ACTION_REMOVED);
@@ -1258,6 +1653,14 @@ RfsdLink (IN PRFSD_FCB Fcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN 
     }
     if (Replaced == Mcb) {
         return Replace ? STATUS_SUCCESS : STATUS_OBJECT_NAME_COLLISION;
+    }
+
+    // The new name will have its own cache
+    if (IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
+        Status = RfsdFlushFile(Fcb);
+        if (!NT_SUCCESS(Status)) {
+            return Status;
+        }
     }
 
     Status = RfsdNameToDisk(Name, &New);
@@ -1324,6 +1727,7 @@ RfsdDeleteOnCleanup (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN PFILE
     Status = RfsdEndChange(Vcb, RfsdRemoveObject(Vcb, &Directory, Name.Buffer, Name.Length, RfsdNow()));
     if (NT_SUCCESS(Status)) {
         SetFlag(Fcb->Flags, FCB_FILE_DELETED);
+        RfsdLeaveAhead(Fcb);                // What the cache still holds is of no use
         RfsdSetSizes(Fcb, 0);
     }
     ExReleaseResourceLite(&Fcb->PagingIoResource);
@@ -1339,6 +1743,7 @@ RfsdDeleteOnCleanup (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN PFILE
         RfsdDeleteMcbNode(Vcb, Vcb->McbTree, Mcb);
         RfsdReloadInodes(Vcb, &Key);
         RfsdReloadInodes(Vcb, &Directory);
+        RfsdSyncNames(Vcb, Status);
     } else {
         RfsdReloadInode(Fcb);               // A long file may have been shortened
         RfsdSetSizes(Fcb, IsFlagOn(Mcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT) ? 0 : (LONGLONG) Fcb->Inode->i_size);
@@ -1403,6 +1808,11 @@ RfsdSetBasic (IN PRFSD_FCB Fcb, IN PFILE_BASIC_INFORMATION Info)
 
     RfsdBeginChange(Vcb);
     Status = RfsdEndChange(Vcb, RfsdSetObjectInfo(Vcb, &Fcb->RfsdMcb->Key, SetReadOnly, SetWritable, Atime, Mtime, RfsdNow()));
+    if (Mtime && NT_SUCCESS(Status)) {
+        ExAcquireFastMutex(&Vcb->AheadMutex);
+        Fcb->AheadTime = Mtime;             // The contents that follow do not change it
+        ExReleaseFastMutex(&Vcb->AheadMutex);
+    }
     RfsdReloadInodes(Vcb, &Fcb->RfsdMcb->Key);
 
     if (NT_SUCCESS(Status) && SetReadOnly) {
@@ -1450,6 +1860,7 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
     if (Length < Needed) {
         return STATUS_INFO_LENGTH_MISMATCH;
     }
+    RfsdMakeRoom(Vcb, 0);
 
     ExAcquireResourceExclusiveLite(&Vcb->MainResource, TRUE);
     ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
@@ -1541,6 +1952,10 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
 
         if (NT_SUCCESS(Status) && Filter) {
             RfsdNotifyReportChange(IrpContext, Vcb, Fcb, Filter, FILE_ACTION_MODIFIED);
+        }
+        // A new size waits for the contents, and for the end of the program that writes them
+        if (Class != FileEndOfFileInformation && Class != FileAllocationInformation) {
+            Status = RfsdSyncNames(Vcb, Status);
         }
 
     } __finally {
@@ -1770,7 +2185,7 @@ RfsdSetReparsePoint (IN PRFSD_IRP_CONTEXT IrpContext)
             Mcb->Key.k_dir_id = Key.k_dir_id;
             Mcb->Key.k_objectid = Key.k_objectid;
         }
-        Status = RfsdEndChange(Vcb, Status);
+        Status = RfsdSyncNames(Vcb, RfsdEndChange(Vcb, Status));
 
         if (IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
             RfsdDeleteMcbNode(Vcb, Vcb->McbTree, Mcb);

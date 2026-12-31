@@ -50,7 +50,7 @@ __drv_mustHoldCriticalRegion
 NTSTATUS
 RfsdFlushFiles (IN PRFSD_VCB Vcb, BOOLEAN bShutDown)
 {
-    IO_STATUS_BLOCK IoStatus = { 0 };
+    NTSTATUS        Status = STATUS_SUCCESS, FileStatus;
     PRFSD_FCB       Fcb;
     PLIST_ENTRY     ListEntry;
 
@@ -75,13 +75,10 @@ RfsdFlushFiles (IN PRFSD_VCB Vcb, BOOLEAN bShutDown)
                 &Fcb->MainResource,
                 TRUE )) {
 
-                IoStatus.Status = RfsdFlushFile(Fcb);
-/*
-                if (bShutDown)
-                    IoStatus.Status = RfsdPurgeFile(Fcb, TRUE);
-                else
-                    IoStatus.Status = RfsdFlushFile(Fcb);
-*/
+                FileStatus = RfsdFlushFile(Fcb);
+                if (NT_SUCCESS(Status)) {
+                    Status = FileStatus;        // The first failure, after trying them all
+                }
                 ExReleaseResourceForThreadLite(
                     &Fcb->MainResource,
                     ExGetCurrentResourceThread());
@@ -89,7 +86,7 @@ RfsdFlushFiles (IN PRFSD_VCB Vcb, BOOLEAN bShutDown)
         }
     }
 
-    return IoStatus.Status;
+    return Status;
 }
 
 __drv_mustHoldCriticalRegion
@@ -114,7 +111,7 @@ RfsdFlushVolume (IN PRFSD_VCB Vcb, BOOLEAN bShutDown)
 
 #if RFSD_JOURNAL_WRITE
     {
-        NTSTATUS Status = RfsdSyncChanges(Vcb);
+        NTSTATUS Status = RfsdSyncPlaces(Vcb);         // Whoever flushes the volume may read the disk itself
 
         if (!NT_SUCCESS(Status)) {
             return Status;
@@ -154,6 +151,12 @@ RfsdFlushFile (IN PRFSD_FCB Fcb)
     CcFlushCache(&(Fcb->SectionObject), NULL, 0, &IoStatus);
 
     ClearFlag(Fcb->Flags, FCB_FILE_MODIFIED);
+
+#if RFSD_JOURNAL_WRITE
+    if (NT_SUCCESS(IoStatus.Status) && IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
+        return RfsdSettleFile(Fcb);
+    }
+#endif
 
     return IoStatus.Status;
 }
@@ -240,7 +243,13 @@ RfsdFlush (IN PRFSD_IRP_CONTEXT IrpContext)
             }
 #endif
 
-            Status = RfsdFlushVolume((PRFSD_VCB)(FcbOrVcb), FALSE);
+            {
+                NTSTATUS VolumeStatus = RfsdFlushVolume((PRFSD_VCB)(FcbOrVcb), FALSE);
+
+                if (NT_SUCCESS(Status)) {
+                    Status = VolumeStatus;
+                }
+            }
 
             if (NT_SUCCESS(Status) && IsFlagOn(Vcb->StreamObj->Flags, FO_FILE_MODIFIED)) {
                 ClearFlag(Vcb->StreamObj->Flags, FO_FILE_MODIFIED);
