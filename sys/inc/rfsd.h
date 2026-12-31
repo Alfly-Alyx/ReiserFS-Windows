@@ -1925,6 +1925,10 @@ RfsdDeleteFile(
 // Flush.c
 //
 
+__drv_mustHoldCriticalRegion
+NTSTATUS
+RfsdFlushInList (IN PRFSD_VCB Vcb, IN PRFSD_FCB Fcb, IN BOOLEAN Tell, OUT PLIST_ENTRY *Next);
+
 NTSTATUS
 RfsdFlushFiles (IN PRFSD_VCB Vcb, BOOLEAN bShutDown);
 

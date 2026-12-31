@@ -1168,12 +1168,12 @@ RfsdMakeRoom (IN PRFSD_VCB Vcb, IN ULONG Blocks)
         return;
     }
     ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
-    for (Entry = Vcb->FcbList.Flink; Entry != &Vcb->FcbList; Entry = Entry->Flink) {
+    for (Entry = Vcb->FcbList.Flink; Entry != &Vcb->FcbList; ) {
         Fcb = CONTAINING_RECORD(Entry, RFSD_FCB, Next);
         if (IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
-            ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
-            RfsdFlushFile(Fcb);
-            ExReleaseResourceLite(&Fcb->MainResource);
+            RfsdFlushInList(Vcb, Fcb, FALSE, &Entry);
+        } else {
+            Entry = Entry->Flink;
         }
     }
     ExReleaseResourceLite(&Vcb->MainResource);
