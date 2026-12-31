@@ -499,46 +499,21 @@ RfsdGetSetting (IN ULONG Root, IN PCWSTR Path, IN PCWSTR Name, IN ULONG Default)
     return NT_SUCCESS(RtlQueryRegistryValues(Root, Path, Table, NULL, NULL)) ? Value : Default;
 }
 
-/* Only the disks that are normally inside the computer, or say that they stay, cannot. */
+/*
+ * The choice of Windows, the one that FAT follows too: "Quick removal", the default for USB disks since Windows 10 1809,
+ * or "Better performance", for disks inside the computer and for USB disks where the user asked for it.  A card in its
+ * reader can always go.  A disk that does not answer is one that can go: slower, but nothing is lost.
+ */
 static BOOLEAN
 RfsdCanBeUnplugged (IN PRFSD_VCB Vcb)
 {
-    STORAGE_PROPERTY_QUERY      Query = { StorageDeviceProperty, PropertyStandardQuery };
-    STORAGE_HOTPLUG_INFO        Plug;
-    PSTORAGE_DEVICE_DESCRIPTOR  Device;
-    ULONG                       Size = 1024;
-    BOOLEAN                     Unplugged = TRUE;
+    STORAGE_HOTPLUG_INFO        Plug = { 0 };
+    ULONG                       Size = sizeof(Plug);
 
     PAGED_CODE();
 
-    Device = ExAllocatePoolWithTag(NonPagedPool, Size, RFSD_POOL_TAG);
-    if (!Device) {
-        return TRUE;
-    }
-    RtlZeroMemory(Device, Size);
-    if (NT_SUCCESS(RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_STORAGE_QUERY_PROPERTY, &Query, sizeof(Query), Device, &Size)) &&
-        Size >= (ULONG) FIELD_OFFSET(STORAGE_DEVICE_DESCRIPTOR, RawPropertiesLength) && !Device->RemovableMedia) {
-
-        switch (Device->BusType) {
-        case BusTypeScsi:
-        case BusTypeAtapi:
-        case BusTypeAta:
-        case BusTypeRAID:
-        case BusTypeSas:
-        case BusTypeSata:
-        case BusTypeNvme:
-            Unplugged = FALSE;
-        }
-    }
-    ExFreePool(Device);
-
-    Size = sizeof(Plug);
-    if (!Unplugged &&
-        NT_SUCCESS(RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0, &Plug, &Size)) &&
-        Size >= sizeof(Plug) && (Plug.MediaRemovable || Plug.DeviceHotplug)) {
-        Unplugged = TRUE;
-    }
-    return Unplugged;
+    return !NT_SUCCESS(RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_STORAGE_GET_HOTPLUG_INFO, NULL, 0, &Plug, &Size)) ||
+           Size < sizeof(Plug) || Plug.MediaRemovable || Plug.MediaHotplug || Plug.DeviceHotplug;
 }
 
 /* Called once by the mount, when the Vcb is complete. */
