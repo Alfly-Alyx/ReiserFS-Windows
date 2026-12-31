@@ -232,6 +232,39 @@ Fsck $d 'apres les operations'
 $r = Rattache $d
 foreach ($g in 1, 2, 3) { $c = Pareil "${r}hasard$g\" "$t\miroir$g\"; Verifie "tirage $g relu apres remontage" ($c -eq '') $c }
 
+Note '[ecriture] fichiers changes pendant leur defragmentation'
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Collections.Generic;
+public static class Bouge {
+  // De grands fichiers ecrits a tour de role, donc en morceaux, puis raccourcis, recrits, rallonges ou supprimes ; compares a la memoire
+  public static string Tourne(string d, int graine, int secondes) { var r = new Random(graine); var M = new byte[6][]; var compte = new int[6]; int faux = 0, tours = 0; string premier = ""; Directory.CreateDirectory(d);
+    var fin = DateTime.Now.AddSeconds(secondes);
+    while (DateTime.Now < fin) { tours++;
+      var S = new FileStream[6]; for (int k = 0; k < 6; k++) { S[k] = new FileStream(d + "b" + k, FileMode.Create); M[k] = new byte[2500000 + r.Next(3000000)]; r.NextBytes(M[k]); }
+      for (int p = 0; p < 5500000; p += 8192) for (int k = 0; k < 6; k++) if (p < M[k].Length) { S[k].Write(M[k], p, Math.Min(8192, M[k].Length - p)); if (p % 65536 == 0) S[k].Flush(true); }
+      foreach (var q in S) q.Close();
+      for (int i = 0; i < 60; i++) { int k = r.Next(6), op = r.Next(6); string f = d + "b" + k; compte[op]++;
+        if (op == 0 || op == 1) { int t = r.Next(M[k].Length + 1); using (var q = new FileStream(f, FileMode.Open)) { q.SetLength(t); Array.Resize(ref M[k], t); if (op == 1) { var b = new byte[r.Next(900000)]; r.NextBytes(b); q.Position = t; q.Write(b, 0, b.Length); Array.Resize(ref M[k], t + b.Length); Array.Copy(b, 0, M[k], t, b.Length); } } }
+        else if (op == 2) { var b = new byte[Math.Min(M[k].Length, r.Next(700000))]; r.NextBytes(b); int o = r.Next(M[k].Length - b.Length + 1); using (var q = new FileStream(f, FileMode.Open)) { q.Position = o; q.Write(b, 0, b.Length); } Array.Copy(b, 0, M[k], o, b.Length); }
+        else if (op == 3) { M[k] = new byte[r.Next(3000000)]; r.NextBytes(M[k]); File.WriteAllBytes(f, M[k]); }
+        else if (op == 4) { var b = new byte[r.Next(500000)]; r.NextBytes(b); int t = M[k].Length; using (var q = new FileStream(f, FileMode.Append)) q.Write(b, 0, b.Length); Array.Resize(ref M[k], t + b.Length); Array.Copy(b, 0, M[k], t, b.Length); }
+        else { File.Delete(f); if (r.Next(2) == 0) System.Threading.Thread.Sleep(15); M[k] = new byte[r.Next(2000000)]; r.NextBytes(M[k]); File.WriteAllBytes(f, M[k]); }
+        if (r.Next(3) == 0) System.Threading.Thread.Sleep(r.Next(25)); }
+      for (int k = 0; k < 6; k++) if (!Pareil(File.ReadAllBytes(d + "b" + k), M[k])) { faux++; if (premier == "") premier = "tour " + tours + ", b" + k; } }
+    Attendu = M; return faux == 0 ? "" : faux + " faux : " + premier + "|" + tours; }
+  public static byte[][] Attendu; public static bool Pareil(byte[] a, byte[] b) { if (a.Length != b.Length) return false; for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false; return true; }
+  public static int Relit(string d) { int faux = 0; for (int k = 0; k < 6; k++) if (!Pareil(File.ReadAllBytes(d + "b" + k), Attendu[k])) faux++; return faux; }
+}
+'@
+$x = $r.Substring(0, 2); $avant = [Etat]::Volume($x); $k = Start-Process cmd.exe "/c for /L %i in (1,1,100000) do @$outils\rfsdopt.exe $x /D /ANYDISK >> $t\bouge.txt" -PassThru -WindowStyle Hidden
+$c = [Bouge]::Tourne("${r}bouge\", 3, 40); $vivant = -not $k.HasExited; taskkill.exe /f /t /pid $k.Id | Out-Null; Start-Sleep 1
+$q = Get-Content "$t\bouge.txt"; $mo = 0; $q | ForEach-Object { if ($_ -match '^(\d+) M[Bo] ') { $mo += [int]$Matches[1] } }
+Note "         $(@($q -match 'files,|fichiers,').Count) defragmentations, $mo Mo deplaces ; $(($q -match 'ailure|chec|amag') -join ' ; ')"
+Verifie 'defragmentation : tous les fichiers changes sont justes' ($c -eq '' -and $vivant -and $mo -gt 50) "$c, $vivant, $mo Mo"; Verifie 'defragmentation : aucune erreur' (-not ($q -match 'ailure|chec|amag')) "$($q -match 'ailure|chec|amag' | Select-Object -First 3)"
+$e = [Etat]::Volume($x); Verifie 'defragmentation : volume pas signale abime' ($e -eq $avant) "$avant $e"
+Detache $d; Fsck $d 'fichiers changes pendant leur defragmentation'; $r = Rattache $d; $c = [Bouge]::Relit("${r}bouge\"); Verifie 'defragmentation : relus apres remontage' ($c -eq 0) $c
+Remove-Item "${r}bouge" -Recurse -Force
+
 Note '[ecriture] optimisation'
 $x = $r.Substring(0, 2); $opt = "$outils\rfsdopt.exe"
 $null = New-Item -ItemType Directory "${r}morceaux"
