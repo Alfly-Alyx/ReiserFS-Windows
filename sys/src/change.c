@@ -73,6 +73,7 @@ static NTSTATUS RfsdEndChange(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
 static NTSTATUS RfsdSyncNames(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
 static NTSTATUS RfsdNameToDisk(IN PUNICODE_STRING Name, OUT POEM_STRING Disk);
 static BOOLEAN RfsdIsNewNameValid(IN PUNICODE_STRING Name);
+static BOOLEAN RfsdIsLinuxName(IN PRFSD_MCB Directory, IN PUNICODE_STRING Name);
 static VOID RfsdReloadInodes(IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key);
 static VOID RfsdSetSizes(IN PRFSD_FCB Fcb, IN LONGLONG Size);
 static NTSTATUS RfsdWriteParts(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, IN BOOLEAN Later, OUT PULONG Written);
@@ -120,6 +121,7 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdEndChange)
 #pragma alloc_text(PAGE, RfsdNameToDisk)
 #pragma alloc_text(PAGE, RfsdIsNewNameValid)
+#pragma alloc_text(PAGE, RfsdIsLinuxName)
 #pragma alloc_text(PAGE, RfsdReloadInode)
 #pragma alloc_text(PAGE, RfsdReloadInodes)
 #pragma alloc_text(PAGE, RfsdSetSizes)
@@ -234,6 +236,23 @@ RfsdNameToDisk (IN PUNICODE_STRING Name, OUT POEM_STRING Disk)
         return STATUS_OBJECT_NAME_INVALID;
     }
     return STATUS_SUCCESS;
+}
+
+/* This name would give a file that nobody can open: see RfsdIsLinuxFolder. */
+static BOOLEAN
+RfsdIsLinuxName (IN PRFSD_MCB Directory, IN PUNICODE_STRING Name)
+{
+    OEM_STRING  Disk;
+    BOOLEAN     Is;
+
+    PAGED_CODE();
+
+    if (!NT_SUCCESS(RfsdNameToDisk(Name, &Disk))) {
+        return FALSE;
+    }
+    Is = RfsdIsLinuxFolder(&Directory->Key, &Disk);
+    ExFreePool(Disk.Buffer);
+    return Is;
 }
 
 /* No stream either: ReiserFS has none. */
@@ -1625,6 +1644,9 @@ RfsdNewObject (IN PRFSD_VCB Vcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name
     if (!RfsdIsNewNameValid(Name)) {
         return STATUS_OBJECT_NAME_INVALID;
     }
+    if (RfsdIsLinuxName(Directory, Name)) {
+        return STATUS_ACCESS_DENIED;
+    }
     Status = RfsdNameToDisk(Name, &Disk);
     if (!NT_SUCCESS(Status)) {
         return Status;
@@ -1729,6 +1751,9 @@ RfsdFindReplaced (
     PAGED_CODE();
 
     *Found = NULL;
+    if (RfsdIsLinuxName(Directory, Name)) {
+        return STATUS_ACCESS_DENIED;
+    }
     Status = RfsdLookupFileName(Vcb, Name, Directory, &Mcb, &Inode, NULL);
     if (RfsdIsReadError(Status)) {
         return Status;

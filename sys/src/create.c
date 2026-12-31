@@ -38,6 +38,7 @@ typedef struct _RFSD_SCANDIR_CALLBACK_CONTEXT {
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, RfsdLookupFileName)
 #pragma alloc_text(PAGE, RfsdScanDir)
+#pragma alloc_text(PAGE, RfsdIsLinuxFolder)
 #pragma alloc_text(PAGE, RfsdCreateFile)
 #pragma alloc_text(PAGE, RfsdCreateVolume)
 #pragma alloc_text(PAGE, RfsdCreate)
@@ -295,6 +296,21 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
     }
 
     return Status;
+}
+
+/*
+ * The folder at the root where Linux keeps the extended attributes and the ACLs of all the files.
+ * Nobody can open it, change it or take its name, as with Linux.
+ */
+BOOLEAN
+RfsdIsLinuxFolder (IN PRFSD_KEY_IN_MEMORY Directory, IN POEM_STRING Name)
+{
+    static const CHAR Folder[] = ".reiserfs_priv";
+
+    PAGED_CODE();
+
+    return Directory->k_dir_id == RFSD_ROOT_PARENT_ID && Directory->k_objectid == RFSD_ROOT_OBJECT_ID &&
+           Name->Length == sizeof(Folder) - 1 && RtlEqualMemory(Name->Buffer, Folder, sizeof(Folder) - 1);
 }
 
 /** (This function is only called by LookupFileName.)
@@ -1546,6 +1562,10 @@ RfsdScanDirCallback(
 													 pDirectoryItemHeader->ih_item_len		// Otherwise this is the first entry, the end of which is the end of the item.
 									  ) -  pCurrentDentry->deh_location;
 			OemName.Length			= RfsdStringLength(OemName.Buffer, OemName.MaximumLength);
+
+			// Linux does not show it either: what is lost there is lost for every file
+			if (RfsdIsLinuxFolder(pCallbackContext->pDirectoryKey, &OemName))
+			    { goto ProcessNextEntry; }
 
 
 
