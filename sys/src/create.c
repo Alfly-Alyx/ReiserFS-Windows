@@ -1138,18 +1138,27 @@ Openit:
             IrpSp->FileObject->SectionObjectPointer = NULL;
         }
 
+        // Nor will a close free what this create has made for itself
+        if (bParentFcbCreated && ParentFcb->ReferenceCount == 0) {
+            if (Fcb == ParentFcb) {
+                Fcb = NULL;
+            }
+            RemoveEntryList(&ParentFcb->Next);
+            RfsdFreeFcb(ParentFcb);
+        }
+        if (bFcbAllocated && Fcb->ReferenceCount == 0) {
+            RemoveEntryList(&Fcb->Next);
+            RfsdFreeFcb(Fcb);                   // and Inode with it
+        }
+
         if (VcbResourceAcquired) {
             ExReleaseResourceForThreadLite(
                 &Vcb->MainResource,
                 ExGetCurrentResourceThread() );
         }
 
-        if (!bFcbAllocated) {
-            if (Inode)
-                ExFreePool(Inode);
-        } else {
-            if (!Fcb && Inode)
-                ExFreePool(Inode);
+        if (!bFcbAllocated && Inode) {
+            ExFreePool(Inode);
         }
     }
     
@@ -1233,6 +1242,7 @@ RfsdCreateVolume(PRFSD_IRP_CONTEXT IrpContext, PRFSD_VCB Vcb)
         PRFSD_CCB   Ccb = RfsdAllocateCcb();
 
         if (Ccb == NULL) {
+            IoRemoveShareAccess(IrpSp->FileObject, &(Vcb->ShareAccess));
             Status = STATUS_INSUFFICIENT_RESOURCES;
             goto errorout;
         }
