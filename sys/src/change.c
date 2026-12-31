@@ -118,6 +118,8 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdDiskSays)
 #pragma alloc_text(PAGE, RfsdGetSetting)
 #pragma alloc_text(PAGE, RfsdOptimize)
+#pragma alloc_text(PAGE, RfsdCanExtend)
+#pragma alloc_text(PAGE, RfsdExtendVolume)
 #pragma alloc_text(PAGE, RfsdResize)
 #pragma alloc_text(PAGE, RfsdNow)
 #pragma alloc_text(PAGE, RfsdEndChange)
@@ -2647,6 +2649,79 @@ RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext)
 
     if (NT_SUCCESS(Status)) {
         Irp->IoStatus.Information = sizeof(*Optimize);
+    }
+
+complete:
+
+    RfsdCompleteIrpContext(IrpContext, Status);
+    return Status;
+}
+
+/*
+ * Disk Management makes the partition larger before it asks us to follow: whatever would be refused
+ * must be known before.  BitLocker, for one, is suspended by the change of the partition alone.
+ */
+BOOLEAN
+RfsdCanExtend (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    return !FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED | VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING) &&
+           !Vcb->GroupFailed && !Vcb->Damaged && Vcb->SuperBlock->s_fs_state == 0 &&
+           Vcb->FveCount == 0 && !Vcb->ShrinkTo &&
+           Vcb->Vpb->RealDevice->DriverObject != RfsdGlobal->DriverObject;      // Not inside LUKS or LVM
+}
+
+/* FSCTL_EXTEND_VOLUME: Windows has made the partition larger, and gives the sectors of the volume. */
+NTSTATUS
+RfsdExtendVolume (IN PRFSD_IRP_CONTEXT IrpContext)
+{
+    PIRP                Irp = IrpContext->Irp;
+    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PRFSD_VCB           Vcb = (PRFSD_VCB) IrpSp->FileObject->FsContext;
+    RFSD_OPTIMIZE       Optimize = { 0 };
+    ULONGLONG           Blocks;
+    NTSTATUS            Status = STATUS_INVALID_PARAMETER;
+
+    PAGED_CODE();
+
+    Irp->IoStatus.Information = 0;
+
+    if (!Vcb || Vcb->Identifier.Type != RFSDVCB || !IrpSp->FileObject->FsContext2 || !Irp->AssociatedIrp.SystemBuffer ||
+        IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(ULONGLONG)) {
+        goto complete;
+    }
+    if (!IrpSp->FileObject->WriteAccess) {
+        Status = STATUS_ACCESS_DENIED;
+        goto complete;
+    }
+    if (!RfsdCanExtend(Vcb)) {
+        Status = STATUS_NOT_SUPPORTED;
+        goto complete;
+    }
+    Blocks = *(PULONGLONG) Irp->AssociatedIrp.SystemBuffer / (Vcb->BlockSize / 512);
+    if (Blocks < Vcb->SuperBlock->s_blocks_count || Blocks > 0xFFFFFFFF) {
+        goto complete;
+    }
+    Optimize.Block = (ULONG) Blocks - (Blocks % (Vcb->BlockSize * 8) == 1);
+
+    RfsdPauseTrims(Vcb);
+    FsRtlEnterFileSystem();
+    ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
+    Status = STATUS_SUCCESS;
+    while (NT_SUCCESS(Status) && !Optimize.Done) {
+        if (FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED | VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING)) {
+            Status = STATUS_MEDIA_WRITE_PROTECTED;
+        } else {
+            RfsdBeginChange(Vcb);
+            Status = RfsdEndChange(Vcb, RfsdResize(Vcb, &Optimize, IrpSp->FileObject));
+        }
+    }
+    ExReleaseResourceLite(&Vcb->MainResource);
+    FsRtlExitFileSystem();
+    RfsdAllowTrims(Vcb);
+    if (NT_SUCCESS(Status)) {
+        FsRtlNotifyVolumeEvent(Vcb->StreamObj, FSRTL_VOLUME_CHANGE_SIZE);
     }
 
 complete:

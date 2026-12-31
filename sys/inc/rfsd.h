@@ -2509,6 +2509,12 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb);
 NTSTATUS
 RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext);
 
+BOOLEAN
+RfsdCanExtend (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdExtendVolume (IN PRFSD_IRP_CONTEXT IrpContext);
+
 VOID
 RfsdAllowWriting (IN PRFSD_VCB Vcb);
 

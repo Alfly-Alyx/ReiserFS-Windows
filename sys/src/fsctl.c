@@ -605,6 +605,10 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         Status = RfsdOptimize(IrpContext);
         break;
 
+    case FSCTL_EXTEND_VOLUME:
+        Status = RfsdExtendVolume(IrpContext);
+        break;
+
     case FSCTL_RFSD_ALERT:
         Status = RfsdAskForAlert(IrpContext);
         break;
