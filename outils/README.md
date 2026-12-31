@@ -60,12 +60,23 @@ A disk that once held ReiserFS can still carry its old super block after it was 
 
 A disk formatted as ReiserFS under Linux after having left a RAID can still carry the mark of that RAID at its end (formats 0.90 and 1.0). It is accepted when the dates and the size prove that ReiserFS came last. When they do not prove it, the disk is refused: if it really is healthy, remove the mark under Linux with `mdadm --zero-superblock`.
 
-## Partitions made larger or smaller
+## Changing the size of a volume
 
-The size of a ReiserFS volume cannot be changed under Windows. Do not change its partition either.
+`rfsdopt X: /SIZE` gives the size of the volume, the smallest and the largest possible, and changes nothing. `rfsdopt X: /SIZE:20000` gives 20,000 MB to the volume and its partition, `/SIZE:MAX` takes all the free room just after the partition. The files stay and the volume can be used meanwhile. An administrator must run it.
 
-- Partition made **larger** by another program: the volume still works and keeps its old size. The added space is not used. Under Linux, `resize_reiserfs` can then enlarge the volume.
-- Partition made **smaller** than the volume: files that were in the lost part cannot be read. The driver mounts such a volume read-only, and `reiserfsck` and `chkdsk` refuse it without writing. Give the partition its old size back at once, before anything else is written to the disk.
+- A size that is not possible is refused and nothing changes. The smallest size depends on the files, on the journal of ReiserFS and on the blocks the driver cannot move; a little room is always kept free. A damaged volume is refused: repair it first.
+- To shrink, the files at the end are copied lower, through the journal, before the volume changes. The partition only changes afterwards. To enlarge, it is the other way round.
+- If the disk is unplugged or the power is cut meanwhile, the volume has its old size or the new one, with all its files. Running the same command again finishes the work.
+- Only the end of the partition moves, so the free room must be just after it. A logical partition of an MBR disk and a dynamic disk are refused.
+- **BitLocker**: refused, nothing changes. BitLocker keeps its own areas at fixed places of the partition.
+- **VeraCrypt, LUKS and LVM**: only the ReiserFS volume changes, inside. The container, the partition or the logical volume that holds it keeps its size.
+- Disk Management, `diskpart` and `Resize-Partition` refuse ReiserFS, as they refuse FAT32: they ask the driver nothing.
+
+**Never shrink a ReiserFS volume on a PC without the driver.** Windows then sees it as a partition without a format (RAW): it accepts to shorten it, says it succeeded, and the end of the files is cut off. The driver then mounts this volume read-only, and `reiserfsck` and `chkdsk` refuse it without writing anything. Create nothing in the freed room, and give the partition its exact former size back at once.
+
+A partition enlarged by another program is not a problem: the volume keeps its old size, and `/SIZE:MAX` gives it the added room.
+
+Another program can do the same with `ResizeQuery` and `ResizeSet` of `urfsd.dll` (`windows/resize.h`).
 
 ## Encrypted disks
 
@@ -105,6 +116,8 @@ The driver makes every change, in short steps that go through the journal: the p
 | 4 | `/D` or `/L` does not suit this disk |
 | 5 | read-only, locked, or writing off in the driver |
 | 6 | failure |
+| 7 | `/SIZE`: size not possible, nothing has changed |
+| 8 | `/SIZE`: damaged volume, repair it first |
 
 Only one optimization runs per disk: the program holds `Global\VolFormatOptimize-Disk<n>`, the same name as VolFormat. The task `ReiserFS for Windows\Optimize` (`taches/optimisation.xml`) has the same settings as the `ScheduledDefrag` task of Windows: automatic maintenance, every 7 days, not on battery. `defrag.exe` is never replaced. The shared `defrag.com` of VolFormat reads the `Optimize...` values in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS` (`volformat/volopt.h`). `defrag X:` will work with ReiserFS disks once the next version of VolFormat is installed, which brings a shared `defrag.com`. VolFormat 1.1 does not contain it, and Windows alone refuses the volume. Tried on Windows Server 2022, except TRIM and the automatic start.
 

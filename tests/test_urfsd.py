@@ -38,6 +38,20 @@ volume = String(None, None, '\\??\\' + free + ':')
 for label, cluster in (('trop long pour ReiserFS', 0), ('a" -h x', 0), ('été', 0), ('bon', 8192), ('bon', 4096)):
     check('FormatEx nom %r unite %d' % (label, cluster), not dll.FormatEx(volume, None, Param(1, 0, 1, ctypes.pointer(String(None, None, label)), cluster), 0))
 
+# Changer la taille : un nom sans volume, et une structure d'une autre taille
+class Sizes(ctypes.Structure):
+    _fields_ = [('size', w.DWORD), ('kind', w.DWORD), ('volume', ctypes.c_ulonglong), ('smallest', ctypes.c_ulonglong), ('partition', ctypes.c_ulonglong), ('largest', ctypes.c_ulonglong)]
+dll.ResizeQuery.argtypes = [w.LPCWSTR, ctypes.POINTER(Sizes)]
+dll.ResizeSet.argtypes = [w.LPCWSTR, ctypes.c_ulonglong, ctypes.c_void_p, ctypes.c_void_p]
+check('ResizeQuery sans volume', dll.ResizeQuery('\\\\.\\' + free + ':', Sizes(ctypes.sizeof(Sizes))) == 2)
+check('ResizeQuery autre structure', dll.ResizeQuery('\\\\.\\' + free + ':', Sizes(4)) == 87)
+check('ResizeSet sans volume', dll.ResizeSet('\\\\.\\' + free + ':', 0, None, None) == 2)
+tool = os.path.join(os.path.abspath(sys.argv[1]), 'rfsdopt.exe')
+for args, code in ((['/SIZE'], 1), ([free + ':', '/SIZE:'], 1), ([free + ':', '/SIZE:0'], 1), ([free + ':', '/SIZE:-5'], 1), ([free + ':', '/SIZE:5x'], 1),
+                   ([free + ':', '/SIZE', '/SIZE:MAX'], 1), ([free + ':', '/SIZE:5', '/D'], 1), (['/AUTO', '/SIZE:5'], 1), ([free + ':', '/SIZE:MAX'], 2), ([free + ':', '/SIZE'], 2)):
+    result = subprocess.run([tool] + args, stdin=subprocess.DEVNULL, capture_output=True).returncode
+    check('rfsdopt %s : code %d' % (' '.join(args), code), result == code)
+
 # ChkdskEx ne touche qu'au ReiserFS : images identiques avant et apres, meme avec une ancienne marque ReiserFS
 def chkdsk(path, fix):
     status = w.ULONG(99)
