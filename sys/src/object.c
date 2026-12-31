@@ -78,6 +78,7 @@ static NTSTATUS RfsdReplaceName(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_T
 #pragma alloc_text(PAGE, RfsdMakeKey)
 #pragma alloc_text(PAGE, RfsdGetInode)
 #pragma alloc_text(PAGE, RfsdGetLastItem)
+#pragma alloc_text(PAGE, RfsdFindItemStart)
 #pragma alloc_text(PAGE, RfsdGetPointers)
 #pragma alloc_text(PAGE, RfsdPutPointers)
 #pragma alloc_text(PAGE, RfsdMoveTailToBlock)
@@ -199,6 +200,37 @@ RfsdGetLastItem (
     *Head = &RFSD_ITEMS(Path->Leaf)[Path->Item];
     RfsdUnpackKey(&(*Head)->ih_key, Key);
     return Key->DirId == Object->DirId && Key->ObjectId == Object->ObjectId ? STATUS_SUCCESS : STATUS_FILE_CORRUPT_ERROR;
+}
+
+/*
+ * Where the item that describes Offset begins in the file, so that a read does not go through all the items before it.
+ * Without an answer, 0: everything is read from the beginning, and errors are found there.  Changes nothing, and needs
+ * no journal.
+ */
+ULONGLONG
+RfsdFindItemStart (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key, IN ULONGLONG Offset)
+{
+    RFSD_TRANSACTION    Search = { 0 };
+    RFSD_TREE_KEY       Object, Found;
+    RFSD_TREE_PATH      Path;
+    PRFSD_ITEM_HEAD     Head;
+    ULONGLONG           Start = 0;
+
+    PAGED_CODE();
+
+    Search.Vcb = Vcb;
+    Search.Entry = ExAllocatePoolWithTag(PagedPool, RFSD_TRANSACTION_MAX * sizeof(RFSD_TRANSACTION_BLOCK), RFSD_POOL_TAG);
+    if (!Search.Entry) {
+        return 0;
+    }
+    RfsdMakeKey(&Object, Key->k_dir_id, Key->k_objectid, 0, RFSD_KEY_TYPE_v2_STAT_DATA);
+    if (NT_SUCCESS(RfsdGetLastItem(&Search, &Object, Offset + 1, &Path, &Found, &Head)) &&
+        (Found.Type == RFSD_KEY_TYPE_v2_INDIRECT || Found.Type == RFSD_KEY_TYPE_v2_DIRECT) &&
+        Found.Offset % Vcb->BlockSize == 1 && Found.Offset <= Offset + 1) {
+        Start = Found.Offset - 1;
+    }
+    RfsdEndTransaction(&Search);
+    return Start;
 }
 
 /*
@@ -483,9 +515,9 @@ RfsdWriteToFile (
     RFSD_TREE_PATH      Path;
     PRFSD_INODE         Inode = NULL;
     PULONG              Pointers;
-    PUCHAR              Buffer = NULL, Source;
+    PUCHAR              Buffer = NULL, Source, RunData = NULL;
     ULONGLONG           Position = Offset, End = Offset + Length;
-    ULONG               Index, Base, Count, Before, Added, InBlock, Part;
+    ULONG               Index, Base, Count, Before, Added, InBlock, Part, RunBlock = 0, Run = 0;
     BOOLEAN             Replace, New;
     NTSTATUS            Status;
 
@@ -580,12 +612,29 @@ RfsdWriteToFile (
                 RtlCopyMemory(Buffer + InBlock, Source, Part);
                 Source = Buffer;
             }
-            Status = RfsdWriteBlock(Vcb, Pointers[Index], Source);
+
+            // Whole blocks that follow one another on the disk go there together
+            if (Run > 0 && (Part < BlockSize || Pointers[Index] != RunBlock + Run)) {
+                Status = RfsdWriteBlocks(Vcb, RunBlock, Run, RunData);
+                Run = 0;
+            }
+            if (NT_SUCCESS(Status) && Part < BlockSize) {
+                Status = RfsdWriteBlock(Vcb, Pointers[Index], Source);
+            } else if (Run++ == 0) {
+                RunBlock = Pointers[Index];
+                RunData = Source;
+            }
             if (!NT_SUCCESS(Status)) {
                 break;
             }
             Position += Part;
         }
+
+        // Before anything refers to them.  After a failure nothing will: the transaction is dropped.
+        if (NT_SUCCESS(Status) && Run > 0) {
+            Status = RfsdWriteBlocks(Vcb, RunBlock, Run, RunData);
+        }
+        Run = 0;
 
         if (NT_SUCCESS(Status) && (Added > 0 || Count > Before)) {
             Status = RfsdPutPointers(&Transaction, &Path, Replace, &ItemKey, Pointers, Count);

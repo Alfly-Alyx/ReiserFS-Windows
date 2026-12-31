@@ -41,6 +41,8 @@ RfsdReadBlocks (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key, IN PRFSD_INODE Ino
 #pragma alloc_text(PAGE, RfsdReadComplete)
 #endif
 
+#define READ_PART   (1024 * 1024)       // Read in one request at most
+
 /* FUNCTIONS *************************************************************/
 
 /** Proxy to CcCopyRead, which simply asserts the success of the IoStatus. */
@@ -460,6 +462,20 @@ RfsdReadInode (
     return Status;
 }
 
+/* Neither changed since the last commit, nor waiting in the journal of a volume that is only read. */
+static BOOLEAN
+RfsdIsBlockAsOnDisk (IN PRFSD_VCB Vcb, IN ULONG Block)
+{
+    PAGED_CODE();
+
+#if RFSD_JOURNAL_WRITE
+    if (Vcb->GroupCount > 0 && RfsdGroupBlock(Vcb, Block)) {
+        return FALSE;
+    }
+#endif
+    return RfsdMapBlock(Vcb, Block) == Block;
+}
+
 static NTSTATUS
 RfsdReadBlocks (
             IN PRFSD_VCB            Vcb,
@@ -472,6 +488,8 @@ RfsdReadBlocks (
 {
     PRFSD_BDL   Bdl     = NULL;
     ULONG       blocks, i;
+    ULONG       mapped;
+    ULONGLONG   Start = 0;
     NTSTATUS    Status = STATUS_UNSUCCESSFUL;
     IO_STATUS_BLOCK IoStatus;
 
@@ -519,8 +537,13 @@ RfsdReadBlocks (
     // Build the scatterred block ranges to be read
     //
 
+#if RFSD_JOURNAL_WRITE
+    if (Offset > 0) {
+        Start = RfsdFindItemStart(Vcb, Key, Offset);
+    }
+#endif
     Status = RfsdBuildBDL2(
-		Vcb, Key, Inode, 
+		Vcb, Key, Inode, Start, Offset + Size,
 		&(blocks), &(Bdl)
 		);
 
@@ -581,9 +604,34 @@ RfsdReadBlocks (
 			  }
 #endif
 
+			  // Whole blocks of the file that follow one another on the disk come from there together: the file has
+			  // its own cache.  (A tail never begins a block: the header of the leaf is there.)
+			  mapped = RfsdMapBlock(Vcb, (ULONG) (offsetFromDisk / Vcb->BlockSize));
+			  if (Bdl[i].Lba % Vcb->BlockSize == 0 && mapped == offsetFromDisk / Vcb->BlockSize) {
+				  ULONG last = i;
+
+				  while (last + 1 < blocks && copyEnd < readEnd &&
+						 copyEnd - copyStart < READ_PART &&
+						 Bdl[last].Length == Vcb->BlockSize &&
+						 Bdl[last + 1].Lba == Bdl[last].Lba + Vcb->BlockSize &&
+						 Bdl[last + 1].Offset == Bdl[last].Offset + Vcb->BlockSize &&
+						 Bdl[last + 1].Length > 0 &&
+						 RfsdIsBlockAsOnDisk(Vcb, (ULONG) (Bdl[last + 1].Lba / Vcb->BlockSize))) {
+					  last++;
+					  copyEnd = min(readEnd, Bdl[last].Offset + Bdl[last].Length);
+				  }
+				  if (offsetFromDisk + (copyEnd - copyStart) <= (ULONGLONG) Vcb->Header.FileSize.QuadPart &&
+					  NT_SUCCESS(RfsdReadDisk(Vcb, offsetFromDisk, (ULONG) (copyEnd - copyStart), (PUCHAR)Buffer + bufferPos, FALSE))) {
+					  readDone = max(readDone, copyEnd);
+					  i = last;
+					  Status = STATUS_SUCCESS;
+					  continue;
+				  }
+				  // Otherwise block by block, as below, to know which one fails
+			  }
+
 			  // (a descriptor never spans two blocks)
-			  offsetFromDisk = (ULONGLONG) RfsdMapBlock(Vcb, (ULONG) (offsetFromDisk / Vcb->BlockSize)) * Vcb->BlockSize
-				  + offsetFromDisk % Vcb->BlockSize;
+			  offsetFromDisk = (ULONGLONG) mapped * Vcb->BlockSize + offsetFromDisk % Vcb->BlockSize;
 
 			  IoStatus.Information = 0;				
 

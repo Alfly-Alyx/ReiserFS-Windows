@@ -1510,6 +1510,8 @@ RfsdBuildBDL2(
 	IN  PRFSD_VCB				Vcb,
 	IN  PRFSD_KEY_IN_MEMORY		pKey,
 	IN	PRFSD_INODE				pInode,
+	IN	ULONGLONG				Start,
+	IN	ULONGLONG				End,
 	OUT	PULONG					out_Count,
 	OUT PRFSD_BDL*				out_ppBdl  );
 
@@ -2291,6 +2293,12 @@ RfsdLookupName (
         IN PCSTR                Name,
         IN ULONG                Length,
         OUT PRFSD_KEY_IN_MEMORY Key);
+
+ULONGLONG
+RfsdFindItemStart (
+        IN PRFSD_VCB            Vcb,
+        IN PRFSD_KEY_IN_MEMORY  Key,
+        IN ULONGLONG            Offset);
 
 NTSTATUS
 RfsdWriteToFile (
