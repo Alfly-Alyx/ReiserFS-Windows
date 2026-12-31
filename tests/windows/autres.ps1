@@ -47,7 +47,8 @@ foreach ($c in @(-8, 'reduite'), @(64, 'agrandie')) {
     $f = "$t\taille2.img"; Copy-Item "$t\taille.img" $f -Force; $h = [IO.File]::Open($f, 'Open'); $h.SetLength($h.Length + $c[0] * 1MB); $h.Dispose()
     $d = Attache $f @('gpt'); $taille = (Partition1 $d).Size; $r = "$(Lettre $d):\"; Start-Sleep 2
     $s = [Vol]::Systeme($r); Verifie "partition $($c[1]) : montee" ($s -like '*RFSD*') $s
-    Verifie "partition $($c[1]) : se liste" ($null -ne $(try { [IO.Directory]::GetFileSystemEntries($r) } catch { $null }))
+    $l = foreach ($i in 1..5) { try { "$([IO.Directory]::GetFileSystemEntries($r).Count) noms"; break } catch { "$($_.Exception.InnerException.Message) 0x$('{0:x}' -f $_.Exception.InnerException.HResult) (systeme : $([Vol]::Systeme($r)))"; Start-Sleep 1 } }
+    Verifie "partition $($c[1]) : se liste" ("$(@($l)[0])" -match '^[1-9]\d* noms') "$($l -join ' | ')"; Note "         $($l -join ' | ')"
     if ($c[0] -lt 0) {
         Refuse 'partition reduite : lecture seule' { [IO.File]::WriteAllText("${r}nouveau", 'x') }
         $o = Lance "$outils\reiserfsck.exe" @('--fix-fixable', '--yes', '--quiet', $r.Substring(0, 2)); Verifie 'partition reduite : reparation refusee, avec la raison' ($LASTEXITCODE -gt 1 -and $o -match 'not big enough') "$LASTEXITCODE $o"
