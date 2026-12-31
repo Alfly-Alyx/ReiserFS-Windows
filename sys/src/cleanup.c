@@ -108,6 +108,14 @@ RfsdCleanup (IN PRFSD_IRP_CONTEXT IrpContext)
                 Dismount = TRUE;
             }
 
+#if RFSD_JOURNAL_WRITE
+            // The program that was changing the size of the volume is gone
+            if (Vcb->ShrinkFile == FileObject) {
+                Vcb->ShrinkFile = NULL;
+                RfsdStopShrinking(Vcb);
+            }
+#endif
+
             Vcb->OpenHandleCount--;
 
             if (!Vcb->OpenHandleCount) {

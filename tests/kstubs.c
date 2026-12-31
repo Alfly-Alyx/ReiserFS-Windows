@@ -10,6 +10,7 @@ void  host_free(void *p);
 int   host_read(unsigned __int64 offset, void *buffer, unsigned long size);
 int   host_write(unsigned __int64 offset, const void *buffer, unsigned long size);
 int   host_flush(void);
+void  host_left(void);
 
 PRFSD_GLOBAL RfsdGlobal = NULL;
 static RFSD_VCB TestVcb;
@@ -187,6 +188,39 @@ long k_optimize(unsigned long Action)
     Status = done(Optimize.Action == RFSD_OPTIMIZE_TRIM ? trim_step(&Optimize) : RfsdOptimizeFiles(&TestVcb, &Optimize));
     return Status < 0 ? Status : Optimize.Done != 0;
 }
+/* Change la taille du volume, en blocs : une etape. Renvoie 1 a la fin. Le pilote arrete les TRIM autour. */
+static RFSD_OPTIMIZE Resize;
+int k_resizing(void) { return Resize.Action && !Resize.Done; }
+unsigned long k_total_blocks(void) { return TestVcb.SuperBlock->s_blocks_count; }
+long k_resize_step(unsigned long Blocks)
+{
+    long Status;
+    if (!k_resizing()) {
+        memset(&Resize, 0, sizeof(Resize));
+        Resize.Action = RFSD_OPTIMIZE_RESIZE;
+        Resize.Block = Blocks;
+        if (Blocks > TestVcb.SuperBlock->s_blocks_count) TestVcb.Header.FileSize.QuadPart = (LONGLONG) Blocks * TestVcb.BlockSize;
+    }
+    RfsdPauseTrims(&TestVcb);
+    Status = done(RfsdResizeStep(&TestVcb, &Resize));
+    RfsdAllowTrims(&TestVcb);
+    if (Status < 0) memset(&Resize, 0, sizeof(Resize));
+    return Status < 0 ? Status : Resize.Done != 0;
+}
+/* Jusqu'au bout. Renvoie le nombre d'etapes */
+long k_resize_volume(unsigned long Blocks)
+{
+    long Status, Steps = 0;
+    memset(&Resize, 0, sizeof(Resize));
+    do { Status = k_resize_step(Blocks); Steps++; } while (Status == 0);
+    return Status < 0 ? Status : Steps;
+}
+unsigned long k_smallest(void)
+{
+    ULONG Blocks;
+    if (!NT_SUCCESS(RfsdSyncVolume(&TestVcb)) || !NT_SUCCESS(RfsdSmallestSize(&TestVcb, &Blocks))) return 0;
+    return Blocks;
+}
 /* 0 fichiers, 1 en morceaux, 2 sans place, 3 morceaux, 4 blocs, 5 deplaces, 6 TRIM */
 unsigned __int64 k_total(int Which)
 {
@@ -209,11 +243,14 @@ int k_mount(void)
     if (!Ready++) { RfsdInitializeTrims(); }
     TestVcb.JournalReady = FALSE;
     TestVcb.TrimWorker = FALSE;
+    TestVcb.ShrinkTo = TestVcb.ShrinkLost = 0;
+    memset(&Resize, 0, sizeof(Resize));
     Flying = NULL;
     RfsdFreeGroup(&TestVcb);
     RfsdFreeReplay(&TestVcb);
     if (TestVcb.SuperBlock)
         ExFreePool(TestVcb.SuperBlock);
+    host_left();            /* Demonte : tout doit etre rendu, meme apres un refus du disque */
     TestVcb.SuperBlock = RfsdLoadSuper(&TestVcb, FALSE);
     if (!TestVcb.SuperBlock || !SuperblockContainsMagicKey(TestVcb.SuperBlock))
         return 0;
@@ -273,6 +310,13 @@ long k_write(unsigned long DirId, unsigned long ObjectId, unsigned __int64 Offse
 
 /* Les recherches de blocs libres repartent du debut du disque. */
 void k_rewind(void) { TestVcb.NextFreeBlock = 0; }
+void k_next(unsigned long Block) { TestVcb.NextFreeBlock = Block; }
+/* Le fichier que la defragmentation est en train de deplacer, et ou elle en est */
+int k_moving(unsigned long *Object, unsigned long *Index)
+{
+    Object[0] = Optimize.DirId; Object[1] = Optimize.ObjectId; *Index = Optimize.Index;
+    return Optimize.Busy && !Optimize.Done;
+}
 
 unsigned long k_links(const unsigned long *Object)
 {

@@ -609,6 +609,9 @@ typedef struct _RFSD_VCB {
     ULONG                       JournalMountId;
     BOOLEAN                     JournalReady;           // The volume can be changed
     ULONG                       NextFreeBlock;          // Where to start looking for one
+    ULONG                       ShrinkTo;               // The volume is about to end there; 0: no (see resize.c)
+    ULONG                       ShrinkLost;             // Blocks after that, without the bitmaps
+    PFILE_OBJECT                ShrinkFile;             // Who asked for it
 
     // Changes that are made, but that the journal does not hold yet (see transact.c)
     struct _RFSD_TRANSACTION_BLOCK *Group;
@@ -1171,6 +1174,9 @@ RfsdScanDir (IN PRFSD_VCB       Vcb,
          IN OUT PULONG          Index,					// Offset (in bytes) of the dentry relative to the start of the directory listing
          IN OUT PRFSD_DENTRY_HEAD rfsd_dir,				// Directory entry of the found item
          OUT PUNICODE_STRING    FoundName);				// Its name on the disk, to be freed by the caller
+
+BOOLEAN
+RfsdIsLinuxFolder (IN PRFSD_KEY_IN_MEMORY Directory, IN POEM_STRING Name);
 
 NTSTATUS
 RfsdLookupFileName (
@@ -2295,6 +2301,47 @@ NTSTATUS
 RfsdGetSuperToChange (
         IN OUT PRFSD_TRANSACTION    Transaction,
         OUT PRFSD_SUPER_BLOCK       *Sb);
+
+NTSTATUS
+RfsdWaitForDisk (
+        IN PRFSD_VCB                Vcb);
+
+NTSTATUS
+RfsdWriteAnywhere (
+        IN PRFSD_VCB                Vcb,
+        IN ULONG                    Block,
+        IN ULONG                    Count,
+        IN PVOID                    Buffer);
+
+NTSTATUS
+RfsdCopyBlocks (
+        IN PRFSD_VCB                Vcb,
+        IN PULONG                   From,
+        IN PULONG                   To,
+        IN ULONG                    Count);
+
+NTSTATUS
+RfsdLastFixedBlock (
+        IN PRFSD_VCB                Vcb,
+        OUT PULONG                  Last);
+
+NTSTATUS
+RfsdRepairEnd (
+        IN PRFSD_VCB                Vcb);
+
+NTSTATUS
+RfsdSmallestSize (
+        IN PRFSD_VCB                Vcb,
+        OUT PULONG                  Blocks);
+
+VOID
+RfsdStopShrinking (
+        IN PRFSD_VCB                Vcb);
+
+NTSTATUS
+RfsdResizeStep (
+        IN PRFSD_VCB                Vcb,
+        IN OUT PRFSD_OPTIMIZE       Optimize);
 
 NTSTATUS
 RfsdAllocateBlock (

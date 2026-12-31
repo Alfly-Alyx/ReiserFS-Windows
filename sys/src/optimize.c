@@ -47,17 +47,19 @@ static NTSTATUS RfsdStartWalk(OUT PRFSD_WALK Walk, IN PRFSD_TRANSACTION Transact
 static NTSTATUS RfsdWalk(IN OUT PRFSD_WALK Walk, OUT PULONG Block);
 static BOOLEAN RfsdFollows(IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Next);
 static NTSTATUS RfsdNextFile(IN OUT PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize);
+static NTSTATUS RfsdStillThere(IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize);
 static NTSTATUS RfsdCountPieces(IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize, OUT PBOOLEAN Fragmented);
 static NTSTATUS RfsdChooseTarget(IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize);
-static NTSTATUS RfsdCopyBlocks(IN PRFSD_VCB Vcb, IN PULONG From, IN PULONG To, IN ULONG Count);
 static NTSTATUS RfsdMoveBlocks(IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize);
 static NTSTATUS RfsdCountFveBlocks(IN PRFSD_TRANSACTION Transaction, IN PRFSD_OPTIMIZE Object, IN OUT PULONG Count);
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, RfsdStartWalk)
+#pragma alloc_text(PAGE, RfsdLastFixedBlock)
 #pragma alloc_text(PAGE, RfsdWalk)
 #pragma alloc_text(PAGE, RfsdFollows)
 #pragma alloc_text(PAGE, RfsdNextFile)
+#pragma alloc_text(PAGE, RfsdStillThere)
 #pragma alloc_text(PAGE, RfsdCountPieces)
 #pragma alloc_text(PAGE, RfsdChooseTarget)
 #pragma alloc_text(PAGE, RfsdCopyBlocks)
@@ -215,6 +217,33 @@ RfsdNextFile (IN OUT PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimi
     }
 }
 
+/* The file being moved may have been deleted since the last step: this is not a damaged volume. */
+static NTSTATUS
+RfsdStillThere (IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize)
+{
+    RFSD_TREE_KEY   Key;
+    RFSD_TREE_PATH  Path;
+    NTSTATUS        Status;
+
+    PAGED_CODE();
+
+    Key.DirId = Optimize->DirId;
+    Key.ObjectId = Optimize->ObjectId;
+    Key.Offset = 0;
+    Key.Type = RFSD_KEY_TYPE_v2_STAT_DATA;
+    Status = RfsdSearchTree(Transaction, &Key, &Path);
+    if (NT_SUCCESS(Status)) {
+        if (Path.Item >= 0) {
+            RfsdUnpackKey(&RFSD_ITEMS(Path.Leaf)[Path.Item].ih_key, &Key);
+        }
+        if (Path.Item < 0 || Key.DirId != Optimize->DirId || Key.ObjectId != Optimize->ObjectId) {
+            Optimize->Busy = FALSE;
+            Optimize->Left = 0;
+        }
+    }
+    return Status;
+}
+
 static NTSTATUS
 RfsdCountPieces (IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize, OUT PBOOLEAN Fragmented)
 {
@@ -304,7 +333,7 @@ RfsdChooseTarget (IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimi
     Count = min(Count, LONG_PIECE(Vcb));
 
     if ((Optimize->TooLong != 0 && Count >= Optimize->TooLong) ||
-        Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + Vcb->TrimBlocks + Vcb->AheadBlocks + Count + SPARE_BLOCKS) {
+        Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + Vcb->TrimBlocks + Vcb->AheadBlocks + Vcb->ShrinkLost + Count + SPARE_BLOCKS) {
         Optimize->Skipped++;
         return STATUS_SUCCESS;
     }
@@ -322,8 +351,8 @@ RfsdChooseTarget (IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimi
     return Status;
 }
 
-/* To is one run.  From is read first, so that a hard disk only goes there and back. */
-static NTSTATUS
+/* From is read first, so that a hard disk only goes there and back. */
+NTSTATUS
 RfsdCopyBlocks (IN PRFSD_VCB Vcb, IN PULONG From, IN PULONG To, IN ULONG Count)
 {
     ULONG       Size = Vcb->BlockSize, Part = max(MOVE_PART / Size, 1), i, n;
@@ -344,7 +373,7 @@ RfsdCopyBlocks (IN PRFSD_VCB Vcb, IN PULONG From, IN PULONG To, IN ULONG Count)
         Status = RfsdReadDisk(Vcb, (ULONGLONG) From[i] * Size, n * Size, Buffer + (SIZE_T) i * Size, FALSE);
     }
     for (i = 0; NT_SUCCESS(Status) && i < Count; i += n) {
-        n = min(Part, Count - i);
+        for (n = 1; n < Part && i + n < Count && To[i + n] == To[i] + n; n++);
         Status = RfsdWriteBlocks(Vcb, To[i], n, Buffer + (SIZE_T) i * Size);
     }
     ExFreePool(Buffer);
@@ -494,6 +523,59 @@ RfsdFveBlocksAreOwned (IN PRFSD_VCB Vcb)
     return NT_SUCCESS(Status) && Count == Wanted;
 }
 
+/* The last block of what cannot move: the bad blocks, and the places and the files of BitLocker.  0: none. */
+NTSTATUS
+RfsdLastFixedBlock (IN PRFSD_VCB Vcb, OUT PULONG Last)
+{
+    RFSD_TRANSACTION    Transaction;
+    RFSD_OPTIMIZE       Object;
+    RFSD_WALK           Walk;
+    ULONG               Folder, Block, i;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    *Last = 0;
+    for (i = 0; i < Vcb->FveCount; i++) {
+        *Last = max(*Last, min(Vcb->FveLast[i], Vcb->SuperBlock->s_blocks_count - 1));
+    }
+    Folder = RfsdFveFolder(Vcb);
+
+    Status = RfsdBeginTransaction(Vcb, &Transaction);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    RtlZeroMemory(&Object, sizeof(Object));
+    Object.DirId = 1;
+    Object.ObjectId = 0xFFFFFFFF;
+    for (;;) {
+        Status = RfsdStartWalk(&Walk, &Transaction, &Object, 0);
+        while (NT_SUCCESS(Status)) {
+            Status = RfsdWalk(&Walk, &Block);
+            if (!NT_SUCCESS(Status) || Block == 0) {
+                break;
+            }
+            *Last = max(*Last, Block);
+        }
+        if (Status == STATUS_FILE_CORRUPT_ERROR && Object.DirId == 1) {
+            Status = STATUS_SUCCESS;                        // No bad blocks: see RfsdFveBlocksAreOwned
+        }
+        if (!NT_SUCCESS(Status) || !Folder) {
+            break;
+        }
+        if (Object.DirId == 1) {
+            Object.DirId = Folder;
+            Object.ObjectId = 0;
+        }
+        Status = RfsdNextFile(&Transaction, &Object);
+        if (!NT_SUCCESS(Status) || Object.Done || Object.DirId != Folder) {
+            break;
+        }
+    }
+    RfsdEndTransaction(&Transaction);
+    return Status;
+}
+
 /* One step: some files are examined, or some blocks of a file are moved. */
 NTSTATUS
 RfsdOptimizeFiles (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
@@ -527,7 +609,10 @@ RfsdOptimizeFiles (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
                 Status = RfsdChooseTarget(&Transaction, &Next);
             }
         }
-        if (NT_SUCCESS(Status) && Files == 0 && !Next.Done) {
+        if (NT_SUCCESS(Status) && Files == 0 && Next.Busy) {
+            Status = RfsdStillThere(&Transaction, &Next);
+        }
+        if (NT_SUCCESS(Status) && Files == 0 && Next.Busy && !Next.Done) {
             if (Next.Left == 0) {
                 Status = RfsdChooseTarget(&Transaction, &Next);
             }

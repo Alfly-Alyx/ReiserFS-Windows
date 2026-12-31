@@ -918,7 +918,7 @@ RfsdAllocateBlock (IN OUT PRFSD_TRANSACTION Transaction, OUT PULONG Block)
 {
     PRFSD_VCB               Vcb = Transaction->Vcb;
     ULONG                   Bits = Vcb->BlockSize * 8;
-    ULONG                   Blocks = Vcb->SuperBlock->s_blocks_count;
+    ULONG                   Blocks = Vcb->ShrinkTo ? Vcb->ShrinkTo : Vcb->SuperBlock->s_blocks_count;
     ULONG                   Bitmaps = Blocks / Bits + (Blocks % Bits != 0);
     PRFSD_TRANSACTION_BLOCK Entry;
     PRFSD_SUPER_BLOCK       Sb;
@@ -991,7 +991,7 @@ RfsdFindFreeBlocks (IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Count, OUT PU
 {
     PRFSD_VCB               Vcb = Transaction->Vcb;
     ULONG                   Bits = Vcb->BlockSize * 8;
-    ULONG                   Blocks = Vcb->SuperBlock->s_blocks_count;
+    ULONG                   Blocks = Vcb->ShrinkTo ? Vcb->ShrinkTo : Vcb->SuperBlock->s_blocks_count;
     PRFSD_TRANSACTION_BLOCK Entry;
     ULONG                   Base, Known, Bit, End, Free;
     NTSTATUS                Status;

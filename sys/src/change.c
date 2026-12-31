@@ -73,6 +73,8 @@ static NTSTATUS RfsdEndChange(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
 static NTSTATUS RfsdSyncNames(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
 static NTSTATUS RfsdNameToDisk(IN PUNICODE_STRING Name, OUT POEM_STRING Disk);
 static BOOLEAN RfsdIsNewNameValid(IN PUNICODE_STRING Name);
+static NTSTATUS RfsdResize(IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, IN PFILE_OBJECT FileObject);
+static BOOLEAN RfsdIsLinuxName(IN PRFSD_MCB Directory, IN PUNICODE_STRING Name);
 static VOID RfsdReloadInodes(IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key);
 static VOID RfsdSetSizes(IN PRFSD_FCB Fcb, IN LONGLONG Size);
 static NTSTATUS RfsdWriteParts(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, IN BOOLEAN Later, OUT PULONG Written);
@@ -116,10 +118,12 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdDiskSays)
 #pragma alloc_text(PAGE, RfsdGetSetting)
 #pragma alloc_text(PAGE, RfsdOptimize)
+#pragma alloc_text(PAGE, RfsdResize)
 #pragma alloc_text(PAGE, RfsdNow)
 #pragma alloc_text(PAGE, RfsdEndChange)
 #pragma alloc_text(PAGE, RfsdNameToDisk)
 #pragma alloc_text(PAGE, RfsdIsNewNameValid)
+#pragma alloc_text(PAGE, RfsdIsLinuxName)
 #pragma alloc_text(PAGE, RfsdReloadInode)
 #pragma alloc_text(PAGE, RfsdReloadInodes)
 #pragma alloc_text(PAGE, RfsdSetSizes)
@@ -234,6 +238,23 @@ RfsdNameToDisk (IN PUNICODE_STRING Name, OUT POEM_STRING Disk)
         return STATUS_OBJECT_NAME_INVALID;
     }
     return STATUS_SUCCESS;
+}
+
+/* This name would give a file that nobody can open: see RfsdIsLinuxFolder. */
+static BOOLEAN
+RfsdIsLinuxName (IN PRFSD_MCB Directory, IN PUNICODE_STRING Name)
+{
+    OEM_STRING  Disk;
+    BOOLEAN     Is;
+
+    PAGED_CODE();
+
+    if (!NT_SUCCESS(RfsdNameToDisk(Name, &Disk))) {
+        return FALSE;
+    }
+    Is = RfsdIsLinuxFolder(&Directory->Key, &Disk);
+    ExFreePool(Disk.Buffer);
+    return Is;
 }
 
 /* No stream either: ReiserFS has none. */
@@ -1011,8 +1032,8 @@ RfsdGoAhead (IN PRFSD_FCB Fcb, IN LONGLONG Size)
     Blocks = RfsdBlocksFor(Vcb, Size) - RfsdBlocksFor(Vcb, min(Safe, Size)) + 1;     // One for a tail that moves to a block
 
     Needed = (ULONGLONG) (Vcb->AheadBlocks - Fcb->AheadBlocks) + Blocks + Blocks / 256 + AHEAD_MARGIN;
-    Enough = Blocks <= Fcb->AheadBlocks || Needed + Vcb->TrimBlocks <= Vcb->SuperBlock->s_free_blocks_count ||
-             (RfsdTakeTrimsBack(Vcb, FALSE) && Needed + Vcb->TrimBlocks <= Vcb->SuperBlock->s_free_blocks_count);
+    Enough = Blocks <= Fcb->AheadBlocks || Needed + Vcb->TrimBlocks + Vcb->ShrinkLost <= Vcb->SuperBlock->s_free_blocks_count ||
+             (RfsdTakeTrimsBack(Vcb, FALSE) && Needed + Vcb->TrimBlocks + Vcb->ShrinkLost <= Vcb->SuperBlock->s_free_blocks_count);
     if (Enough) {
         if (Blocks > Fcb->AheadBlocks) {
             RfsdPromise(Fcb, Blocks);
@@ -1134,7 +1155,7 @@ RfsdMakeRoom (IN PRFSD_VCB Vcb, IN ULONG Blocks)
     PAGED_CODE();
 
     if (Vcb->AheadBlocks == 0 ||
-        Vcb->SuperBlock->s_free_blocks_count >= (ULONGLONG) Vcb->AheadBlocks + Vcb->TrimBlocks + Blocks + Blocks / 256 + ROOM_MARGIN) {
+        Vcb->SuperBlock->s_free_blocks_count >= (ULONGLONG) Vcb->AheadBlocks + Vcb->TrimBlocks + Vcb->ShrinkLost + Blocks + Blocks / 256 + ROOM_MARGIN) {
         return;
     }
     ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
@@ -1625,6 +1646,9 @@ RfsdNewObject (IN PRFSD_VCB Vcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name
     if (!RfsdIsNewNameValid(Name)) {
         return STATUS_OBJECT_NAME_INVALID;
     }
+    if (RfsdIsLinuxName(Directory, Name)) {
+        return STATUS_ACCESS_DENIED;
+    }
     Status = RfsdNameToDisk(Name, &Disk);
     if (!NT_SUCCESS(Status)) {
         return Status;
@@ -1729,6 +1753,9 @@ RfsdFindReplaced (
     PAGED_CODE();
 
     *Found = NULL;
+    if (RfsdIsLinuxName(Directory, Name)) {
+        return STATUS_ACCESS_DENIED;
+    }
     Status = RfsdLookupFileName(Vcb, Name, Directory, &Mcb, &Inode, NULL);
     if (RfsdIsReadError(Status)) {
         return Status;
@@ -2489,6 +2516,58 @@ complete:
 
 /* OPTIMIZATION *************************************************************/
 
+/*
+ * One step of a change of size.  The partition may have changed since the mount, or since the last
+ * step: raw reads and writes stop where it ends now.  Block 0: all of the partition.
+ */
+static NTSTATUS
+RfsdResize (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, IN PFILE_OBJECT FileObject)
+{
+    GET_LENGTH_INFORMATION  Length = { 0 };
+    CC_FILE_SIZES           Sizes;
+    ULONG                   Size = sizeof(Length);
+    ULONGLONG               Blocks;
+    NTSTATUS                Status;
+
+    PAGED_CODE();
+
+    if (Vcb->ShrinkTo && Vcb->ShrinkFile != FileObject) {
+        return STATUS_DEVICE_BUSY;
+    }
+    // BitLocker keeps its places in the partition, and leaves in clear what is written in added room
+    if (Vcb->FveCount > 0) {
+        return STATUS_NOT_SUPPORTED;
+    }
+    Status = RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &Length, &Size);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    Blocks = min((ULONGLONG) Length.Length.QuadPart / Vcb->BlockSize, 0xFFFFFFFF);
+    if (Blocks % (Vcb->BlockSize * 8) == 1) {
+        Blocks--;                                                   // Its bitmap would be alone
+    }
+    if (Optimize->Block == 0) {
+        Optimize->Block = (ULONG) Blocks;
+    }
+    if (Blocks < Vcb->SuperBlock->s_blocks_count || Blocks < Optimize->Block) {
+        return Blocks < Vcb->SuperBlock->s_blocks_count ? STATUS_FILE_CORRUPT_ERROR : STATUS_DISK_FULL;
+    }
+    if (Length.Length.QuadPart != Vcb->PartitionInformation.PartitionLength.QuadPart) {
+        Vcb->PartitionInformation.PartitionLength = Length.Length;
+        Vcb->Header.AllocationSize = Vcb->Header.FileSize = Length.Length;
+        Sizes.AllocationSize = Sizes.FileSize = Length.Length;
+        Sizes.ValidDataLength.QuadPart = MAXLONGLONG;
+        CcSetFileSizes(Vcb->StreamObj, &Sizes);
+    }
+
+    Vcb->ShrinkFile = FileObject;
+    Status = RfsdResizeStep(Vcb, Optimize);
+    if (!Vcb->ShrinkTo) {
+        Vcb->ShrinkFile = NULL;
+    }
+    return Status;
+}
+
 /* One step for the program that optimizes the volume: see rfsdopt.h. */
 NTSTATUS
 RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext)
@@ -2498,6 +2577,7 @@ RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext)
     PRFSD_VCB           Vcb = (PRFSD_VCB) IrpSp->FileObject->FsContext;
     PRFSD_OPTIMIZE      Optimize = Irp->AssociatedIrp.SystemBuffer;
     PRFSD_TRIM          Trim = NULL;
+    BOOLEAN             Resize, Changed = FALSE;
     NTSTATUS            Status;
 
     PAGED_CODE();
@@ -2511,6 +2591,12 @@ RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext)
         goto complete;
     }
 
+    // What the end of the volume holds may soon be somebody else's: no TRIM may still be on its way there
+    Resize = Optimize->Action == RFSD_OPTIMIZE_RESIZE;
+    if (Resize) {
+        RfsdPauseTrims(Vcb);
+    }
+
     FsRtlEnterFileSystem();
     ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
 
@@ -2519,16 +2605,36 @@ RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext)
     } else if ((Optimize->Action == RFSD_OPTIMIZE_TRIM && !Vcb->CanTrim) ||
                (Optimize->Action == RFSD_OPTIMIZE_DEFRAG && !Vcb->IsHardDisk && !FlagOn(Optimize->Flags, RFSD_OPTIMIZE_ANY_DISK))) {
         Status = STATUS_NOT_SUPPORTED;
-    } else if (Optimize->Action < RFSD_OPTIMIZE_ANALYZE || Optimize->Action > RFSD_OPTIMIZE_TRIM) {
+    } else if (Optimize->Action < RFSD_OPTIMIZE_ANALYZE || Optimize->Action > RFSD_OPTIMIZE_SMALLEST) {
         Status = STATUS_INVALID_PARAMETER;
     } else {
         RfsdBeginChange(Vcb);
         Optimize->BlockSize = Vcb->BlockSize;
-        Status = RfsdEndChange(Vcb, Optimize->Action == RFSD_OPTIMIZE_TRIM ? RfsdTrimFreeBlocks(Vcb, Optimize, &Trim) : RfsdOptimizeFiles(Vcb, Optimize));
+        if (Resize) {
+            Status = RfsdResize(Vcb, Optimize, IrpSp->FileObject);
+            Changed = NT_SUCCESS(Status) && Optimize->Done;
+        } else if (Optimize->Action == RFSD_OPTIMIZE_SMALLEST) {
+            Status = RfsdSyncVolume(Vcb);
+            if (NT_SUCCESS(Status)) {
+                Status = RfsdSmallestSize(Vcb, &Optimize->Block);
+            }
+            Optimize->Left = Vcb->SuperBlock->s_blocks_count;
+            Optimize->Done = TRUE;
+        } else {
+            Status = Optimize->Action == RFSD_OPTIMIZE_TRIM ? RfsdTrimFreeBlocks(Vcb, Optimize, &Trim) : RfsdOptimizeFiles(Vcb, Optimize);
+        }
+        Status = RfsdEndChange(Vcb, Status);
     }
 
     ExReleaseResourceLite(&Vcb->MainResource);
     FsRtlExitFileSystem();
+
+    if (Resize) {
+        RfsdAllowTrims(Vcb);
+        if (Changed) {
+            FsRtlNotifyVolumeEvent(Vcb->StreamObj, FSRTL_VOLUME_CHANGE_SIZE);
+        }
+    }
 
     // The handle of the program keeps the Vcb
     if (Trim) {

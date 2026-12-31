@@ -85,12 +85,23 @@ Un disque qui a contenu du ReiserFS peut en garder l'ancien superbloc après avo
 
 Un disque formaté en ReiserFS sous Linux après avoir quitté un RAID peut garder la marque de ce RAID à sa fin (formats 0.90 et 1.0). Il est accepté quand les dates et la taille prouvent que ReiserFS est venu en dernier. Quand elles ne le prouvent pas, il est refusé : s'il est vraiment sain, effacer la marque sous Linux avec `mdadm --zero-superblock`.
 
-## Partitions agrandies ou réduites
+## Changer la taille d'un volume
 
-La taille d'un volume ReiserFS ne peut pas être changée sous Windows. Ne pas changer non plus celle de sa partition.
+`rfsdopt X: /SIZE` indique la taille du volume, la plus petite et la plus grande possibles, et ne change rien. `rfsdopt X: /SIZE:20000` donne 20 000 Mo au volume et à sa partition, `/SIZE:MAX` prend toute la place libre juste après la partition. Les fichiers restent en place et le volume reste utilisable pendant ce temps. Il doit être lancé par un administrateur.
 
-- Partition **agrandie** par un autre programme : le volume marche toujours et garde son ancienne taille. La place ajoutée ne sert pas. Sous Linux, `resize_reiserfs` peut ensuite agrandir le volume.
-- Partition devenue **plus petite** que le volume : les fichiers qui étaient dans la partie perdue ne se lisent plus. Le driver monte ce volume en lecture seule, et `reiserfsck` et `chkdsk` le refusent sans rien écrire. Rendre aussitôt à la partition son ancienne taille, avant toute autre écriture sur le disque.
+- Une taille impossible est refusée et rien ne change. La plus petite taille dépend des fichiers, du journal de ReiserFS et des blocs que le driver ne peut pas déplacer ; un peu de place libre est toujours gardée. Un volume abîmé est refusé : le réparer d'abord.
+- Pour rétrécir, les fichiers de la fin sont copiés plus haut, à travers le journal, avant que le volume change. La partition ne change qu'ensuite. Pour agrandir, c'est l'inverse.
+- Si le disque est débranché ou si le courant est coupé pendant ce temps, le volume a son ancienne taille ou la nouvelle, avec tous ses fichiers. Refaire la même commande finit le travail.
+- Seule la fin de la partition bouge. La place libre doit donc être juste après elle. Une partition logique d'un disque MBR et un disque dynamique sont refusés.
+- **BitLocker** : refusé, rien ne change. BitLocker garde ses propres zones à des places fixes de la partition, et ce qui est écrit dans une place ajoutée par un autre programme que Windows reste en clair sur le disque.
+- **VeraCrypt, LUKS et LVM** : seul le volume ReiserFS change, à l'intérieur. Le coffre, la partition ou le volume logique qui le contient garde sa taille.
+- La Gestion des disques, `diskpart` et `Resize-Partition` refusent ReiserFS, comme ils refusent FAT32 : ils ne demandent rien au driver.
+
+**Ne jamais rétrécir un volume ReiserFS sur un PC sans le driver.** Windows le voit alors comme une partition sans format (RAW) : il accepte de la raccourcir, annonce une réussite, et la fin des fichiers est coupée. Le driver monte ensuite ce volume en lecture seule, et `reiserfsck` et `chkdsk` le refusent sans rien écrire. Ne rien créer à la place libérée, et rendre aussitôt à la partition sa taille exacte d'avant.
+
+Une partition agrandie par un autre programme ne pose pas de problème : le volume garde son ancienne taille, et `/SIZE:MAX` lui donne la place ajoutée.
+
+Un autre programme peut faire la même chose avec `ResizeQuery` et `ResizeSet` de `urfsd.dll` (`windows/resize.h`).
 
 ## Disques chiffrés
 
@@ -130,6 +141,8 @@ C'est le pilote qui fait chaque changement, par petites étapes qui passent par 
 | 4 | `/D` ou `/L` ne convient pas à ce disque |
 | 5 | lecture seule, verrouillé, ou écriture éteinte dans le pilote |
 | 6 | échec |
+| 7 | `/SIZE` : taille impossible, rien n'a changé |
+| 8 | `/SIZE` : volume abîmé, à réparer d'abord |
 
 Une seule optimisation à la fois par disque : le programme tient `Global\VolFormatOptimize-Disk<n>`, le même nom que VolFormat. La tâche `ReiserFS for Windows\Optimize` (`taches/optimisation.xml`) a les mêmes réglages que la tâche `ScheduledDefrag` de Windows : maintenance automatique, tous les 7 jours, pas sur batterie. `defrag.exe` n'est jamais remplacé. Le `defrag.com` commun de VolFormat lit les valeurs `Optimize...` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS` (`volformat/volopt.h`). `defrag X:` marchera avec les disques ReiserFS une fois installée la prochaine version de VolFormat, qui apporte un `defrag.com` commun. VolFormat 1.1 ne le contient pas, et Windows seul refuse le volume. Essayé sous Windows Server 2022, sauf le TRIM et le lancement automatique.
 

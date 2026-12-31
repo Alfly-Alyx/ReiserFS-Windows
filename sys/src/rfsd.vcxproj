@@ -267,6 +267,7 @@
     <ClCompile Include="link.c" />
     <ClCompile Include="luks.c" />
     <ClCompile Include="optimize.c" />
+    <ClCompile Include="resize.c" />
     <ClCompile Include="lockctl.c" />
     <ClCompile Include="memory.c" />
     <ClCompile Include="misc.c" />

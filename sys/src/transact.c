@@ -161,7 +161,7 @@ RfsdCheckDisk (IN PRFSD_VCB Vcb)
 }
 
 /* Returns once everything written so far is on the disk, and not only in its cache. */
-static NTSTATUS
+NTSTATUS
 RfsdWaitForDisk (IN PRFSD_VCB Vcb)
 {
     NTSTATUS Status;
@@ -183,7 +183,7 @@ RfsdWaitForDisk (IN PRFSD_VCB Vcb)
 }
 
 /* Every write of a mounted volume comes here. */
-static NTSTATUS
+NTSTATUS
 RfsdWriteAnywhere (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buffer)
 {
     NTSTATUS Status;
@@ -806,7 +806,7 @@ RfsdTrimsAnswered (IN PRFSD_VCB Vcb)
 static ULONG
 RfsdTrimRoom (IN PRFSD_VCB Vcb)
 {
-    ULONGLONG Used = (ULONGLONG) Vcb->AheadBlocks + Vcb->TrimBlocks + RFSD_FEW_BLOCKS;
+    ULONGLONG Used = (ULONGLONG) Vcb->AheadBlocks + Vcb->TrimBlocks + Vcb->ShrinkLost + RFSD_FEW_BLOCKS;
 
     return Vcb->SuperBlock->s_free_blocks_count > Used ? (ULONG) (Vcb->SuperBlock->s_free_blocks_count - Used) : 0;
 }
@@ -1432,7 +1432,7 @@ RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction)
     Vcb->GroupReleased += Transaction->Released;
     Transaction->Released = 0;
 
-    if (Vcb->GroupReleased > 0 && Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + RFSD_FEW_BLOCKS) {
+    if (Vcb->GroupReleased > 0 && Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + Vcb->ShrinkLost + RFSD_FEW_BLOCKS) {
         return RfsdCommitGroup(Vcb, TRUE);
     }
     return STATUS_SUCCESS;
@@ -1541,6 +1541,9 @@ RfsdStartWriting (IN PRFSD_VCB Vcb)
         RfsdFreeReplay(Vcb);
         Vcb->JournalReady = TRUE;
         Status = RfsdSetVolumeState(Vcb, REISERFS_ERROR_FS);
+        if (NT_SUCCESS(Status)) {
+            Status = RfsdRepairEnd(Vcb);
+        }
         if (NT_SUCCESS(Status)) {
             Status = RfsdPutInPlace(Vcb);
         }

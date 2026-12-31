@@ -1077,6 +1077,10 @@ RfsdDirectoryCallback(
 									  ) -  pCurrentDentry->deh_location;
 			OemName.Length			= RfsdStringLength(OemName.Buffer, OemName.MaximumLength);
 
+			// Linux does not show it either: what is lost there is lost for every file
+			if (RfsdIsLinuxFolder(pCallbackContext->pDirectoryKey, &OemName))
+			    { goto ProcessNextEntry; }
+
 
 			// Calculate the name's unicode length, allocate memory, and convert the codepaged name to unicode
             InodeFileNameLength = (USHORT) RfsdOEMToUnicodeSize(&OemName);            
