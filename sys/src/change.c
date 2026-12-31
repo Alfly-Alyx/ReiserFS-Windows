@@ -438,6 +438,12 @@ RfsdTellLoss (IN PRFSD_VCB Vcb, IN PRFSD_FCB Fcb OPTIONAL)
 
     PAGED_CODE();
 
+    if (Fcb) {
+        if (IsFlagOn(Fcb->Flags, FCB_LOSS_TOLD)) {
+            return;
+        }
+        SetFlag(Fcb->Flags, FCB_LOSS_TOLD);
+    }
     if (!NT_SUCCESS(ObQueryNameString(Vcb->RealDevice, &Volume.Info, sizeof(Volume), &Size))) {
         return;
     }
@@ -1141,6 +1147,7 @@ RfsdWriteAhead (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN PLARGE_INTEGER 
         Fcb->AheadTime = RfsdNow();
         Fcb->Inode->i_mtime = Fcb->AheadTime;
         ExReleaseFastMutex(&Fcb->Vcb->AheadMutex);
+        ClearFlag(Fcb->Flags, FCB_LOSS_TOLD);
         return Status;
     }
 

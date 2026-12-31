@@ -756,6 +756,7 @@ typedef struct _RFSD_FCB {
 #define FCB_FILE_DELETED            0x00000010
 #define FCB_FILE_MODIFIED           0x00000020
 #define FCB_AHEAD                   0x00000040
+#define FCB_LOSS_TOLD               0x00000080  // Until it is written again
 
 #define RFSD_FILE_MAX(BlockSize)    ((ULONGLONG) 0xFFFFFFFF * (BlockSize))
 
