@@ -228,7 +228,7 @@ RfsdQueryInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                 FileStandardInformation->AllocationSize.QuadPart = AllocationSize;
                 FileStandardInformation->EndOfFile.QuadPart = FileSize;
                 
-                FileStandardInformation->NumberOfLinks = Fcb->Inode->i_links_count;
+                FileStandardInformation->NumberOfLinks = IsDirectory(Fcb) ? 1 : Fcb->Inode->i_links_count;     // Unix counts its subdirectories
                 
                 if (IsFlagOn(Fcb->Vcb->Flags, VCB_READ_ONLY))
                     FileStandardInformation->DeletePending = FALSE;
@@ -365,7 +365,7 @@ RfsdQueryInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                 
                 FileStandardInformation->EndOfFile.QuadPart = FileSize;
                 
-                FileStandardInformation->NumberOfLinks = Fcb->Inode->i_links_count;
+                FileStandardInformation->NumberOfLinks = IsDirectory(Fcb) ? 1 : Fcb->Inode->i_links_count;     // Unix counts its subdirectories
 
                 if (IsFlagOn(Fcb->Vcb->Flags, VCB_READ_ONLY))
                     FileStandardInformation->DeletePending = FALSE;
