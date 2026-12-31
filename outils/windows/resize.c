@@ -178,6 +178,7 @@ static DWORD query(HANDLE volume, RESIZE_SIZES *sizes, PARTITION *p, ULONG *bloc
         if (p->length != sizes->Partition) sizes->Kind = RESIZE_UNKNOWN;    /* Quelque chose est entre les deux */
         else sizes->Largest = p->largest;
     }
+    if (sizes->Kind == RESIZE_UNKNOWN) sizes->Smallest = sizes->Largest = sizes->Volume;
     return error;
 }
 
