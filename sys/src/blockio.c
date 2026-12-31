@@ -372,6 +372,74 @@ RfsdReadWriteBlocks(
     return Status;
 }
 
+static IO_COMPLETION_ROUTINE RfsdSendSyncCompletion;
+
+static NTSTATUS NTAPI
+RfsdSendSyncCompletion (
+    IN PDEVICE_OBJECT   DeviceObject,
+    IN PIRP             Irp,
+    IN PVOID            Event)
+{
+    UNREFERENCED_PARAMETER(DeviceObject);
+    UNREFERENCED_PARAMETER(Irp);
+
+    KeSetEvent((PKEVENT) Event, IO_NO_INCREMENT, FALSE);
+    return STATUS_MORE_PROCESSING_REQUIRED;             // RfsdSendSync frees it
+}
+
+/*
+ * Sends a request to the disk and waits for it.  Not with IoBuildSynchronousFsdRequest: that one ends by a kernel APC,
+ * which Windows holds back while it reads a file ahead or answers a page fault, and the wait would never end.
+ */
+static NTSTATUS
+RfsdSendSync (
+    IN PRFSD_VCB    Vcb,
+    IN ULONG        MajorFunction,
+    IN OUT PVOID    Buffer,
+    IN ULONG        Length,
+    IN ULONGLONG    Offset,
+    IN BOOLEAN      Override)
+{
+    KEVENT          Event;
+    LARGE_INTEGER   Position;
+    NTSTATUS        Status;
+    PIRP            Irp;
+    PMDL            Mdl;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Position.QuadPart = (LONGLONG) Offset;
+
+    Irp = IoBuildAsynchronousFsdRequest(MajorFunction, Vcb->TargetDeviceObject, Buffer, Length, &Position, NULL);
+    if (!Irp) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (Override) {
+        SetFlag(IoGetNextIrpStackLocation(Irp)->Flags, SL_OVERRIDE_VERIFY_VOLUME);
+    }
+    IoSetCompletionRoutine(Irp, RfsdSendSyncCompletion, &Event, TRUE, TRUE, TRUE);
+
+    // The event is on this stack: only a wait in kernel mode keeps it in memory
+    (VOID) IoCallDriver(Vcb->TargetDeviceObject, Irp);
+    KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+    Status = Irp->IoStatus.Status;
+
+    if (FlagOn(Irp->Flags, IRP_BUFFERED_IO) && Irp->AssociatedIrp.SystemBuffer) {
+        if (MajorFunction == IRP_MJ_READ && NT_SUCCESS(Status)) {
+            RtlCopyMemory(Buffer, Irp->AssociatedIrp.SystemBuffer, min(Length, Irp->IoStatus.Information));
+        }
+        if (FlagOn(Irp->Flags, IRP_DEALLOCATE_BUFFER)) {
+            ExFreePool(Irp->AssociatedIrp.SystemBuffer);
+        }
+    }
+    while ((Mdl = Irp->MdlAddress) != NULL) {
+        Irp->MdlAddress = Mdl->Next;
+        MmUnlockPages(Mdl);
+        IoFreeMdl(Mdl);
+    }
+    IoFreeIrp(Irp);
+    return Status;
+}
+
 NTSTATUS
 RfsdReadSync(
     IN PRFSD_VCB        Vcb,
@@ -381,69 +449,13 @@ RfsdReadSync(
     BOOLEAN             bVerify
     )
 {
-    PKEVENT         Event = NULL;
-    PIRP            Irp;
-    IO_STATUS_BLOCK IoStatus;
-    NTSTATUS        Status = STATUS_INSUFFICIENT_RESOURCES;
-
     PAGED_CODE();
 
     ASSERT(Vcb != NULL);
     ASSERT(Vcb->TargetDeviceObject != NULL);
     ASSERT(Buffer != NULL);
 
-    __try {
-    
-        Event = ExAllocatePoolWithTag(NonPagedPool, sizeof(KEVENT), RFSD_POOL_TAG);
-
-        if (NULL == Event) {
-            __leave;
-        }
-
-        KeInitializeEvent(Event, NotificationEvent, FALSE);
-
-        Irp = IoBuildSynchronousFsdRequest(
-            IRP_MJ_READ,
-            Vcb->TargetDeviceObject,
-            Buffer,
-            Length,
-            (PLARGE_INTEGER)(&Offset),
-            Event,
-            &IoStatus
-            );
-
-        if (!Irp) {            
-			Status = STATUS_INSUFFICIENT_RESOURCES;
-			__leave;
-        }
-
-        if (bVerify) {
-            SetFlag( IoGetNextIrpStackLocation(Irp)->Flags, 
-                     SL_OVERRIDE_VERIFY_VOLUME );
-        }
-
-        Status = IoCallDriver(Vcb->TargetDeviceObject, Irp);
-
-        if (Status == STATUS_PENDING) {
-            KeWaitForSingleObject(
-                Event,
-                Suspended,
-                KernelMode,
-                FALSE,
-                NULL
-                );
-
-            Status = IoStatus.Status;
-        }
-
-    } __finally {
-
-        if (Event) {
-            ExFreePool(Event);
-        }
-    }
-
-    return Status;
+    return RfsdSendSync(Vcb, IRP_MJ_READ, Buffer, Length, Offset, bVerify);
 }
 
 NTSTATUS
@@ -501,37 +513,6 @@ errorout:
 
 #if RFSD_JOURNAL_WRITE
 
-static NTSTATUS
-RfsdSendSync (
-    IN PRFSD_VCB    Vcb,
-    IN ULONG        MajorFunction,
-    IN PVOID        Buffer,
-    IN ULONG        Length,
-    IN ULONGLONG    Offset)
-{
-    KEVENT          Event;
-    IO_STATUS_BLOCK IoStatus;
-    LARGE_INTEGER   Position;
-    NTSTATUS        Status;
-    PIRP            Irp;
-
-    KeInitializeEvent(&Event, NotificationEvent, FALSE);
-    Position.QuadPart = (LONGLONG) Offset;
-
-    Irp = IoBuildSynchronousFsdRequest(MajorFunction, Vcb->TargetDeviceObject,
-                                       Buffer, Length, &Position, &Event, &IoStatus);
-    if (!Irp) {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    Status = IoCallDriver(Vcb->TargetDeviceObject, Irp);
-    if (Status == STATUS_PENDING) {
-        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
-        Status = IoStatus.Status;
-    }
-    return Status;
-}
-
 /* Writes whole sectors, and drops them from the cache that the reads go through. */
 NTSTATUS
 RfsdWriteDisk (
@@ -558,7 +539,7 @@ RfsdWriteDisk (
         RtlCopyMemory(Copy, Buffer, Size);
     }
 
-    Status = RfsdSendSync(Vcb, IRP_MJ_WRITE, Copy ? Copy : Buffer, Size, Offset);
+    Status = RfsdSendSync(Vcb, IRP_MJ_WRITE, Copy ? Copy : Buffer, Size, Offset, FALSE);
     if (Copy) {
         ExFreePool(Copy);
     }
@@ -576,7 +557,7 @@ RfsdFlushDisk (IN PRFSD_VCB Vcb)
 {
     PAGED_CODE();
 
-    return RfsdSendSync(Vcb, IRP_MJ_FLUSH_BUFFERS, NULL, 0, 0);
+    return RfsdSendSync(Vcb, IRP_MJ_FLUSH_BUFFERS, NULL, 0, 0, FALSE);
 }
 
 // Windows refuses the request (error 87) when the ranges do not start on a multiple of their alignment
