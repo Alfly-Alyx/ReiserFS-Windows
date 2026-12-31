@@ -36,8 +36,29 @@ Fuit 'disque arrache' 10 {
 } 3
 $o = Fsck; Verifie 'reiserfsck apres les arrachages' ($o -eq '') $o
 
+Note '[memoire] disque qui refuse des ecritures, puis retire'
+# Des donnees refusees restent dans le cache : elles ne doivent pas retenir le volume abandonne
+Dismount-DiskImage $f | Out-Null
+$null = Diskpart "create vdisk file=$t\memhote.vhdx maximum=600 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=H'
+python -I "$here\disque.py" "$t\ecrit.img" "$t\memfixe.vhd" gpt; $null = python -I "$here\dynamique.py" "$t\memfixe.vhd" "$t\mempetit.vhd" '0-40'; Remove-Item "$t\memfixe.vhd"
+$script:refuses = 0; $script:tours = 0; $gros = New-Object byte[] 3000000; for ($i = 0; $i -lt $gros.Length; $i += 512) { $gros[$i] = 77 }
+Fuit 'refus puis retrait' 8 {
+    $script:tours++; $p = 'H:\petit.vhd'; Remove-Item H:\bourre, $p -ErrorAction SilentlyContinue; Copy-Item "$t\mempetit.vhd" $p
+    $null = Mount-DiskImage $p -StorageType VHD -Access ReadWrite; $l = $null; for ($i = 0; $i -lt 40 -and -not ($l -and [int]$l); $i++) { Start-Sleep -Milliseconds 200; $l = (Partition1 $p).DriveLetter }
+    if (-not ($l -and [int]$l)) { Dismount-DiskImage $p | Out-Null; return 'pas de lettre' }
+    $b = [IO.File]::Create('H:\bourre'); $q = (New-Object IO.DriveInfo 'H').AvailableFreeSpace; try { $b.SetLength($q - ($q % 65536)) } catch { }; $b.Dispose()
+    $non = 0; $s = $null
+    try { $s = [IO.File]::Create("${l}:\ouvert"); $s.Write($gros, 0, $gros.Length) } catch { $non++ }
+    foreach ($i in 1..10) { try { [IO.File]::WriteAllBytes("${l}:\g$i", $gros) } catch { $non++ } }
+    try { $s.Flush($true) } catch { $non++ }
+    if ($non) { $script:refuses++ }
+    Dismount-DiskImage $p | Out-Null; if ($s) { try { $s.Dispose() } catch { } }
+} 2
+Verifie 'refus puis retrait : le disque a refuse a chaque tour' ($script:refuses -eq $script:tours) "$($script:refuses) sur $($script:tours)"
+Remove-Item H:\bourre -ErrorAction SilentlyContinue; Dismount-DiskImage "$t\memhote.vhdx" | Out-Null
+
 Note '[memoire] volumes que le driver refuse ou trouve abimes'
-Dismount-DiskImage $f | Out-Null; $abime = "$t\memabime.vhd"
+$abime = "$t\memabime.vhd"
 foreach ($cas in 'superbloc', 'journal', 'racine') {
     Copy-Item "$t\ecrit.img" "$t\memabime.img" -Force; python -I "$here\memoire.py" "$t\memabime.img" $cas; Verifie "$cas abime : image prete" ($LASTEXITCODE -eq 0)
     python -I "$here\disque.py" "$t\memabime.img" $abime gpt
