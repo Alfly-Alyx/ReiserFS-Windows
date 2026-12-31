@@ -86,6 +86,9 @@ $r = OuvreLuks 2 $c.Mdp $true; Verifie 'ouvert de nouveau' $r "$code $([Luks]::E
 Dismount-DiskImage $disque | Out-Null; for ($i = 0; $i -lt 20 -and [Luks]::Liste() -ne '0'; $i++) { Start-Sleep -Milliseconds 500 }
 Verifie 'arrache : le volume part tout seul' ([Luks]::Liste() -eq '0' -and -not (Test-Path $r)) ([Luks]::Liste()); try { $f.Close() } catch { }
 $n = Attache2
+. "$here\memoire-outils.ps1"; $c = $cas | Where-Object P -eq 2
+Fuit 'LUKS ouvert, lu et ferme' 8 { $l = OuvreLuks 2 $c.Mdp $true; if (-not $l) { return "ouverture $code" }; $null = [IO.Directory]::GetFileSystemEntries($l); $k = [Luks]::Ferme($nom, $false); if ($k) { "fermeture $k" } } 2
+Fuit 'LUKS, mauvais mot de passe' 6 { $null = OuvreLuks 2 (Octets '6661757878') $true; if ($code -ne 2) { "code $code" } } 2
 
 foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
     Note "[luks] $($c.Nom)"
