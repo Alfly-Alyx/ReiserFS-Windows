@@ -69,6 +69,7 @@ static ULONGLONG RfsdGptAttributes(IN PDEVICE_OBJECT Volume);
 #pragma alloc_text(PAGE, RfsdBelongsToOther)
 #pragma alloc_text(PAGE, RfsdReadPart)
 #pragma alloc_text(PAGE, RfsdFveAreasReserved)
+#pragma alloc_text(PAGE, RfsdIsUnderBitLocker)
 #pragma alloc_text(PAGE, RfsdGptAttributes)
 #pragma alloc_text(PAGE, RfsdShowVolume)
 #endif
@@ -289,6 +290,62 @@ RfsdReadPart (void *Context, unsigned __int64 Offset, unsigned char *Page)
 }
 
 /*
+ * The places that BitLocker keeps, read on the disk itself, below BitLocker.  Returns their number,
+ * 0 without BitLocker, -1 if they cannot be known.  Page is non-paged.
+ */
+static int
+RfsdReadFveAreas (IN PRFSD_VCB Vcb, IN PUCHAR Page, OUT RFSD_FVE_AREA *Areas)
+{
+    struct { VOLUME_DISK_EXTENTS E; DISK_EXTENT More[7]; } Disks;
+    RFSD_PART       Part;
+    WCHAR           Text[48];
+    UNICODE_STRING  Name;
+    PFILE_OBJECT    File;
+    ULONG           Size = sizeof(Disks);
+    int             Count;
+
+    PAGED_CODE();
+
+    // Without a known disk below, as with VeraCrypt, this is not BitLocker
+    if (!NT_SUCCESS(RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &Disks, &Size)) ||
+        Disks.E.NumberOfDiskExtents == 0) {
+        return 0;
+    }
+    if (!NT_SUCCESS(RtlStringCbPrintfW(Text, sizeof(Text), L"\\GLOBAL??\\PhysicalDrive%lu", Disks.E.Extents[0].DiskNumber))) {
+        return -1;
+    }
+    RtlInitUnicodeString(&Name, Text);
+    if (!NT_SUCCESS(IoGetDeviceObjectPointer(&Name, FILE_READ_ATTRIBUTES, &File, &Part.Disk))) {
+        return 0;                                   // A volume without a disk of its own
+    }
+    Part.Start = Disks.E.Extents[0].StartingOffset.QuadPart;
+    Count = RfsdFindFveAreas(RfsdReadPart, &Part, (ULONGLONG) Vcb->PartitionInformation.PartitionLength.QuadPart, Page, Areas);
+    ObDereferenceObject(File);
+    return Count;
+}
+
+/* Now, not only when it was mounted: BitLocker can be turned on since.  In doubt, yes. */
+BOOLEAN
+RfsdIsUnderBitLocker (IN PRFSD_VCB Vcb)
+{
+    RFSD_FVE_AREA   Areas[RFSD_FVE_AREAS];
+    PUCHAR          Page;
+    int             Count;
+
+    PAGED_CODE();
+
+    if (Vcb->FveCount) {
+        return TRUE;
+    }
+    Page = ExAllocatePoolWithTag(NonPagedPool, RFSD_OTHER_PAGE, RFSD_POOL_TAG);
+    Count = Page ? RfsdReadFveAreas(Vcb, Page, Areas) : -1;
+    if (Page) {
+        ExFreePool(Page);
+    }
+    return Count != 0;
+}
+
+/*
  * An unlocked BitLocker volume refuses writes in some places.  mkreiserfs and reiserfsck mark
  * them as used; a volume where they are not could fail in the middle of a change.  Looked for at
  * each mount, as BitLocker may move them.  This is a first look, before anything is written: the
@@ -297,35 +354,15 @@ RfsdReadPart (void *Context, unsigned __int64 Offset, unsigned char *Page)
 BOOLEAN
 RfsdFveAreasReserved (IN PRFSD_VCB Vcb)
 {
-    struct { VOLUME_DISK_EXTENTS E; DISK_EXTENT More[7]; } Disks;
     RFSD_FVE_AREA   Areas[RFSD_FVE_AREAS];
-    RFSD_PART       Part;
-    WCHAR           Text[48];
-    UNICODE_STRING  Name;
-    PFILE_OBJECT    File;
     PUCHAR          Page;
-    ULONG           Size = sizeof(Disks);
     ULONGLONG       Block, Map, Loaded = 0;
     int             i, Count;
 
     PAGED_CODE();
 
-    // Without a known disk below, as with VeraCrypt, this is not BitLocker
-    if (!NT_SUCCESS(RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &Disks, &Size)) ||
-        Disks.E.NumberOfDiskExtents == 0) {
-        return TRUE;
-    }
-    if (!NT_SUCCESS(RtlStringCbPrintfW(Text, sizeof(Text), L"\\GLOBAL??\\PhysicalDrive%lu", Disks.E.Extents[0].DiskNumber))) {
-        return FALSE;
-    }
-    RtlInitUnicodeString(&Name, Text);
-    if (!NT_SUCCESS(IoGetDeviceObjectPointer(&Name, FILE_READ_ATTRIBUTES, &File, &Part.Disk))) {
-        return TRUE;                                // A volume without a disk of its own
-    }
     Page = ExAllocatePoolWithTag(NonPagedPool, RFSD_OTHER_PAGE, RFSD_POOL_TAG);
-    Part.Start = Disks.E.Extents[0].StartingOffset.QuadPart;
-    Count = Page ? RfsdFindFveAreas(RfsdReadPart, &Part, (ULONGLONG) Vcb->PartitionInformation.PartitionLength.QuadPart, Page, Areas) : -1;
-    ObDereferenceObject(File);
+    Count = Page ? RfsdReadFveAreas(Vcb, Page, Areas) : -1;
 
     if (Count > 0 && Vcb->BlockSize != RFSD_OTHER_PAGE) {
         Count = -1;
