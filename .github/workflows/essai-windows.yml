@@ -24,7 +24,7 @@ permissions:
   statuses: write     # surveille.ps1 note ou en est l'essai : le journal est perdu si la machine meurt
   checks: write       # apres-arret.ps1 envoie le code de l'ecran bleu
 
-concurrency: essai-windows
+concurrency: essai-windows-${{ github.run_id }}
 
 jobs:
   # Windows Server 2025 n'a pas de quoi compiler un driver sur GitHub : il est compile a cote et passe par le cache
