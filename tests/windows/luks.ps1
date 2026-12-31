@@ -94,7 +94,17 @@ foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
     if (Test-Path "$src\sommes-$($c.P).txt") { Verifie "$($c.Nom) : contenu de Linux" (Pareils @([IO.File]::ReadAllLines("$src\sommes-$($c.P).txt")) @([Luks]::Sommes($r))) }
     # Linux garde les attributs etendus dans un dossier qu'il cache
     if (Test-Path "${r}attributs") {
-        Note "         dossier des attributs de Linux visible : $(Test-Path "${r}.reiserfs_priv")"
+        $p = "${r}.reiserfs_priv"; $l = @([IO.Directory]::GetFileSystemEntries($r)) + @(cmd.exe /c dir /a /b $r)
+        Verifie "$($c.Nom) : dossier des attributs de Linux cache" (-not ($l -match 'reiserfs_priv') -and -not (Test-Path $p) -and -not (Test-Path "$p\xattrs")) "$l"
+        [IO.File]::WriteAllText("${r}autre", 'x')
+        Refuse "$($c.Nom) : en faire un autre" { $null = New-Item -ItemType Directory $p -ErrorAction Stop }
+        Refuse "$($c.Nom) : un fichier de ce nom" { [IO.File]::WriteAllText($p, 'x') }
+        Refuse "$($c.Nom) : renommer vers ce nom" { [IO.File]::Move("${r}autre", $p) }
+        Refuse "$($c.Nom) : le renommer" { [IO.Directory]::Move($p, "${r}vole") }
+        Refuse "$($c.Nom) : le supprimer" { [IO.Directory]::Delete($p, $true) }
+        $null = cmd.exe /c mklink /h $p "${r}autre" 2>&1; Verifie "$($c.Nom) : lien de ce nom refuse" ($LASTEXITCODE -ne 0)
+        Essaie "$($c.Nom) : ce nom reste permis ailleurs" { $null = New-Item -ItemType Directory "${r}attributs\.reiserfs_priv" -ErrorAction Stop; [IO.Directory]::Delete("${r}attributs\.reiserfs_priv") }
+        [IO.File]::Delete("${r}autre")
         Essaie "$($c.Nom) : fichiers avec des attributs de Linux" {
             [IO.File]::WriteAllBytes("${r}attributs\ecrit", (New-Object byte[] 70000)); [IO.File]::Move("${r}attributs\renomme", "${r}attributs\renomme2")
             [IO.File]::WriteAllText("${r}attributs\tmp", 'neuf'); Move-Item "${r}attributs\tmp" "${r}attributs\remplace" -Force -ErrorAction Stop
