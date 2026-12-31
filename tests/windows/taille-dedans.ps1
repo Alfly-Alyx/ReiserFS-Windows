@@ -6,7 +6,7 @@ function Sommes2 { @(Get-ChildItem "$x\" -Recurse -Force -File -ErrorAction Sile
 # Une marque dans tout un fichier, avant et apres chaque changement : elle ne doit jamais se lire sur le disque
 $marque = 'CLAIR' + [guid]::NewGuid().ToString('N')
 function Clair($ou) { $q = python -I "$here\clair.py" $ou $marque 2>&1 | Out-String; if ($LASTEXITCODE) { "illisible : $q" } else { [int]$q } }
-function EcritMarque($nom) { $b = [Text.Encoding]::ASCII.GetBytes($marque * 80000); [IO.File]::WriteAllBytes("$x\$nom", $b) }
+function EcritMarque($nom, $fois = 40000) { $b = [Text.Encoding]::ASCII.GetBytes($marque * $fois); [IO.File]::WriteAllBytes("$x\$nom", $b) }
 function PasEnClair($quoi, $ou, $attendu) { $q = Clair $ou; Verifie "$quoi : rien en clair sur le disque" ($q -is [int] -and $q -eq 0) $q }
 # $fin : 'petit' laisse le volume au plus petit, sinon il reprend sa place
 function Dedans($quoi, $fin, $rouvre) {
@@ -17,7 +17,7 @@ function Dedans($quoi, $fin, $rouvre) {
     Commande ":$($m[1])"; $a = Annonce; Verifie "$quoi : retreci" ($code -eq 0 -and $a -le $m[1]) "$code, $a Mo"
     if ($rouvre) { & $rouvre }; $a = Annonce; $s = Sommes2; Verifie "$quoi : retreci, fichiers identiques" ($s -ceq $avant -and $a -le $m[1]) "$a Mo"
     $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$quoi : retreci, reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
-    EcritMarque 'marque2'; if ($fin -eq 'petit') { return }; $avant = Sommes2
+    EcritMarque 'marque2' 10000; if ($fin -eq 'petit') { return }; $avant = Sommes2
     Commande ':MAX'; $a = Annonce; Verifie "$quoi : agrandi" ($code -eq 0 -and $a -ge $m[0]) "$code, $a Mo"
     if ($rouvre) { & $rouvre }; $s = Sommes2; Verifie "$quoi : agrandi, fichiers identiques" ($s -ceq $avant -and (Annonce) -ge $m[0])
     $q = Clair "\\.\$x"; Remove-Item "$x\taille1"; foreach ($k in 3..4) { EcritMarque "marque$k" }      # aussi dans la place rendue
