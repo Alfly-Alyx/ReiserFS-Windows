@@ -3,17 +3,23 @@ function Commande($option) { $script:dit = Lance "$outils\rfsdopt.exe" @($x, "/S
 function Mesures { Commande ''; if ($dit -match '(\d+) M[Bo]\D+(\d+) M[Bo]\D+(\d+) M[Bo]') { [int]$Matches[1]; [int]$Matches[2]; [int]$Matches[3] } }
 function Annonce { [Math]::Ceiling((New-Object IO.DriveInfo $x.Substring(0, 1)).TotalSize / 1MB) }
 function Sommes2 { @(Get-ChildItem "$x\" -Recurse -Force -File -ErrorAction SilentlyContinue | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" } | Sort-Object) -join "`n" }
+# Une marque dans tout un fichier, avant et apres chaque changement : elle ne doit jamais se lire sur le disque
+$marque = 'CLAIR' + [guid]::NewGuid().ToString('N')
+function Clair($ou) { $q = python -I "$here\clair.py" $ou $marque 2>&1 | Out-String; if ($LASTEXITCODE) { "illisible : $q" } else { [int]$q } }
+function EcritMarque($nom) { $b = [Text.Encoding]::ASCII.GetBytes($marque * 80000); [IO.File]::WriteAllBytes("$x\$nom", $b) }
+function PasEnClair($quoi, $ou, $attendu) { $q = Clair $ou; Verifie "$quoi : rien en clair sur le disque" ($q -is [int] -and $q -eq 0) $q }
 # $fin : 'petit' laisse le volume au plus petit, sinon il reprend sa place
 function Dedans($quoi, $fin, $rouvre) {
-    [IO.File]::WriteAllBytes("$x\taille1", (New-Object byte[] 3000000)); [IO.File]::WriteAllText("$x\taille2", 'taille')
+    [IO.File]::WriteAllBytes("$x\taille1", (New-Object byte[] 3000000)); [IO.File]::WriteAllText("$x\taille2", 'taille'); EcritMarque 'marque1'; $q = Clair "\\.\$x"; Verifie "$quoi : la marque se lit dans le volume ouvert" ($q -is [int] -and $q -gt 1000) $q
     $avant = Sommes2; $m = Mesures; Verifie "$quoi : tailles annoncees" ($code -eq 0 -and $m[1] -le $m[0] -and $m[0] -le $m[2]) "$code $m"
     Commande ":$($m[2] + 20)"; Verifie "$quoi : plus grand que ce qui le contient, refuse" ($code -eq 7) $code
     if ($m[1] -ge $m[0]) { Verifie "$quoi : assez de place pour l'essai" $false "$m"; return }
     Commande ":$($m[1])"; $a = Annonce; Verifie "$quoi : retreci" ($code -eq 0 -and $a -le $m[1]) "$code, $a Mo"
     if ($rouvre) { & $rouvre }; $a = Annonce; $s = Sommes2; Verifie "$quoi : retreci, fichiers identiques" ($s -ceq $avant -and $a -le $m[1]) "$a Mo"
     $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$quoi : retreci, reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
-    if ($fin -eq 'petit') { return }
+    EcritMarque 'marque2'; if ($fin -eq 'petit') { return }; $avant = Sommes2
     Commande ':MAX'; $a = Annonce; Verifie "$quoi : agrandi" ($code -eq 0 -and $a -ge $m[0]) "$code, $a Mo"
     if ($rouvre) { & $rouvre }; $s = Sommes2; Verifie "$quoi : agrandi, fichiers identiques" ($s -ceq $avant -and (Annonce) -ge $m[0])
+    $q = Clair "\\.\$x"; Remove-Item "$x\taille1"; foreach ($k in 3..4) { EcritMarque "marque$k" }      # aussi dans la place rendue
     $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$quoi : agrandi, reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
 }
