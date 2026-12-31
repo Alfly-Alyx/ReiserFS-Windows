@@ -12,6 +12,7 @@ function Marque($m) {
 
 # Apres un plantage, la machine redemarre et cette tache envoie le code de l'arret
 $jeton = $env:GH_TOKEN
+if ($env:ETAPE -eq 'memoire') { $Ecriture = $true }       # l'etape n'est pas dans la liste du workflow
 if ($env:ETAPE -in 'plein', 'luks', 'vitesse', 'coupe', 'refus', 'taille', 'memoire') { $Total = 780 }
 if ($jeton) {
     $jeton | Set-Content "$t\jeton.txt"
