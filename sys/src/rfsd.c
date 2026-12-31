@@ -714,6 +714,8 @@ RfsdBuildBDL2(
 	IN  PRFSD_VCB				Vcb,
 	IN  PRFSD_KEY_IN_MEMORY		pKey,
 	IN	PRFSD_INODE				pInode,
+	IN	ULONGLONG				Start,					// Where an item begins in the file (0-based): what is before is not described
+	IN	ULONGLONG				End,					// Nor are the items after the one that reaches this position
 	OUT	PULONG					out_Count,
 	OUT PRFSD_BDL*				out_ppBdl  )
 {
@@ -721,14 +723,15 @@ RfsdBuildBDL2(
 	BOOLEAN				done				= FALSE;
 
 	RFSD_KEY_IN_MEMORY	CurrentTargetKey	= *pKey;
-	ULONGLONG			CurrentOffset		= 0;
+	ULONGLONG			CurrentOffset		= Start;
 	
 	PRFSD_ITEM_HEAD		pItemHeader			= NULL;			// The temporary storage for retrieving items from disk
 	PUCHAR				pItemBuffer			= NULL;
 	PUCHAR				pBlockBuffer		= NULL;
 
 	ULONG				idxCurrentBD		= 0;
-	ULONGLONG			countMaxBD			= pInode->i_size / Vcb->BlockSize + 3;	// The number of block descriptors allocated
+	ULONGLONG			countMaxBD			= pInode->i_size / Vcb->BlockSize - min(Start, pInode->i_size) / Vcb->BlockSize + 3;	// The number of block descriptors allocated
+	ULONGLONG			countRangeBD		= (End - Start) / Vcb->BlockSize + Vcb->BlockSize / sizeof(ULONG) + 3;	// The last item may go on after End
 	PRFSD_BDL			pBdl				= NULL;			// The block descriptor list, which will be allocated, filled, and assigned to out_Bdl
 
     PAGED_CODE();
@@ -737,6 +740,7 @@ RfsdBuildBDL2(
 	// FUTURE: sd_blocks DEFINITELY is not the number of blocks consumed by a file.  (at least not the number of 4096-byte blocks)
 	// However, I'm unsure of how to calculate the number of blocks.  Perhaps I should consider using a linked list instead?
 	KdPrint(("## Allocating %i BD's\n", pInode->i_size / Vcb->BlockSize + 3));
+	countMaxBD = min(countMaxBD, countRangeBD);
 	if (countMaxBD > MAXULONG / sizeof(RFSD_BDL)) { Status = STATUS_FILE_CORRUPT_ERROR;	goto errorout; }
 	pBdl = ExAllocatePoolWithTag(NonPagedPool, sizeof(RFSD_BDL) * (SIZE_T) countMaxBD, RFSD_POOL_TAG);
 	if (!pBdl) { Status = STATUS_INSUFFICIENT_RESOURCES;	goto errorout; }
@@ -745,7 +749,7 @@ RfsdBuildBDL2(
 		  
 
 	// Build descriptors for all of the indirect items associated with the file
-	while (!done)
+	while (!done && CurrentOffset < End)
 	{
 		// Search for an indirect item, corresponding to CurrentOffset...
 
@@ -804,6 +808,9 @@ RfsdBuildBDL2(
 	
 	// Cleanup the last remaining block buffer, from the indirect items
 	if (pBlockBuffer) { ExFreePool(pBlockBuffer);  pBlockBuffer = NULL; }
+
+	// Everything that was asked is described
+	if (CurrentOffset >= End) { goto errorout; }
 
 	// Search for the tail of the file (its optional direct item), corresponding to CurrentOffset...
 	{

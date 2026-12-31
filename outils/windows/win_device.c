@@ -151,6 +151,8 @@ static void release_volumes(void)
 		if (!flush_volume(targets[i]))
 			fprintf(stderr, "%s : vidage du cache impossible, erreur %lu / flush failed.\n", targets[i]->name, GetLastError());
 		h = targets[i]->locked;
+		if (!h)
+			continue;
 		if (targets[i]->replaced) {
 			/* Un programme a pu ouvrir le volume pendant le formatage : on oublie ce que Windows y a vu */
 			DeviceIoControl(h, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0, &n, NULL);
@@ -230,23 +232,27 @@ static BOOL flush_volume(struct target *t)
 		return TRUE;
 	if (!t->replaced || GetLastError() != ERROR_NOT_READY)
 		return FALSE;
+	/* Tant que l'ancien acces existe, exFAT refuse le nouveau */
 	DeviceIoControl(t->locked, FSCTL_UNLOCK_VOLUME, NULL, 0, NULL, 0, &n, NULL);
-	h = open_handle(t, 1);
-	if (h == INVALID_HANDLE_VALUE)
+	CloseHandle(t->locked);
+	for (i = 0; (h = CreateFileA(t->name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+				     0, NULL)) == INVALID_HANDLE_VALUE && GetLastError() == ERROR_NOT_READY && i < 10; i++)
+		Sleep(300);
+	if (h != INVALID_HANDLE_VALUE)
+		DeviceIoControl(h, FSCTL_ALLOW_EXTENDED_DASD_IO, NULL, 0, NULL, 0, &n, NULL);
+	for (i = 0; i < MAX_FD; i++)
+		if (files[i].target == t && files[i].handle == t->locked)
+			files[i].handle = h;
+	t->locked = h == INVALID_HANDLE_VALUE ? NULL : h;
+	if (!t->locked)
 		return FALSE;
 	for (i = 0; !DeviceIoControl(h, FSCTL_LOCK_VOLUME, NULL, 0, NULL, 0, &n, NULL); i++) {
 		if (i == 10) {
-			CloseHandle(h);
 			SetLastError(ERROR_BUSY);
 			return FALSE;
 		}
 		Sleep(300);
 	}
-	for (i = 0; i < MAX_FD; i++)
-		if (files[i].target == t && files[i].handle == t->locked)
-			files[i].handle = h;
-	CloseHandle(t->locked);
-	t->locked = h;
 	return FlushFileBuffers(h);
 }
 
