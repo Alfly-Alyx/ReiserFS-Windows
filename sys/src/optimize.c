@@ -47,6 +47,7 @@ static NTSTATUS RfsdStartWalk(OUT PRFSD_WALK Walk, IN PRFSD_TRANSACTION Transact
 static NTSTATUS RfsdWalk(IN OUT PRFSD_WALK Walk, OUT PULONG Block);
 static BOOLEAN RfsdFollows(IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Next);
 static NTSTATUS RfsdNextFile(IN OUT PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize);
+static NTSTATUS RfsdStillThere(IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize);
 static NTSTATUS RfsdCountPieces(IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize, OUT PBOOLEAN Fragmented);
 static NTSTATUS RfsdChooseTarget(IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize);
 static NTSTATUS RfsdMoveBlocks(IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize);
@@ -58,6 +59,7 @@ static NTSTATUS RfsdCountFveBlocks(IN PRFSD_TRANSACTION Transaction, IN PRFSD_OP
 #pragma alloc_text(PAGE, RfsdWalk)
 #pragma alloc_text(PAGE, RfsdFollows)
 #pragma alloc_text(PAGE, RfsdNextFile)
+#pragma alloc_text(PAGE, RfsdStillThere)
 #pragma alloc_text(PAGE, RfsdCountPieces)
 #pragma alloc_text(PAGE, RfsdChooseTarget)
 #pragma alloc_text(PAGE, RfsdCopyBlocks)
@@ -213,6 +215,33 @@ RfsdNextFile (IN OUT PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimi
             }
         }
     }
+}
+
+/* The file being moved may have been deleted since the last step: this is not a damaged volume. */
+static NTSTATUS
+RfsdStillThere (IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimize)
+{
+    RFSD_TREE_KEY   Key;
+    RFSD_TREE_PATH  Path;
+    NTSTATUS        Status;
+
+    PAGED_CODE();
+
+    Key.DirId = Optimize->DirId;
+    Key.ObjectId = Optimize->ObjectId;
+    Key.Offset = 0;
+    Key.Type = RFSD_KEY_TYPE_v2_STAT_DATA;
+    Status = RfsdSearchTree(Transaction, &Key, &Path);
+    if (NT_SUCCESS(Status)) {
+        if (Path.Item >= 0) {
+            RfsdUnpackKey(&RFSD_ITEMS(Path.Leaf)[Path.Item].ih_key, &Key);
+        }
+        if (Path.Item < 0 || Key.DirId != Optimize->DirId || Key.ObjectId != Optimize->ObjectId) {
+            Optimize->Busy = FALSE;
+            Optimize->Left = 0;
+        }
+    }
+    return Status;
 }
 
 static NTSTATUS
@@ -580,7 +609,10 @@ RfsdOptimizeFiles (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
                 Status = RfsdChooseTarget(&Transaction, &Next);
             }
         }
-        if (NT_SUCCESS(Status) && Files == 0 && !Next.Done) {
+        if (NT_SUCCESS(Status) && Files == 0 && Next.Busy) {
+            Status = RfsdStillThere(&Transaction, &Next);
+        }
+        if (NT_SUCCESS(Status) && Files == 0 && Next.Busy && !Next.Done) {
             if (Next.Left == 0) {
                 Status = RfsdChooseTarget(&Transaction, &Next);
             }
