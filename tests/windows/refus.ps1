@@ -103,7 +103,7 @@ foreach ($cas in 'NTFS, vidage', 'interne, vidage', 'NTFS, verrouillage', 'inter
     if ($quoi -eq 'hors ligne') { Set-Disk $numero -IsOffline $false -ErrorAction SilentlyContinue }
     Dismount-DiskImage $d -ErrorAction SilentlyContinue | Out-Null; Start-Sleep 3
     $dit = @(Evenements | ForEach-Object { Dit $_ }); $dit | Group-Object | Select-Object -First 12 | ForEach-Object { Note "           $($_.Count) x $($_.Name)" }
-    Remove-Item H:\bourre; $null = Mount-DiskImage $d -StorageType $type -Access ReadWrite; $r = "$(Lettre $d):\"
+    Remove-Item H:\bourre -ErrorAction SilentlyContinue; $null = Mount-DiskImage $d -StorageType $type -Access ReadWrite; $r = "$(Lettre $d):\"
     $faux = [Perte]::Faux($r); $muets = @($faux | Where-Object { $n = $_; -not ($dit | Where-Object { $_ -match "[\\/]$n( |$)" }) })
     $volume = @($dit | Where-Object { $_ -match 'rfsd 50 : .*\\Device\\HarddiskVolume\d+( |$)' }).Count
     Note "         $($faux.Count) fichiers abimes que le programme croit bons : $($faux -join ' ') ; sans evenement a leur nom : $($muets -join ' ') ; au nom du volume : $volume"
@@ -114,7 +114,8 @@ foreach ($cas in 'NTFS, vidage', 'interne, vidage', 'NTFS, verrouillage', 'inter
         Verifie "$cas : perte dite des cet instant" ($faux.Count -eq 0 -or $pendant -gt 0) "$dit"
         Verifie "$cas : aucune perte en silence" ($muets.Count -eq 0 -or $volume -gt 0) "$muets"
         if ($quoi -eq 'vidage') { Verifie "$cas : l'erreur est rendue" ($rendu -ne '0') $rendu }
-        Verifie "$cas : chaque perte dite une seule fois" ($deux.Count -eq 0) "$deux"
+        # Windows peut dire de son cote (141) un fichier que le driver dit aussi (50) : note plus haut
+        $deux = @($dit | Where-Object { $_ -match '^rfsd 50 ' } | Group-Object | Where-Object Count -gt 1 | ForEach-Object Name); Verifie "$cas : le driver dit chaque perte une seule fois" ($deux.Count -eq 0) "$deux"
         $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $r.Substring(0, 2)); Verifie "$cas : reiserfsck apres un nouveau branchement" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
     }
     Detache $d
