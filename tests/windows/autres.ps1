@@ -64,3 +64,15 @@ foreach ($c in @(-8, 'reduite'), @(64, 'agrandie')) {
     }
 }
 . "$here\fenetre.ps1"
+
+# Une partition de type Linux, que Windows cache, formatee en ReiserFS : une lettre au rebranchement, comme NTFS, et le meme type
+[IO.File]::WriteAllBytes("$t\nu.img", (New-Object byte[] (64MB)))
+foreach ($style in 'gpt', 'mbr') {
+    $d = Attache "$t\nu.img" @($style); Start-Sleep 3; $p = Partition1 $d; $type = "$($p.GptType)$($p.MbrType)"
+    Verifie "$style Linux vide : pas de lettre" (-not [int]$p.DriveLetter) "$($p.DriveLetter)"
+    $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', "\\.\Harddisk$($p.DiskNumber)Partition$($p.PartitionNumber)"); Verifie "$style Linux : formate" ($LASTEXITCODE -eq 0) $o
+    Note "         lettre sans rebrancher : '$(Lettre $d)'"
+    Detache $d; $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite; $l = Lettre $d; Verifie "$style Linux, rebranche : une lettre" $l
+    if ($l) { Essaie "$style Linux : se lit et s'ecrit" { [IO.File]::WriteAllText("${l}:\x", 'x'); if ([IO.File]::ReadAllText("${l}:\x") -ne 'x') { throw 'contenu' } } }
+    $p = Partition1 $d; Verifie "$style Linux : type de partition garde" ("$($p.GptType)$($p.MbrType)" -eq $type) "$type, $($p.GptType)$($p.MbrType)"; Note "         type $type, lettre $l"; Detache $d
+}
