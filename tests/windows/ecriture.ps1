@@ -163,6 +163,32 @@ $o = Lance 'cmd.exe' @('/c', "mklink /D ${r}liens\davant ..\cible\dplus-tard")
 $null = New-Item -ItemType Directory "${r}cible\dplus-tard"; Verifie 'un lien de dossier cree avant sa cible' ((Get-Item "${r}liens\davant").PSIsContainer) $o
 Essaie 'ecrire a travers un lien' { [IO.File]::WriteAllText("${r}liens\relatif", 'par le lien'); if ([IO.File]::ReadAllText("${r}cible\f") -ne 'par le lien') { throw 'contenu' } }
 Essaie 'creer un fichier a travers une jonction' { [IO.File]::WriteAllText("${r}liens\jonction\h", 'x'); if (-not (Test-Path "${r}cible\h")) { throw 'absent' } }
+# Renommer, deplacer et lier vers un dossier atteint par un lien ; la meme chose sur NTFS
+foreach ($ou in @("${r}passe", 'ReiserFS'), @("$env:SystemDrive\passe", 'NTFS')) {
+    $b = $ou[0]; $null = New-Item -ItemType Directory "$b\vrai\bas", "$b\ici"
+    $null = Lance 'cmd.exe' @('/c', "mklink /D $b\ici\rel ..\vrai && mklink /D $b\ici\abs $b\vrai && mklink /J $b\ici\jonc $b\vrai && mklink /D $b\ici\deux jonc")
+    foreach ($l in 'rel', 'abs', 'jonc', 'deux') {
+        foreach ($sous in '', 'bas\') {
+            $faux = @(); $v = "$b\vrai\$sous"; $p = "$b\ici\$l\$sous"
+            foreach ($cas in 'move', 'remplace', 'ren', 'sort', 'dossier', 'mklink') {
+                [IO.File]::WriteAllText("$b\ici\a", "$l $sous$cas"); $c = "$l $sous$cas"
+                switch ($cas) {
+                    'move'     { $q = Lance 'cmd.exe' @('/c', "move $b\ici\a ${p}b"); $ou2 = "${v}b" }
+                    'remplace' { $q = Lance 'cmd.exe' @('/c', "move /y $b\ici\a ${p}b"); $ou2 = "${v}b" }
+                    'ren'      { $q = Lance 'cmd.exe' @('/c', "move /y $b\ici\a ${p}b && ren ${p}b c"); $ou2 = "${v}c" }
+                    'sort'     { $q = Lance 'cmd.exe' @('/c', "move /y $b\ici\a ${p}d && move ${p}d $b\ici\e"); $ou2 = "$b\ici\e" }
+                    'dossier'  { $null = New-Item -ItemType Directory "$b\ici\x"; [IO.File]::Move("$b\ici\a", "$b\ici\x\a"); $q = try { [IO.Directory]::Move("$b\ici\x", "${p}x") } catch { "$_" }; $ou2 = "${v}x\a" }
+                    'mklink'   { $q = Lance 'cmd.exe' @('/c', "mklink /H ${p}h $b\ici\a"); $ou2 = "${v}h" }
+                }
+                $lu = try { [IO.File]::ReadAllText($ou2) } catch { 'absent' }
+                if ($lu -cne $c -or ($cas -ne 'mklink' -and (Test-Path "$b\ici\a"))) { $faux += "$cas : $lu, $q" }
+                Remove-Item "$b\ici\a", "$b\ici\e", "$b\ici\x", "${v}c", "${v}x", "${v}h" -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            Verifie "$($ou[1]) : renommer, deplacer et lier par $l\$sous" ($faux.Count -eq 0) ($faux -join ' ; ')
+        }
+    }
+    $null = Lance 'cmd.exe' @('/c', "rd /s /q $b"); Verifie "$($ou[1]) : dossier retire" (-not (Test-Path $b))
+}
 $avant = (Get-ChildItem "${r}cible" -Recurse).Count
 $o = Lance 'cmd.exe' @('/c', "ren ${r}liens\relatif renomme && ren ${r}liens\jonction jrenommee"); Verifie 'renommer un lien et une jonction' ((Get-Item "${r}liens\renomme").LinkType -and [IO.File]::ReadAllText("${r}liens\jrenommee\f") -eq 'par le lien') $o
 $o = Lance 'cmd.exe' @('/c', "del ${r}liens\renomme && rd ${r}liens\drelatif && rd ${r}liens\jrenommee")
