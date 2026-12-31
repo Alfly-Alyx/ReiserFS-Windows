@@ -18,6 +18,8 @@ void k_rewind(void);
 long k_optimize(unsigned long);
 long k_resize_volume(unsigned long);
 unsigned long k_smallest(void);
+void k_next(unsigned long);
+int k_moving(unsigned long *, unsigned long *);
 int k_resizing(void);
 long k_resize_step(unsigned long);
 unsigned long k_total_blocks(void);
@@ -609,6 +611,7 @@ static int load_image(const char *image)
     _fseeki64(f, 0, SEEK_END);
     MemorySize = (size_t) _ftelli64(f);
     rewind(f);
+    free(Memory);
     Memory = malloc(MemorySize);
     if (!Memory || fread(Memory, 1, MemorySize, f) != MemorySize) return 0;
     fclose(f);
@@ -1250,5 +1253,117 @@ static int check_sizes(const char *image, const char *dir, const char *fsck)
         KeepLog = 0;
         MUST(k_mount() && k_start() >= 0);
     }
+    return 0;
+}
+
+/* Des fichiers changes entre deux etapes de leur defragmentation, ou d'un retrecissement du volume : chacun garde son
+   contenu et ses blocs. Image vide. */
+static int check_moving(const char *image, const char *fsck)
+{
+    enum { TURNS = 600, FILES = 4, PIECE = 8192, PIECES = 160, MOST = 2 * PIECE * PIECES, ACTS = 8 };
+    static const char *acts[ACTS] = { "raccourci", "raccourci puis rallonge", "recrit au milieu", "recrit en entier", "rallonge", "supprime puis refait", "vide puis recrit", "supprime" };
+    unsigned long root[2] = { 1, 2 }, keys[FILES][2], sizes[FILES], now[2], index, total, to, i, j, t, hits[2][ACTS] = { 0 }, after = 0, checked = 0;
+    unsigned char *want[FILES], *data = malloc(MOST), *read = malloc(MOST);
+    char name[8], when[100];
+    unsigned __int64 size;
+    unsigned long got;
+    long status;
+    int f, act, shrink;
+
+    KeepLog = 0;                                                   /* aucune coupure ici */
+    for (f = 0; f < FILES; f++) want[f] = malloc(MOST);
+    for (t = 0; t < TURNS; t++) {
+        int done = 0, gone[FILES] = { 0 };
+        Seed = 5000 + t;
+        if (t % 50 == 0) MUST(load_image(image));
+        MUST(k_start() >= 0 && check_tree("deplacements"));
+        total = Blocks;
+        shrink = t % 2;
+        act = t / 2 % ACTS;
+        k_next(shrink ? total - 4 * 1024 : 0);
+        for (f = 0; f < FILES; f++) {
+            for (i = 0; i < MOST; i++) want[f][i] = (unsigned char) next_random();
+            snprintf(name, sizeof(name), "d%d", f);
+            TRY(k_create(root, name, 0, 5, keys[f]));
+            sizes[f] = PIECE * PIECES;
+        }
+        for (i = 0; i < PIECES; i++) for (f = 0; f < FILES; f++) TRY(k_write(keys[f][0], keys[f][1], (unsigned __int64) i * PIECE, want[f] + i * PIECE, PIECE, 5));
+        TRY(k_sync());
+        to = k_smallest() + 1500;
+        MUST(!shrink || to < total - 3000);
+        snprintf(when, sizeof(when), "tour %lu, %s, %s", t, shrink ? "retrecissement" : "defragmentation", acts[act]);
+
+        for (status = 0, j = 0; status == 0 && j < 5000; j++) {
+            status = shrink ? k_resize_step(to) : k_optimize(j ? 0 : 2);
+            if (status) break;
+            f = -1;
+            index = 0;
+            if (shrink) f = next_random() % FILES;
+            else if (k_moving(now, &index)) for (i = 0; i < FILES; i++) if (keys[i][0] == now[0] && keys[i][1] == now[1]) f = (int) i;
+            if (f < 0 || gone[f] || done == 3 || next_random() % 3) continue;
+            /* le fichier meme qui est en train de bouger */
+            done++;
+            hits[shrink][act]++;
+            {
+                unsigned long cut = next_random() % (sizes[f] + 1), more = 1 + next_random() % (PIECE * 20), from;
+                if (act == 0 || act == 1 || act == 6) {
+                    if (act == 6) cut = 0;
+                    else if (index && next_random() % 2) cut = min(sizes[f], index * BlockSize + next_random() % 9000);       /* tout pres de la ou elle en est */
+                    TRY(k_resize(keys[f], cut, 6));
+                    sizes[f] = cut;
+                }
+                /* Un voisin prend les blocs rendus : la suite ne doit pas les croire encore au premier */
+                for (i = (f + 1) % FILES; gone[i]; i = (i + 1) % FILES);
+                from = next_random() % (sizes[i] + 1);
+                if (from + more > MOST) more = MOST - from;
+                k_next(next_random() % total);
+                for (cut = 0; cut < more; cut++) want[i][from + cut] = (unsigned char) next_random();
+                if (more) TRY(k_write(keys[i][0], keys[i][1], from, want[i] + from, more, 6));
+                sizes[i] = max(sizes[i], from + more);
+                if (act == 7) {
+                    snprintf(name, sizeof(name), "d%d", f);
+                    TRY(k_remove(root, name, 6));
+                    sizes[f] = 0;
+                    gone[f] = 1;
+                } else if (act == 5) {
+                    snprintf(name, sizeof(name), "d%d", f);
+                    TRY(k_remove(root, name, 6));
+                    TRY(k_create(root, name, 0, 6, keys[f]));
+                    sizes[f] = 0;
+                }
+                if (act && act != 7) {
+                    from = act == 2 ? next_random() % (sizes[f] + 1) : act == 3 ? 0 : sizes[f];
+                    more = act == 3 ? max(sizes[f], 1) : act == 5 || act == 6 ? PIECE * PIECES : 1 + next_random() % (PIECE * 40);
+                    if (from + more > MOST) more = MOST - from;
+                    for (cut = 0; cut < more; cut++) want[f][from + cut] = (unsigned char) next_random();
+                    if (more) TRY(k_write(keys[f][0], keys[f][1], from, want[f] + from, more, 6));
+                    sizes[f] = max(sizes[f], from + more);
+                }
+            }
+            if (next_random() % 2) TRY(k_sync());
+            if (next_random() % 4 == 0 && !check_tree(when)) return 1;
+        }
+        if (status != 1) { printf("  ECHEC  %s : %08lx\n", when, status); return 1; }
+        after += shrink ? done > 0 : k_total(5) > 0;
+        for (i = 0; i < 2; i++) {           /* en memoire, puis remonte */
+            if (!check_tree(when)) return 1;
+            for (f = 0; f < FILES; f++) {
+                if (sizes[f] && ((status = k_read(keys[f][0], keys[f][1], 0, read, sizes[f], &size, &got)) < 0 || got != sizes[f] || size != sizes[f] || memcmp(read, want[f], sizes[f]))) {
+                    printf("  ECHEC  %s : le fichier %d a change, %08lx\n", when, f, status); return 1; }
+            }
+            if (!i) MUST(k_stop() >= 0 && k_mount());
+        }
+        if (t % 20 < 2) { if (!fsck_now(fsck, when)) return 1; checked++; }
+        MUST(k_start() >= 0);
+        if (shrink) TRY(k_resize_volume(total));
+        for (f = 0; f < FILES; f++) { snprintf(name, sizeof(name), "d%d", f); if (!gone[f]) TRY(k_remove(root, name, 7)); }
+        MUST(k_stop() >= 0 && k_mount());
+    }
+    for (shrink = 0; shrink < 2; shrink++) {
+        printf("  %s :", shrink ? "retrecissement" : "defragmentation");
+        for (act = 0; act < ACTS; act++) { printf(" %s %lu fois%s", acts[act], hits[shrink][act], act < ACTS - 1 ? "," : "\n"); MUST(hits[shrink][act] >= 20); }
+    }
+    printf("  %d tours : tous les fichiers sont justes, %lu controles par reiserfsck\n", TURNS, checked);
+    free(data);
     return 0;
 }

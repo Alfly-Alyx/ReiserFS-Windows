@@ -48,6 +48,14 @@ void host_free(void *p)
         if (VirtualFree(info.AllocationBase, 0, MEM_RELEASE)) Allocated--;
 }
 
+/* Le volume vient d'etre demonte. Le premier montage dit ce qui est deja pris par l'essai. */
+static long Mounts, AtFirst, Leaks;
+void host_left(void)
+{
+    if (!Mounts++) AtFirst = Allocated;
+    else if (Allocated != AtFirst && !Leaks++) printf("  ECHEC  %ld blocs de memoire gardes au demontage %ld\n", Allocated - AtFirst, Mounts);
+}
+
 int host_read(unsigned __int64 offset, void *buffer, unsigned long size)
 {
     if (Memory) {
@@ -512,6 +520,7 @@ static int run(int argc, char **argv)
     if (argc >= 4 && !strcmp(argv[1], "-arbre")) return check_changes(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
     if (argc >= 4 && !strcmp(argv[1], "-taille")) return check_sizes(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "-refus")) return check_refused(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
+    if (argc >= 3 && !strcmp(argv[1], "-deplace")) return check_moving(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "-zones")) return check_zones(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "-nombreux")) return check_many(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
     if (argc != 3) return 2;
@@ -560,7 +569,36 @@ static int run(int argc, char **argv)
 }
 
 /* Un volume sain n'est jamais signale abime, meme apres une coupure ; un volume abime l'est toujours */
+/* Jamais plus de 3 Go, reiserfsck compris : Windows refuse le reste et l'essai s'arrete, au lieu d'etouffer le PC.
+   RFSD_MEMOIRE : une autre limite, en Mo. */
+static HANDLE Job;
+static int limit_memory(void)
+{
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = { 0 };
+    const char *other = getenv("RFSD_MEMOIRE");
+
+    Job = CreateJobObjectW(NULL, NULL);
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_JOB_MEMORY;
+    limits.JobMemoryLimit = (SIZE_T) (other ? atoi(other) : 3072) << 20;
+    return Job && SetInformationJobObject(Job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) && AssignProcessToJobObject(Job, GetCurrentProcess());
+}
+
+static int run_all(int argc, char **argv);
 int main(int argc, char **argv)
+{
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION used = { 0 };
+    int status;
+
+    if (!limit_memory()) { printf("  ECHEC  pas de limite de memoire\n"); return 5; }
+    status = run_all(argc, argv);
+    QueryInformationJobObject(Job, JobObjectExtendedLimitInformation, &used, sizeof(used), NULL);
+    if (Mounts > 1) printf("  memoire du driver : %ld demontages, %ld avec des blocs gardes\n", Mounts - 1, Leaks);
+    if (!status && Leaks) status = 1;
+    if (used.PeakJobMemoryUsed >> 20 > 500) printf("  memoire : %llu Mo au plus\n", (unsigned long long) (used.PeakJobMemoryUsed >> 20));
+    return status;
+}
+
+static int run_all(int argc, char **argv)
 {
     int status = run(argc, argv);
     int damaged = argc == 3 && (!strcmp(argv[2], "abime") || !strcmp(argv[1], "-hasard"));

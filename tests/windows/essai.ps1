@@ -55,7 +55,7 @@ $null = Set-AuthenticodeSignature $drv $c -HashAlgorithm SHA256
 $null = Lance 'sc.exe' @('create', 'rfsd', 'type=', 'filesys', 'start=', 'demand', 'error=', 'normal', 'binPath=', '\SystemRoot\System32\drivers\rfsd.sys')
 if (-not $SansVerifier -and $env:ETAPE -notin 'plein', 'vitesse', 'coupe', 'refus', 'taille') {       # beaucoup plus lent, et 'plein' relit tout plusieurs fois
     $null = Lance 'verifier.exe' @('/volatile', '/adddriver', 'rfsd.sys')
-    $null = Lance 'verifier.exe' @('/volatile', '/flags', '0x9ab')
+    $null = Lance 'verifier.exe' @('/volatile', '/flags', $(if ($env:ETAPE -eq 'memoire') { '0x9aa' } else { '0x9ab' }))
 }
 }
 # --- Disques ---------------------------------------------------------------------------

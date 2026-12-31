@@ -7,11 +7,11 @@ public static class Proto {
   [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
   [DllImport("kernel32", SetLastError=true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int ni, byte[] o, int no, out int r, IntPtr v);
   [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool CreateHardLinkW(string n, string e, IntPtr s);
-  public static volatile int Etapes; public static uint Deplaces; public static volatile string Etat = "";
+  public static volatile int Etapes; public static int Repos; public static uint Deplaces; public static volatile string Etat = "";
   // Le volume a Mo mega-octets ; 0 : toute la partition. Rend "" ou l'erreur
   public static string Taille(string v, int mo) { Etat = "en cours"; Etapes = 0; var b = new byte[96]; BitConverter.GetBytes(4).CopyTo(b, 0); BitConverter.GetBytes((uint)(mo * 256)).CopyTo(b, 40); int n;
     using (var h = CreateFileW(@"\\.\" + v, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { if (h.IsInvalid) return Etat = "ouverture " + Marshal.GetLastWin32Error();
-      while (BitConverter.ToInt32(b, 8) == 0) { if (!DeviceIoControl(h, 0x9EEE0, b, 96, b, 96, out n, IntPtr.Zero)) return Etat = "erreur " + Marshal.GetLastWin32Error() + " a l'etape " + Etapes; Etapes++; Deplaces = BitConverter.ToUInt32(b, 80); } }
+      while (BitConverter.ToInt32(b, 8) == 0) { if (!DeviceIoControl(h, 0x9EEE0, b, 96, b, 96, out n, IntPtr.Zero)) return Etat = "erreur " + Marshal.GetLastWin32Error() + " a l'etape " + Etapes; Etapes++; Deplaces = BitConverter.ToUInt32(b, 80); if (Repos > 0) Thread.Sleep(Repos); } }
     return Etat = ""; }
   static Thread fil; public static void Lance(string v, int mo) { Etat = "en cours"; fil = new Thread(() => Taille(v, mo)); fil.Start(); } public static bool Fini(int ms) { return fil.Join(ms); }
   // IOCTL_DISK_GROW_PARTITION, negatif pour reduire

@@ -86,6 +86,9 @@ $r = OuvreLuks 2 $c.Mdp $true; Verifie 'ouvert de nouveau' $r "$code $([Luks]::E
 Dismount-DiskImage $disque | Out-Null; for ($i = 0; $i -lt 20 -and [Luks]::Liste() -ne '0'; $i++) { Start-Sleep -Milliseconds 500 }
 Verifie 'arrache : le volume part tout seul' ([Luks]::Liste() -eq '0' -and -not (Test-Path $r)) ([Luks]::Liste()); try { $f.Close() } catch { }
 $n = Attache2
+. "$here\memoire-outils.ps1"; $c = $cas | Where-Object P -eq 2
+Fuit 'LUKS ouvert, lu et ferme' 8 { $l = OuvreLuks 2 $c.Mdp $true; if (-not $l) { return "ouverture $code" }; $null = [IO.Directory]::GetFileSystemEntries($l); $k = [Luks]::Ferme($nom, $false); if ($k) { "fermeture $k" } } 2
+Fuit 'LUKS, mauvais mot de passe' 6 { $null = OuvreLuks 2 (Octets '6661757878') $true; if ($code -ne 2) { "code $code" } } 2
 
 foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
     Note "[luks] $($c.Nom)"
@@ -102,7 +105,7 @@ foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
         Refuse "$($c.Nom) : renommer vers ce nom" { [IO.File]::Move("${r}autre", $p) }
         Refuse "$($c.Nom) : le renommer" { [IO.Directory]::Move($p, "${r}vole") }
         Refuse "$($c.Nom) : le supprimer" { [IO.Directory]::Delete($p, $true) }
-        $null = cmd.exe /c mklink /h $p "${r}autre" 2>&1; Verifie "$($c.Nom) : lien de ce nom refuse" ($LASTEXITCODE -ne 0)
+        $null = Lance 'cmd.exe' @('/c', "mklink /h $p ${r}autre"); Verifie "$($c.Nom) : lien de ce nom refuse" ($LASTEXITCODE -ne 0)
         Essaie "$($c.Nom) : ce nom reste permis ailleurs" { $null = New-Item -ItemType Directory "${r}attributs\.reiserfs_priv" -ErrorAction Stop; [IO.Directory]::Delete("${r}attributs\.reiserfs_priv") }
         [IO.File]::Delete("${r}autre")
         Essaie "$($c.Nom) : fichiers avec des attributs de Linux" {
@@ -125,6 +128,7 @@ foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
     $o = python -I "$here\liens.py" relit "${r}longs" 2>&1 | Out-String; Verifie "$($c.Nom) : ces liens apres l'arrachage" ($LASTEXITCODE -eq 0) $o
     # Les volumes pairs restent au plus petit : Linux doit les lire ainsi
     . "$here\taille-dedans.ps1"; Dedans "$($c.Nom)" $(if ($c.P % 2) { '' } else { 'petit' }) { $null = [Luks]::Ferme($nom, $false); $script:r = OuvreLuks $c.P $c.Mdp $false; $script:x = $script:r.Substring(0, 2) }
+    PasEnClair "$($c.Nom)" "\\.\PhysicalDrive$n"
     # Ce que Linux doit retrouver
     [IO.File]::WriteAllLines("$src\windows-$($c.P).txt", [Luks]::Sommes($r), (New-Object Text.UTF8Encoding $false))
     $k = [Luks]::Ferme($nom, $false); Verifie "$($c.Nom) : verrouille" ($k -eq 0) "$k $([Luks]::Erreur)"

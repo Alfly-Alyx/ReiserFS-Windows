@@ -1,0 +1,97 @@
+# Fuites de memoire du driver : beaucoup de tours de chaque sorte, NTFS a cote, puis dechargement sous Driver Verifier,
+# qui arrete la machine s'il reste un seul bloc. Lance par ecriture.ps1, etape "memoire". ASCII seulement.
+. "$here\taille-outils.ps1"
+. "$here\memoire-outils.ps1"
+$f = "$t\mem.vhdx"; $g = "$t\memntfs.vhdx"
+$null = Diskpart "create vdisk file=$f maximum=400 type=expandable", 'attach vdisk', 'convert gpt', 'create partition primary size=300', 'assign letter=V'
+Start-Sleep 2; $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Attend
+$null = Diskpart "create vdisk file=$g maximum=400 type=expandable", 'attach vdisk', 'convert gpt', 'create partition primary size=300', 'format fs=ntfs quick', 'assign letter=W'
+$n = (Get-DiskImage $f).Number; Note "         $([Vol]::Systeme($r)) et $([Vol]::Systeme('W:\'))"
+Verifie 'les deux volumes sont prets' ([Vol]::Systeme($r) -like '*RFSD*' -and [Vol]::Systeme('W:\') -eq 'NTFS')
+[IO.File]::WriteAllText("${r}reste", 'toujours la')
+
+foreach ($cas in @('fichiers', 100, { [Mem]::Fichiers($v) }), @('operations refusees', 150, { $k = [Mem]::Erreurs($v); if ($k -lt 14) { "$k refus" } }), @('demonter et remonter', 60, { [Mem]::Remonte($v) }), @('remonter apres des fichiers', 25, { [Mem]::Fichiers($v); [Mem]::Remonte($v) })) {
+    Note "[memoire] $($cas[0])"
+    $v = 'W:'; Series "temoin NTFS, $($cas[0])" $cas[1] $cas[2]; $temoin = $script:grossit | ForEach-Object { ($_ -split ' ')[0] }
+    $v = 'V:'; Fuit $cas[0] $cas[1] $cas[2]
+    $autres = @($script:grossit | Where-Object { ($_ -split ' ')[0] -notin $temoin }); Note "         grossissent ici et pas avec NTFS : $(if ($autres) { $autres -join ' | ' } else { 'rien' })"
+}
+
+Note '[memoire] ouvertures refusees, chaque fois d''un autre fichier'
+# Rien n'est efface : ce qu'une ouverture refusee garderait s'ajouterait a chaque tour jusqu'au demontage
+$script:k = 0; $script:n = 0; $dec = [Text.Encoding]::ASCII.GetBytes('abc')
+foreach ($v in 'W:', 'V:') {
+    foreach ($i in 0..299) { $null = [IO.Directory]::CreateDirectory("$v\ref\d$i"); [IO.File]::WriteAllBytes("$v\ref\f$i", $dec); [IO.File]::SetAttributes("$v\ref\f$i", 'ReadOnly') }
+    foreach ($i in 0..299) { $null = [IO.File]::ReadAllBytes("$v\ref\f$i"); $null = [IO.Directory]::GetFileSystemEntries("$v\ref\d$i") }
+}
+$ouvre = { $q = 0; foreach ($j in 0..2) { $i = $script:k++ % 300
+        try { ([IO.File]::Open("$v\ref\f$i", 'Open', 'ReadWrite')).Dispose() } catch { $q++ }; try { ([IO.File]::Open("$v\ref\d$i\absent", 'Open')).Dispose() } catch { $q++ } }; if ($q -ne 6) { "$q refus sur 6" } }
+$v = 'W:'; Series 'temoin NTFS, ouvertures refusees' 45 $ouvre
+$v = 'V:'; $script:k = 0; Fuit 'ouvertures refusees' 45 $ouvre
+$partage = { $h = [Mem]::Ouvre($v, 0); try { $q = 0; foreach ($j in 0..4) { $u = [Mem]::Ouvre($v, 3); if ($u.IsInvalid) { $q++ } else { $u.Dispose() } }; if ($q -ne 5) { "$q refus sur 5" } } finally { $h.Dispose() } }
+Fuit 'volume deja pris' 30 $partage
+$h = [Mem]::Ouvre($v, 3); Verifie 'volume deja pris : il s''ouvre encore ensuite' (-not $h.IsInvalid); $h.Dispose()
+
+Note '[memoire] defragmentation, TRIM et changement de taille'
+$null = [Proto]::Remplit($r, 60, 12)
+Fuit 'defragmentation' 12 { $null = & "$outils\rfsdopt.exe" $x /D /ANYDISK; if ($LASTEXITCODE) { "code $LASTEXITCODE" } } 3
+Fuit 'TRIM' 12 { $null = & "$outils\rfsdopt.exe" $x /L; if ($LASTEXITCODE -notin 0, 4) { "code $LASTEXITCODE" } } 3
+$petit = (Tailles)[1]
+Fuit 'changement de taille' 10 { foreach ($k in ($petit + 15), 300) { $null = & "$outils\rfsdopt.exe" $x "/SIZE:$k"; if ($LASTEXITCODE) { return "code $LASTEXITCODE" } } } 2
+Fuit 'retrecissement abandonne' 10 { $null = & "$outils\rfsdopt.exe" $x /SIZE:20; $k = Start-Process "$outils\rfsdopt.exe" "$x /SIZE:$($petit + 15)" -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 60; if (-not $k.HasExited) { $k.Kill() }; $k.WaitForExit(); $null = & "$outils\rfsdopt.exe" $x /SIZE:300; if ($LASTEXITCODE) { "code $LASTEXITCODE" } } 2
+$env:PYTHONIOENCODING = 'utf-8'; $o = Lance 'python.exe' @('-I', "$root\tests\fuites_outils.py", $outils, $x, ($petit + 15), 300); $rendu = $LASTEXITCODE
+$o -split '[\r\n]+' | Where-Object { $_ -match '^  (ok|ECHEC) |Error|reste' } | ForEach-Object { Note "       $_" }; Verifie 'les programmes rendent tout, appeles beaucoup de fois' ($rendu -eq 0) $rendu
+$c = [Proto]::Relit($r); Verifie 'tous les fichiers sont identiques' ($c -eq '') $c
+
+Note '[memoire] disque branche, puis retire avec des fichiers ouverts'
+function Branche($f) { $null = Mount-DiskImage $f -Access ReadWrite; Attend }
+Fuit 'disque arrache' 10 {
+    $s = New-Object IO.FileStream("${r}ouvert", 'Create', 'ReadWrite', 'ReadWrite'); $s.Write((New-Object byte[] 300000), 0, 300000)
+    $e = [IO.Directory]::EnumerateFileSystemEntries($r).GetEnumerator(); $null = $e.MoveNext()
+    Dismount-DiskImage $f | Out-Null; try { $e.Dispose() } catch { }; try { $s.Close() } catch { }; try { $s.Dispose() } catch { }; Branche $f
+    if ([Vol]::Systeme($r) -notlike '*RFSD*') { 'pas remonte' }
+} 3
+$o = Fsck; Verifie 'reiserfsck apres les arrachages' ($o -eq '') $o
+
+Note '[memoire] disque qui refuse des ecritures, puis retire'
+# Des donnees refusees restent dans le cache : elles ne doivent pas retenir le volume abandonne
+Dismount-DiskImage $f | Out-Null
+$null = Diskpart "create vdisk file=$t\memhote.vhdx maximum=600 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=H'
+python -I "$here\disque.py" "$t\ecrit.img" "$t\memfixe.vhd" gpt; $null = python -I "$here\dynamique.py" "$t\memfixe.vhd" "$t\mempetit.vhd" '0-40'; Remove-Item "$t\memfixe.vhd"
+$script:refuses = 0; $script:tours = 0; $gros = New-Object byte[] 3000000; for ($i = 0; $i -lt $gros.Length; $i += 512) { $gros[$i] = 77 }
+Fuit 'refus puis retrait' 8 {
+    $script:tours++; $p = 'H:\petit.vhd'; Remove-Item H:\bourre, $p -ErrorAction SilentlyContinue; Copy-Item "$t\mempetit.vhd" $p
+    $null = Mount-DiskImage $p -StorageType VHD -Access ReadWrite; $l = $null; for ($i = 0; $i -lt 40 -and -not ($l -and [int]$l); $i++) { Start-Sleep -Milliseconds 200; $l = (Partition1 $p).DriveLetter }
+    if (-not ($l -and [int]$l)) { Dismount-DiskImage $p | Out-Null; return 'pas de lettre' }
+    $b = [IO.File]::Create('H:\bourre'); $q = (New-Object IO.DriveInfo 'H').AvailableFreeSpace; try { $b.SetLength($q - ($q % 65536)) } catch { }; $b.Dispose()
+    $non = 0; $s = $null
+    try { $s = [IO.File]::Create("${l}:\ouvert"); $s.Write($gros, 0, $gros.Length) } catch { $non++ }
+    foreach ($i in 1..10) { try { [IO.File]::WriteAllBytes("${l}:\g$i", $gros) } catch { $non++ } }
+    try { $s.Flush($true) } catch { $non++ }
+    if ($non) { $script:refuses++ }
+    Dismount-DiskImage $p | Out-Null; if ($s) { try { $s.Dispose() } catch { } }
+} 2
+Verifie 'refus puis retrait : le disque a refuse a chaque tour' ($script:refuses -eq $script:tours) "$($script:refuses) sur $($script:tours)"
+Remove-Item H:\bourre -ErrorAction SilentlyContinue; Dismount-DiskImage "$t\memhote.vhdx" | Out-Null
+
+Note '[memoire] volumes que le driver refuse ou trouve abimes'
+$abime = "$t\memabime.vhd"
+foreach ($cas in 'superbloc', 'journal', 'racine') {
+    Copy-Item "$t\ecrit.img" "$t\memabime.img" -Force; python -I "$here\memoire.py" "$t\memabime.img" $cas; Verifie "$cas abime : image prete" ($LASTEXITCODE -eq 0)
+    python -I "$here\disque.py" "$t\memabime.img" $abime gpt
+    Fuit "$cas abime" 8 { $null = Mount-DiskImage $abime -StorageType VHD -Access ReadWrite; Start-Sleep -Milliseconds 800; $l = (Partition1 $abime).DriveLetter; if ($l -and [int]$l) { try { $null = [IO.Directory]::GetFileSystemEntries("${l}:\"); [IO.File]::WriteAllText("${l}:\x", 'x') } catch { } }; Dismount-DiskImage $abime | Out-Null } 2
+    Remove-Item $abime
+}
+
+Note '[memoire] dechargement'
+Dismount-DiskImage $g | Out-Null; Start-Sleep 3
+$o = & verifier.exe /query | Out-String; Note "         Driver Verifier : $((($o -split '[\r\n]+') | Where-Object { $_ -match 'Pool|Allocations' }) -join ' ; ')"
+$k = -1; for ($i = 0; $i -lt 20 -and $k; $i++) { $k = [Mem]::Prepare(); if ($k) { Start-Sleep 1 } }; Verifie 'le driver accepte de partir' ($k -eq 0) $k
+$m = Memoire; Note "         reste avant le dechargement : $(($notre | ForEach-Object { "$_ $(Combien $m $_) blocs, $(Combien $m $_ 1) octets" }) -join ' ; ')"
+Start-Sleep 5      # le suivi de l'essai a le temps de noter ou il en est
+$o = Lance 'sc.exe' @('stop', 'rfsd'); Note "         $(($o -split '[\r\n]+' | Where-Object { $_ }) -join ' | ')"; Start-Sleep 3
+$o = Lance 'sc.exe' @('query', 'rfsd'); $parti = $o -match 'STOPPED'; Verifie 'driver decharge, sans arret de la machine par Driver Verifier' $parti $o
+$m = Memoire; $reste = ($notre | ForEach-Object { Combien $m $_ } | Measure-Object -Sum).Sum; Verifie 'plus un seul bloc de memoire du driver' ($parti -and $reste -eq 0) "$reste blocs"
+$o = Lance 'sc.exe' @('start', 'rfsd'); Verifie 'charge de nouveau' ($LASTEXITCODE -eq 0) $o; Branche $f
+$lu = try { [IO.File]::ReadAllText("${r}reste") } catch { "$_" }; Verifie 'le volume se lit encore' ($lu -eq 'toujours la') $lu
+$o = Fsck; Verifie 'reiserfsck a la fin' ($o -eq '') $o; Dismount-DiskImage $f | Out-Null

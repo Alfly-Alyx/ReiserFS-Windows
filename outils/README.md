@@ -68,7 +68,7 @@ A disk formatted as ReiserFS under Linux after having left a RAID can still carr
 - To shrink, the files at the end are copied lower, through the journal, before the volume changes. The partition only changes afterwards. To enlarge, it is the other way round.
 - If the disk is unplugged or the power is cut meanwhile, the volume has its old size or the new one, with all its files. Running the same command again finishes the work.
 - Only the end of the partition moves, so the free room must be just after it. A logical partition of an MBR disk and a dynamic disk are refused.
-- **BitLocker**: refused, nothing changes. BitLocker keeps its own areas at fixed places of the partition.
+- **BitLocker**: refused, nothing changes. BitLocker keeps its own areas at fixed places of the partition, and what is written in room added by another program than Windows stays unencrypted on the disk.
 - **VeraCrypt, LUKS and LVM**: only the ReiserFS volume changes, inside. The container, the partition or the logical volume that holds it keeps its size.
 - Disk Management, `diskpart` and `Resize-Partition` refuse ReiserFS, as they refuse FAT32: they ask the driver nothing.
 

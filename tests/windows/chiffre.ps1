@@ -65,7 +65,7 @@ if ($env:ETAPE -eq 'chiffre') {
     Parcours 'coffre en fichier' $hc
     . "$here\taille-dedans.ps1"; $null = Ouvre $hc; $s = [Vol]::Systeme($r); if ($s -notlike '*RFSD*') { Verifie 'coffre : ReiserFS pour changer la taille' $false $s }
     else { Dedans 'VeraCrypt' '' { $null = Ferme; $null = Ouvre $hc; $null = [Vol]::Systeme($r) } }
-    $null = Ferme
+    $null = Ferme; PasEnClair 'VeraCrypt' $hc
 }
 
 # Une partition chiffree a le meme contenu qu'un coffre en fichier de la meme taille
