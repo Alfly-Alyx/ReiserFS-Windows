@@ -11,6 +11,7 @@
 /* INCLUDES *****************************************************************/
 
 #include "rfsd.h"
+#include <ntstrsafe.h>
 
 /* GLOBALS ***************************************************************/
 
@@ -612,6 +613,11 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         
     default:
 
+        {   // Essai seulement : ce que BitLocker demande
+            WCHAR Nom[40]; static LONG Rang; ULONG C = FsControlCode;
+            RtlStringCbPrintfW(Nom, sizeof(Nom), L"fsctl %05ld", InterlockedIncrement(&Rang));
+            RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Etude", Nom, REG_DWORD, &C, sizeof(C));
+        }
         RfsdPrint((DBG_ERROR, "RfsdUserFsRequest: Invalid User Request: %xh.\n", FsControlCode));
         Status = STATUS_INVALID_DEVICE_REQUEST;
 

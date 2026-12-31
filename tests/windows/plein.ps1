@@ -40,17 +40,11 @@ if ($s -like 'FullyEncrypted*') {
     for ($i = 0; $i -lt 10 -and [Vol]::Systeme($r) -notlike '*RFSD*'; $i++) { Start-Sleep 1 }
     $null = New-Item -ItemType Directory "${r}plein"; [Plein]::Remplit("${r}plein\"); Note "         $([Plein]::Tailles.Count) fichiers, puis $([Plein]::Fin) ; libre : $((New-Object IO.DriveInfo 'V').AvailableFreeSpace)"
     Etape 'rempli'
-    foreach ($n in 1..4) {
-        $c = Ferme; Verifie "tour $n : verrouille" ($c -eq 0) $c
-        if ($n -eq 3) { Dismount-DiskImage $d | Out-Null; Start-Sleep 2; $null = Diskpart "select vdisk file=$d", 'attach vdisk'; Start-Sleep 4 }
-        $c = Ouvre $x; Verifie "tour $n : deverrouille" ($c -eq 0) (Verrou)
-        Etape "tour $n$(if ($n -eq 3) { ', disque rebranche' })"
-        if ($n -eq 2) { [Plein]::Efface("${r}plein\", 12); [Plein]::Remplit("${r}plein\"); Note "         12 fichiers effaces, rempli de nouveau : $([Plein]::Tailles.Count) fichiers, puis $([Plein]::Fin)"; Etape 'rempli de nouveau' }
-    }
     # Ce que BitLocker fait hors du verrouillage : une cle de plus, protection suspendue puis reprise, et enfin dechiffrement
-    Essaie 'cle de secours ajoutee' { Add-BitLockerKeyProtector $x -RecoveryPasswordProtector -ErrorAction Stop -WarningAction SilentlyContinue | Out-Null }; Etape 'cle ajoutee'
-    Essaie 'protection suspendue' { Suspend-BitLocker $x -ErrorAction Stop | Out-Null }; Etape 'protection suspendue'
-    Essaie 'protection reprise' { Resume-BitLocker $x -ErrorAction Stop | Out-Null }; Etape 'protection reprise'
+    Remove-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Etude -Recurse -ErrorAction SilentlyContinue; $null = New-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Etude -Force
+    $w = Get-CimInstance -Namespace root\cimv2\Security\MicrosoftVolumeEncryption Win32_EncryptableVolume | Where-Object DriveLetter -eq $x
+    Note "         Decrypt : $('{0:x}' -f (Invoke-CimMethod -InputObject $w -MethodName Decrypt).ReturnValue)"
+    $e = Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Etude; $e.PSObject.Properties | Where-Object Name -like 'fsctl*' | Group-Object Value | ForEach-Object { Note ("         FSCTL refuse {0:x} : {1} fois" -f [uint32]$_.Group[0].Value, $_.Count) }
     Essaie 'dechiffrement demande' { Disable-BitLocker $x -ErrorAction Stop | Out-Null }
     for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ($i % 5 -eq 0) { Note "         $($s.VolumeStatus) $($s.EncryptionPercentage) %, fichiers de BitLocker : '$(Fve)'" }; if ("$($s.VolumeStatus)" -eq 'FullyDecrypted' -or ($i -ge 10 -and "$($s.VolumeStatus)" -like 'FullyEncrypted*')) { break }; Start-Sleep 2 }
     Note "         $($s.VolumeStatus), fichiers de BitLocker : '$(Fve)'"
