@@ -48,7 +48,11 @@ State of the 0.28 test version. To be read before installing. The details are in
 
 ## Windows functions
 
-- The size of a volume cannot be changed.
+- The size of a volume is changed by `rfsdopt X: /SIZE`, not by the tools of Windows: Disk Management, `diskpart` and `Resize-Partition` refuse ReiserFS, as they refuse FAT32.
+- Changing the size is refused under BitLocker, before anything is written. BitLocker keeps its own places in the partition, and what is written in added room stays unencrypted on the disk. How NTFS does it is noted, to be studied later.
+- Inside VeraCrypt, LUKS or LVM, only the ReiserFS volume changes. What holds it keeps its size.
+- Never shrink a ReiserFS volume on a PC without the driver: Windows accepts, and the end of the files is cut off. The driver then mounts it read-only. If nothing was created in the freed room, giving the partition its exact former size back restores everything: this was tried, and no byte had changed.
+- For a change of size, removing the disk and stopping the program in the middle were tried under Windows. The loss of what the disk still had in its cache is only proved by simulation.
 - Snapshots are refused by Windows for this volume.
 - `chkdsk` needs VolFormat 1.1 or later. Without it, use `reiserfsck`.
 - `defrag X:` will work with ReiserFS disks once the next version of VolFormat is installed, which brings a shared `defrag.com`. VolFormat 1.1 does not contain it, and Windows alone refuses the volume. Until then, optimization is done by our own task and by `rfsdopt`.

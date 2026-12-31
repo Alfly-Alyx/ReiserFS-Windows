@@ -48,7 +48,11 @@
 
 ## Fonctions de Windows
 
-- La taille d'un volume ne peut pas être changée.
+- La taille d'un volume se change avec `rfsdopt X: /SIZE`, pas avec les outils de Windows : la Gestion des disques, `diskpart` et `Resize-Partition` refusent ReiserFS, comme ils refusent FAT32.
+- Le changement de taille est refusé sous BitLocker, avant toute écriture. BitLocker garde ses propres places dans la partition, et ce qui est écrit dans la place ajoutée reste en clair sur le disque. La façon de faire de NTFS est notée, à étudier plus tard.
+- Dans VeraCrypt, LUKS ou LVM, seul le volume ReiserFS change. Ce qui le contient garde sa taille.
+- Ne jamais réduire un volume ReiserFS sur un PC sans le driver : Windows accepte, et la fin des fichiers est coupée. Le driver le monte ensuite en lecture seule. Si rien n'a été créé dans la place libérée, rendre à la partition son ancienne taille exacte rétablit tout : cela a été essayé, et aucun octet n'avait changé.
+- Pour un changement de taille, le retrait du disque et l'arrêt du programme en plein milieu ont été essayés sous Windows. La perte de ce que le disque avait encore dans son cache n'est prouvée que par simulation.
 - Windows refuse les clichés instantanés pour ce volume.
 - `chkdsk` a besoin de VolFormat 1.1 ou plus récent. Sans lui, utiliser `reiserfsck`.
 - `defrag X:` marchera avec les disques ReiserFS une fois installée la prochaine version de VolFormat, qui apporte un `defrag.com` commun. VolFormat 1.1 ne le contient pas, et Windows seul refuse le volume. D'ici là, l'optimisation est faite par notre propre tâche et par `rfsdopt`.
