@@ -282,6 +282,7 @@ $o = Lance 'python' (@('-I', "$root\tests\test_urfsd.py", $outils) + $images)
 $ok = $LASTEXITCODE -eq 0
 $o -split "`n" | Where-Object { $_ -match 'ECHEC|\.img|Tous' }
 Verifie 'test_urfsd.py' $ok
+if ($env:ETAPE -and $env:ETAPE -ne 'essai') { Verifie "l'etape $env:ETAPE a eu lieu" $false 'seulement la lecture' }
 
 Note "FIN : $script:reussis reussis, $script:echecs en echec"
 exit [int]($script:echecs -gt 0)
