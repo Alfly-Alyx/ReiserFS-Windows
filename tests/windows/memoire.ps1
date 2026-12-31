@@ -17,6 +17,21 @@ foreach ($cas in @('fichiers', 100, { [Mem]::Fichiers($v) }), @('operations refu
     $autres = @($script:grossit | Where-Object { ($_ -split ' ')[0] -notin $temoin }); Note "         grossissent ici et pas avec NTFS : $(if ($autres) { $autres -join ' | ' } else { 'rien' })"
 }
 
+Note '[memoire] ouvertures refusees, chaque fois d''un autre fichier'
+# Rien n'est efface : ce qu'une ouverture refusee garderait s'ajouterait a chaque tour jusqu'au demontage
+$script:k = 0; $script:n = 0; $dec = [Text.Encoding]::ASCII.GetBytes('abc')
+foreach ($v in 'W:', 'V:') {
+    foreach ($i in 0..299) { $null = [IO.Directory]::CreateDirectory("$v\ref\d$i"); [IO.File]::WriteAllBytes("$v\ref\f$i", $dec); [IO.File]::SetAttributes("$v\ref\f$i", 'ReadOnly') }
+    foreach ($i in 0..299) { $null = [IO.File]::ReadAllBytes("$v\ref\f$i"); $null = [IO.Directory]::GetFileSystemEntries("$v\ref\d$i") }
+}
+$ouvre = { $q = 0; foreach ($j in 0..2) { $i = $script:k++ % 300
+        try { ([IO.File]::Open("$v\ref\f$i", 'Open', 'ReadWrite')).Dispose() } catch { $q++ }; try { ([IO.File]::Open("$v\ref\d$i\absent", 'Open')).Dispose() } catch { $q++ } }; if ($q -ne 6) { "$q refus sur 6" } }
+$v = 'W:'; Series 'temoin NTFS, ouvertures refusees' 45 $ouvre
+$v = 'V:'; $script:k = 0; Fuit 'ouvertures refusees' 45 $ouvre
+$partage = { $h = [Mem]::Ouvre($v, 0); try { $q = 0; foreach ($j in 0..4) { $u = [Mem]::Ouvre($v, 3); if ($u.IsInvalid) { $q++ } else { $u.Dispose() } }; if ($q -ne 5) { "$q refus sur 5" } } finally { $h.Dispose() } }
+Fuit 'volume deja pris' 30 $partage
+$h = [Mem]::Ouvre($v, 3); Verifie 'volume deja pris : il s''ouvre encore ensuite' (-not $h.IsInvalid); $h.Dispose()
+
 Note '[memoire] defragmentation, TRIM et changement de taille'
 $null = [Proto]::Remplit($r, 60, 12)
 Fuit 'defragmentation' 12 { $null = & "$outils\rfsdopt.exe" $x /D /ANYDISK; if ($LASTEXITCODE) { "code $LASTEXITCODE" } } 3

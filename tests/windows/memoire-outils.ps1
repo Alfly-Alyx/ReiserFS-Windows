@@ -16,6 +16,7 @@ public static class Mem {
   [DllImport("kernel32", SetLastError=true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int ni, byte[] o, int no, out int r, IntPtr v);
   [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool CreateHardLinkW(string n, string e, IntPtr s);
   [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern byte CreateSymbolicLinkW(string n, string c, uint f);
+  public static SafeFileHandle Ouvre(string x, uint partage) { return CreateFileW(@"\\.\" + x, 0x80000000, partage, IntPtr.Zero, 3, 0, IntPtr.Zero); }
   static int Ctl(SafeFileHandle h, uint c) { int n; return DeviceIoControl(h, c, null, 0, null, 0, out n, IntPtr.Zero) ? 0 : Marshal.GetLastWin32Error(); }
   // Demonter, puis remonter a la premiere lecture
   public static string Remonte(string x) { int e = 0; for (int i = 0; i < 40; i++) { using (var h = CreateFileW(@"\\.\" + x, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { if (h.IsInvalid) return "ouverture " + Marshal.GetLastWin32Error();
