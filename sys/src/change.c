@@ -2910,6 +2910,28 @@ RfsdToolData (IN PRFSD_VCB Vcb, IN PIRP Irp)
     return STATUS_SUCCESS;
 }
 
+/* FSCTL_QUERY_PERSISTENT_VOLUME_STATE: there are no short names, and nothing else to say. */
+static NTSTATUS
+RfsdToolState (IN PIRP Irp)
+{
+    PIO_STACK_LOCATION                      IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PFILE_FS_PERSISTENT_VOLUME_INFORMATION  State = Irp->AssociatedIrp.SystemBuffer;
+
+    PAGED_CODE();
+
+    if (!State || IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(*State) ||
+        IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(*State)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    if (State->Version != 1) {
+        return STATUS_NOT_SUPPORTED;
+    }
+    State->VolumeFlags = State->FlagMask & PERSISTENT_VOLUME_STATE_SHORT_NAME_CREATION_DISABLED;
+    State->Reserved = 0;
+    Irp->IoStatus.Information = sizeof(*State);
+    return STATUS_SUCCESS;
+}
+
 /* FSCTL_SHRINK_VOLUME: nothing changes before the commit, and all of it is on the disk after. */
 static NTSTATUS
 RfsdToolShrink (IN PRFSD_VCB Vcb, IN PIRP Irp)
@@ -3006,7 +3028,9 @@ RfsdSizeRequest (IN PRFSD_IRP_CONTEXT IrpContext, IN ULONG Code)
         Status = RfsdToolBitmap(Vcb, Irp);
     } else if (Code == FSCTL_GET_NTFS_VOLUME_DATA) {
         Status = RfsdToolData(Vcb, Irp);
-    } else if (!FileObject->WriteAccess) {
+    } else if (Code == FSCTL_QUERY_PERSISTENT_VOLUME_STATE) {
+        Status = RfsdToolState(Irp);
+    } else if (!FileObject->ReadAccess && !FileObject->WriteAccess) {       // Only administrators have either
         Status = STATUS_ACCESS_DENIED;
     } else {
         Status = Code == FSCTL_EXTEND_VOLUME ? RfsdToolExtend(Vcb, Irp) : RfsdToolShrink(Vcb, Irp);
