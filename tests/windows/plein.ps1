@@ -56,6 +56,15 @@ if ($s -like 'FullyEncrypted*') {
         Essaie 'dechiffre : s''ecrit' { [Plein]::Efface("${r}plein\", 5); [IO.File]::WriteAllText("${r}apres", 'x') }
         $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie 'dechiffre : reiserfsck' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
     } else { Verifie 'BitLocker desactive jusqu''au bout' $false "$($s.VolumeStatus)" }
+    # Etude : et l'activer de nouveau sur ce volume rempli, maintenant en clair ?
+    if ("$($s.VolumeStatus)" -eq 'FullyDecrypted') {
+        Remove-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Etude -Recurse; $null = New-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Etude -Force
+        try { Enable-BitLocker $x -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -ErrorAction Stop | Out-Null; Note '         activation acceptee' } catch { Note "         activation refusee : $_" }
+        for ($i = 0; $i -lt 30; $i++) { $q = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ("$($q.VolumeStatus)" -in 'FullyEncrypted', 'FullyDecrypted') { break }; Start-Sleep 2 }
+        Note "         apres activation : $($q.VolumeStatus) $($q.EncryptionPercentage) %, $([Plein]::Relit("${r}plein\")), fichiers de BitLocker : '$(Fve)'"
+        $e = Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Etude; $e.PSObject.Properties | Where-Object Name -like 'fsctl*' | Group-Object Value | ForEach-Object { Note ("         FSCTL refuse {0:x} : {1} fois" -f [uint32]$_.Group[0].Value, $_.Count) }
+        $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Note "         reiserfsck apres activation : $LASTEXITCODE $o"
+    }
     Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Microsoft-Windows-BitLocker/BitLocker Management'; Level = 1, 2, 3 } -MaxEvents 200 -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -like '*BitLocker*' -or $_.ProviderName -in 'Ntfs', 'rfsd', 'disk' } | Select-Object -First 12 | ForEach-Object { Note "         evenement $($_.ProviderName) $($_.Id) : $(("$($_.Message)" -split "`n")[0])" }
     $null = Ferme
 }

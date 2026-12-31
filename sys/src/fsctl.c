@@ -611,6 +611,20 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         break;
 #endif //(_WIN32_WINNT >= 0x0500)
         
+#ifndef FSCTL_GET_RETRIEVAL_POINTER_BASE
+#define FSCTL_GET_RETRIEVAL_POINTER_BASE    CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 141, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#endif
+    case FSCTL_GET_RETRIEVAL_POINTER_BASE:      // Essai : le premier bloc est au debut du volume
+        if (IoGetCurrentIrpStackLocation(IrpContext->Irp)->Parameters.FileSystemControl.OutputBufferLength < sizeof(LARGE_INTEGER)) {
+            Status = STATUS_BUFFER_TOO_SMALL;
+        } else {
+            ((PLARGE_INTEGER) IrpContext->Irp->AssociatedIrp.SystemBuffer)->QuadPart = 0;
+            IrpContext->Irp->IoStatus.Information = sizeof(LARGE_INTEGER);
+            Status = STATUS_SUCCESS;
+        }
+        RfsdCompleteIrpContext(IrpContext, Status);
+        break;
+
     default:
 
         {   // Essai seulement : ce que BitLocker demande
