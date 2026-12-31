@@ -198,6 +198,8 @@ typedef struct { int file; unsigned long offset, length; unsigned char *old, *da
 static REQUEST *Requests;
 static unsigned long RequestCount, RequestMax, WritesLeft = ~0UL;
 static int Step;
+static unsigned long RefuseAfter = ~0UL, RefuseCount, Refused;  /* des demandes refusees, puis de nouveau acceptees */
+static unsigned long Flushed;  /* les demandes d'avant sont sur le disque */
 static int KeepLog = 1;       /* 0 : trop d'ecritures pour les garder */
 
 static void add_request(unsigned __int64 offset, const void *buffer, unsigned long size)
@@ -222,19 +224,39 @@ static void add_request(unsigned __int64 offset, const void *buffer, unsigned lo
     }
 }
 
+static int refuse(void)
+{
+    if (RefuseAfter == ~0UL) return 0;
+    if (RefuseAfter) { RefuseAfter--; return 0; }
+    if (!RefuseCount) return 0;
+    RefuseCount--;
+    Refused++;
+    return 1;
+}
+
 int host_write(unsigned __int64 offset, const void *buffer, unsigned long size)
 {
     if (offset % SECTOR || size % SECTOR || offset + size > MemorySize) return 0;
     if (!WritesLeft) return 0;      /* le disque a disparu */
+    if (refuse()) return 0;
     WritesLeft--;
     if (KeepLog) add_request(offset, buffer, size);
     memcpy(Memory + offset, buffer, size);
     return 1;
 }
 
-void host_flush(void)
+static void undo_from(unsigned long from);
+
+/* Refuse, le disque peut avoir perdu tout ce que son cache contenait, et accepter le vidage suivant */
+int host_flush(void)
 {
+    if (refuse()) {
+        if (next_random() % 2) undo_from(Flushed);
+        return 0;
+    }
     if (KeepLog) add_request(0, NULL, 0);
+    Flushed = RequestCount;
+    return 1;
 }
 
 /* Remet le disque comme avant la demande `from`, et oublie la suite. */
@@ -488,6 +510,7 @@ static int run(int argc, char **argv)
     if (argc >= 6) RandomState += strtoul(argv[5], NULL, 10) * 2654435761UL;       /* autre tirage */
     Grouped = getenv("RFSD_GROUPE") ? atoi(getenv("RFSD_GROUPE")) : 0;
     if (argc >= 4 && !strcmp(argv[1], "-arbre")) return check_changes(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
+    if (argc >= 3 && !strcmp(argv[1], "-refus")) return check_refused(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "-zones")) return check_zones(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "-nombreux")) return check_many(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
     if (argc != 3) return 2;

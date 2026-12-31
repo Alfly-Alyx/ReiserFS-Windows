@@ -1408,8 +1408,15 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
 
         Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, Length, RfsdNow(), FALSE, &Written);
 
-        // Even after a failure, part of it may be written
+        // After a failure, part of it may be written: the file gets its size back, as with NTFS
         RfsdReloadInode(Fcb);
+        if (!NT_SUCCESS(Status) && (LONGLONG) Fcb->Inode->i_size > OldSize) {
+            RfsdBeginChange(Vcb);
+            RfsdEndChange(Vcb, RfsdSetFileSize(Vcb, &Fcb->RfsdMcb->Key, (ULONGLONG) OldSize, RfsdNow()));
+            RfsdReloadInode(Fcb);
+            Fcb->Inode->i_size = OldSize;       // Even if the disk refuses that too
+            Written = 0;
+        }
         NewSize = (LONGLONG) Fcb->Inode->i_size;
         RfsdSetSizes(Fcb, NewSize);
 

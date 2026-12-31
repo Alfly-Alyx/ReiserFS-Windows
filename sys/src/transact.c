@@ -173,6 +173,11 @@ RfsdWaitForDisk (IN PRFSD_VCB Vcb)
         Vcb->DataWritten = FALSE;
         Vcb->CommitSent = FALSE;
         Vcb->FreedSent = FALSE;
+    } else if (Status != STATUS_INSUFFICIENT_RESOURCES) {
+
+        // The disk may have dropped what its cache held, and succeed next time: nobody would know
+        Vcb->JournalReady = FALSE;
+        Vcb->GroupFailed = TRUE;
     }
     return Status;
 }
@@ -943,7 +948,7 @@ RfsdSendTrim (IN PRFSD_VCB Vcb, IN PRFSD_TRIM Trim, IN OUT PULONGLONG Told)
 
     PAGED_CODE();
 
-    while (NT_SUCCESS(Status) && Bit < Bits && ReadNoFence((LONG *) &Vcb->TrimPaused) == 0 &&
+    while (NT_SUCCESS(Status) && Bit < Bits && ReadNoFence((LONG *) &Vcb->TrimPaused) == 0 && !Vcb->GroupFailed &&
            RfsdSleepTime() - Trim->Sleep < RFSD_SHORT_SLEEP) {
         Status = RfsdTrimBits(Vcb, Trim->Base, Trim->Bits, Bit, Bits, &Bit, Told);
     }
