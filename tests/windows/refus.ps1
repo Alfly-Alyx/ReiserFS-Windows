@@ -35,7 +35,7 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, 
     $r = "$(Lettre $d):\"; $x = $r.Substring(0, 2); Bourre
     $depuis = Get-Date; [Perte]::Dit.Clear(); Start-Sleep 1
     if ($quoi -eq 'contenu') { foreach ($i in 1..8) { [Perte]::Ecrit($r, "g$i"); [Perte]::Ecrit($r, "v$i"); [Perte]::Ecrit($r, "p$i") } }
-    else { foreach ($i in 1..1500) { [Perte]::Ecrit($r, "p$i"); if ([Perte]::Dit["p$i"]) { break }; if ($i % 50 -eq 0) { Start-Sleep -Milliseconds 1200 } } }
+    else { foreach ($i in 1..1500) { [Perte]::Ecrit($r, "p$i"); if ([Perte]::Dit["p$i"]) { break }; if ($mode -eq 'interne' -and $i % 3 -eq 0) { if ([Perte]::Vide("${r}p$i")) { break } } elseif ($i % 50 -eq 0) { Start-Sleep -Milliseconds 1200 } } }
     Start-Sleep 25
     $refus = @([Perte]::Dit.GetEnumerator() | Where-Object Value); $v = @([Perte]::Dit.GetEnumerator() | Where-Object { -not $_.Value })
     Note "         $([Perte]::Dit.Count) fichiers, $($refus.Count) erreurs dites au programme : $(@($refus | Select-Object -First 12 | ForEach-Object Key) -join ' ')"
@@ -43,7 +43,7 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, 
     if ($quoi -eq 'journal') { Verifie "$cas : FlushFileBuffers rend l'erreur" ([Perte]::Vide("${r}p1") -ne ''); Refuse "$cas : plus rien ne s'ecrit" { [IO.File]::WriteAllText("${r}encore", 'x') } }
     $e = Evenements; $dit = @($e | ForEach-Object { Dit $_ })
     $dit | Group-Object | Select-Object -First 25 | ForEach-Object { Note "           $($_.Count) x $($_.Name)" }
-    Detache $d; Start-Sleep 2; $dit += @(Evenements | ForEach-Object { Dit $_ })
+    Detache $d; Start-Sleep 2; $dit = @(Evenements | ForEach-Object { Dit $_ })
     Remove-Item H:\bourre
     if ($mode -eq 'NTFS') { $null = Mount-DiskImage $d -StorageType VHDX -Access ReadWrite } else { $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite }
     $r = "$(Lettre $d):\"
@@ -56,6 +56,7 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, 
         # Un journal perdu est dit une fois, au nom du volume
         $volume = @($dit | Where-Object { $_ -match 'rfsd 50 : .*\\Device\\HarddiskVolume\d+( |$)' }).Count
         Verifie "$cas : aucune perte en silence" ($muets.Count -eq 0 -or $volume -gt 0) "$muets"
+        $deux = @($dit | Where-Object { $_ -match '^rfsd 50 ' } | Group-Object | Where-Object Count -gt 1 | ForEach-Object Name); Verifie "$cas : chaque perte dite une seule fois" ($deux.Count -eq 0) "$deux"
         if ($quoi -eq 'journal') { Verifie "$cas : evenement 50 au nom du volume" ($volume -gt 0) "$dit" }
         $x = $r.Substring(0, 2); $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$cas : reiserfsck apres un nouveau branchement" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
         Essaie "$cas : le volume s'ecrit de nouveau" { [IO.File]::WriteAllText("${r}apres", 'x') }
