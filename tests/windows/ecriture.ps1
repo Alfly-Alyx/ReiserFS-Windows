@@ -82,8 +82,10 @@ function Essaie($quoi, $code) { try { & $code; Verifie $quoi $true } catch { Ver
 function Refuse($quoi, $code) { $m = try { & $code | Out-Null; '' } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })" }; Verifie $quoi ($m -ne '') 'accepte'; Note "         $m" }
 
 # Les etapes "abime", "autres", "chiffre" et "bitlocker" ne font que cela : tout ensemble depassent les 15 minutes de la machine
-if ($env:ETAPE -notin 'abime', 'autres', 'chiffre', 'arrachage', 'bitlocker', 'plein', 'luks', 'vitesse') {
+if ($env:ETAPE -notin 'abime', 'autres', 'chiffre', 'arrachage', 'bitlocker', 'plein', 'luks', 'vitesse', 'coupe') {
 
+# Ce disque virtuel se dit interne : le traiter comme un disque USB, sauf la ou l'essai dit le contraire
+$null = New-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters' SyncOnClose -PropertyType DWord -Value 1 -Force
 $d = Attache "$t\ecrit.img" @('gpt')
 $r = "$(Lettre $d):\"
 Note "[ecriture] lettre $r"
@@ -245,11 +247,11 @@ $null = New-Item -ItemType Directory "$t\petits"; $h.Restart(); 1..1000 | ForEac
 $m = "$t\miroir4\"; $null = New-Item -ItemType Directory -Force $m
 Essaie '600 operations, validees par groupes' { $null = [Miroir]::Hasard("${r}hasard4\", $m, 4, 600) }
 $f = [IO.File]::Create("${r}vide"); $f.WriteByte(7); $f.Flush($true)      # Flush(true) : tout ce qui precede est sur le disque
-Start-Sleep 3
+Start-Sleep 20      # Windows ecrit les contenus un peu plus tard
 Detache $d; try { $f.Dispose() } catch { }
 Fsck $d 'validation par groupes'
 $r = Rattache $d
-$c = Pareil "${r}rapide\" "$t\petits\"; Verifie 'les 1000 fichiers sont la apres 3 secondes' ($c -eq '') $c
+$c = Pareil "${r}rapide\" "$t\petits\"; Verifie 'les 1000 fichiers sont la apres 20 secondes' ($c -eq '') $c
 $c = Pareil "${r}hasard4\" $m; Verifie 'les operations groupees aussi' ($c -eq '') $c
 foreach ($g in 5, 6) {
     $null = New-Item -ItemType Directory "${r}arrache$g"
@@ -261,7 +263,7 @@ foreach ($g in 5, 6) {
     $c = Pareil "${r}hasard4\" $m; Verifie "arrachage ${g} : les autres sont intacts" ($c -eq '') $c
 }
 $null = Lance 'cmd.exe' @('/c', "rd /s /q ${r}rapide ${r}hasard4 ${r}arrache5 ${r}arrache6")
-Remove-ItemProperty $cle SyncOnClose
+$null = New-ItemProperty $cle SyncOnClose -PropertyType DWord -Value 1 -Force
 Detache $d
 $r = Rattache $d
 
@@ -319,7 +321,7 @@ $n = 0
 foreach ($v in [regex]::Matches($nsi, '"\$\{VERIFS\}\\ReiserFS" "(Optimize\w+)" "([^"]*)"')) { Set-ItemProperty $cle $v.Groups[1].Value $v.Groups[2].Value.Replace('$INSTDIR', $prog); $n++ }
 Verifie 'inscription lue dans l''installateur' ($n -eq 5 -and $marques -like '65588:*') "$n $marques"
 
-if ($env:ETAPE -notin 'chiffre', 'arrachage', 'bitlocker', 'plein', 'luks', 'vitesse') {
+if ($env:ETAPE -notin 'chiffre', 'arrachage', 'bitlocker', 'plein', 'luks', 'vitesse', 'coupe') {
 $r = Rattache $d; $x = $r.Substring(0, 2)
 $o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
 $o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie 'chkdsk /F /X : volume sain' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
@@ -343,3 +345,4 @@ if ($env:ETAPE -in 'chiffre', 'arrachage') { . "$here\chiffre.ps1" }
 if ($env:ETAPE -in 'bitlocker', 'plein') { . "$here\bitlocker.ps1" }
 if ($env:ETAPE -eq 'luks') { . "$here\luks.ps1" }
 if ($env:ETAPE -eq 'vitesse') { . "$here\vitesse.ps1" }
+if ($env:ETAPE -eq 'coupe') { . "$here\coupe.ps1" }
