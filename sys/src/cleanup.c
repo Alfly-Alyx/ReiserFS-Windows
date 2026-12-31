@@ -263,12 +263,11 @@ RfsdCleanup (IN PRFSD_IRP_CONTEXT IrpContext)
                                     FILE_NOTIFY_CHANGE_LAST_WRITE |
                                     (IsFlagOn(FileObject->Flags, FO_FILE_SIZE_CHANGED) ? FILE_NOTIFY_CHANGE_SIZE : 0),
                                     FILE_ACTION_MODIFIED );
-        }
 
-        // Once closed, a file is safe even if the disk is unplugged.  A failure is told by RfsdTellFailure.
-        if (Vcb->SyncOnClose && !IsFlagOn(Vcb->Flags, VCB_READ_ONLY) &&
-            (IsFlagOn(FileObject->Flags, FO_FILE_MODIFIED) || Vcb->NewFiles)) {
-            RfsdSyncChanges(Vcb);
+            // Once closed, a file is safe even if the disk is unplugged
+            if (Vcb->SyncOnClose) {
+                RfsdSyncChanges(Vcb);
+            }
         }
 #endif
 

@@ -1571,13 +1571,7 @@ RfsdNewObject (IN PRFSD_VCB Vcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name
     if (NT_SUCCESS(Status) && !IsDirectory && IsFlagOn(Attributes, FILE_ATTRIBUTE_READONLY)) {
         Status = RfsdSetObjectInfo(Vcb, &Key, TRUE, FALSE, 0, 0, RfsdNow());
     }
-    if (NT_SUCCESS(Status) && !IsDirectory) {
-        // Its contents come next.  Written when it is closed, or by the thread a second later: once, not twice.
-        Vcb->NewFiles = TRUE;
-        Status = RfsdEndChange(Vcb, Status);
-    } else {
-        Status = RfsdSyncNames(Vcb, RfsdEndChange(Vcb, Status));
-    }
+    Status = RfsdSyncNames(Vcb, RfsdEndChange(Vcb, Status));
 
     RfsdReloadInodes(Vcb, &Directory->Key);
     ExFreePool(Disk.Buffer);

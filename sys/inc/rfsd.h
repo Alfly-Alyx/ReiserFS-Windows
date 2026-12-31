@@ -638,7 +638,6 @@ typedef struct _RFSD_VCB {
 
     LONG                        Damaged;                // Read-only until it is repaired and mounted again
     BOOLEAN                     DamageHandled;          // Writing has stopped, and Windows knows why
-    BOOLEAN                     NewFiles;               // In the group; for SyncOnClose
     LONG                        LossTold;               // The user knows that the last changes are lost
     BOOLEAN                     DamageKnown;            // Already when it was mounted: Windows asks by itself
 
