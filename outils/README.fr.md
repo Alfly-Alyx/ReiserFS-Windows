@@ -45,7 +45,7 @@ L'interface n'est pas documentée par Microsoft. Elle a été relevée sur Windo
 | `BlockSizes` (REG_SZ) | `4096` |
 | `LabelMax` (REG_DWORD) | `16` |
 
-Pour `chkdsk`, l'installateur écrit aussi `Library` et `Signatures` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. Il le fait même sans VolFormat, qui peut être installé plus tard. Il n'installe et ne modifie jamais `uraw.dll`.
+Pour `chkdsk`, il faut aussi `Library` et `Signatures` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. Les commandes sont dans le [guide d'installation](https://github.com/Alfly-Alyx/ReiserFS-Windows/blob/integration/0.28/outils/INSTALLATION.fr.md). `uraw.dll` appartient à VolFormat : ne pas la modifier.
 
 - Le volume doit faire au moins 33 Mio : le journal en prend 32.
 - Sans l'option de formatage rapide, tout le volume est d'abord rempli de zéros.
@@ -69,7 +69,7 @@ C'est le pilote qui fait chaque changement, par petites étapes qui passent par 
 | 5 | lecture seule, verrouillé, ou écriture éteinte dans le pilote |
 | 6 | échec |
 
-Une seule optimisation à la fois par disque : le programme tient `Global\VolFormatOptimize-Disk<n>`, le même nom que VolFormat. L'installateur ajoute la tâche `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), avec les mêmes réglages que la tâche `ScheduledDefrag` de Windows : maintenance automatique, tous les 7 jours, pas sur batterie. Il ne remplace jamais `defrag.exe`. Essayé sous Windows Server 2022, sauf le TRIM et le lancement automatique.
+Une seule optimisation à la fois par disque : le programme tient `Global\VolFormatOptimize-Disk<n>`, le même nom que VolFormat. La tâche `ReiserFS for Windows\Optimize` (`taches/optimisation.xml`) a les mêmes réglages que la tâche `ScheduledDefrag` de Windows : maintenance automatique, tous les 7 jours, pas sur batterie. `defrag.exe` n'est jamais remplacé. Essayé sous Windows Server 2022, sauf le TRIM et le lancement automatique.
 
 ## Tests
 

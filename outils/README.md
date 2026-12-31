@@ -27,7 +27,7 @@ Build with `pwsh outils/windows/build.ps1`. `mkreiserfs` erases the target. `--c
 | `BlockSizes` (REG_SZ) | `4096` |
 | `LabelMax` (REG_DWORD) | `16` |
 
-For `chkdsk`, the installer also writes `Library` and `Signatures` in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. It does so even without VolFormat, which may be installed later. It never installs or changes `uraw.dll`.
+`chkdsk` also needs `Library` and `Signatures` in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. The commands are in the [installation guide](https://github.com/Alfly-Alyx/ReiserFS-Windows/blob/integration/0.28/outils/INSTALLATION.md). `uraw.dll` belongs to VolFormat: do not change it.
 
 ## Optimization
 
@@ -45,7 +45,7 @@ The driver makes every change, in short steps that go through the journal: the p
 | 5 | read-only, locked, or writing off in the driver |
 | 6 | failure |
 
-Only one optimization runs per disk: the program holds `Global\VolFormatOptimize-Disk<n>`, the same name as VolFormat. The installer adds the task `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), with the same settings as the `ScheduledDefrag` task of Windows: automatic maintenance, every 7 days, not on battery. It never replaces `defrag.exe`. Tried on Windows Server 2022, except TRIM and the automatic start.
+Only one optimization runs per disk: the program holds `Global\VolFormatOptimize-Disk<n>`, the same name as VolFormat. The task `ReiserFS for Windows\Optimize` (`taches/optimisation.xml`) has the same settings as the `ScheduledDefrag` task of Windows: automatic maintenance, every 7 days, not on battery. `defrag.exe` is never replaced. Tried on Windows Server 2022, except TRIM and the automatic start.
 
 ## Tests
 
