@@ -23,6 +23,14 @@ RfsdIsMediaWriteProtected (
     IN PRFSD_IRP_CONTEXT  IrpContext,
     IN PDEVICE_OBJECT     TargetDevice);
 
+static NTSTATUS
+RfsdAskVolume (IN PRFSD_IRP_CONTEXT IrpContext, IN ULONG Code);
+
+#if RFSD_JOURNAL_WRITE
+static NTSTATUS
+RfsdKeepInPlace (IN PRFSD_IRP_CONTEXT IrpContext);
+#endif
+
 #ifdef ALLOC_PRAGMA
 //#pragma alloc_text(PAGE, RfsdSetVpbFlag)
 //#pragma alloc_text(PAGE, RfsdClearVpbFlag)
@@ -33,6 +41,10 @@ RfsdIsMediaWriteProtected (
 #pragma alloc_text(PAGE, RfsdUnlockVolume)
 #pragma alloc_text(PAGE, RfsdAllowExtendedDasdIo)
 #pragma alloc_text(PAGE, RfsdIsVolumeDirty)
+#pragma alloc_text(PAGE, RfsdAskVolume)
+#if RFSD_JOURNAL_WRITE
+#pragma alloc_text(PAGE, RfsdKeepInPlace)
+#endif
 #pragma alloc_text(PAGE, RfsdUserFsRequest)
 #pragma alloc_text(PAGE, RfsdIsMediaWriteProtected)
 #pragma alloc_text(PAGE, RfsdMountVolume)
@@ -542,6 +554,86 @@ RfsdIsVolumeDirty (IN PRFSD_IRP_CONTEXT IrpContext)
     return Status;
 }
 
+/*
+ * What BitLocker asks before it decrypts a volume for good: without an answer, it gives up.
+ * Block 0 is the start of the volume, and ReiserFS has none of the persistent states.
+ */
+static NTSTATUS
+RfsdAskVolume (IN PRFSD_IRP_CONTEXT IrpContext, IN ULONG Code)
+{
+    PIRP                                    Irp = IrpContext->Irp;
+    PIO_STACK_LOCATION                      IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PRFSD_VCB                               Vcb = (PRFSD_VCB) IrpContext->DeviceObject->DeviceExtension;
+    PFILE_FS_PERSISTENT_VOLUME_INFORMATION  State = Irp->AssociatedIrp.SystemBuffer;
+    ULONG                                   In = IrpSp->Parameters.FileSystemControl.InputBufferLength;
+    ULONG                                   Out = IrpSp->Parameters.FileSystemControl.OutputBufferLength;
+    ULONG                                   Size = Code == FSCTL_GET_RETRIEVAL_POINTER_BASE ? sizeof(RETRIEVAL_POINTER_BASE) : sizeof(*State);
+    NTSTATUS                                Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    if (IrpContext->DeviceObject == RfsdGlobal->DeviceObject) {
+        Status = STATUS_INVALID_DEVICE_REQUEST;
+    } else if (!IsMounted(Vcb) || IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING)) {
+        Status = STATUS_VOLUME_DISMOUNTED;
+    } else if (!State || Out < Size || (Code == FSCTL_QUERY_PERSISTENT_VOLUME_STATE && In < Size)) {
+        Status = STATUS_BUFFER_TOO_SMALL;
+    } else if (Code == FSCTL_GET_RETRIEVAL_POINTER_BASE) {
+        RtlZeroMemory(State, Size);
+    } else if (State->Version != 1) {
+        Status = STATUS_NOT_SUPPORTED;
+    } else {
+        State->VolumeFlags = State->FlagMask & PERSISTENT_VOLUME_STATE_SHORT_NAME_CREATION_DISABLED;
+        State->Reserved = 0;
+    }
+    if (NT_SUCCESS(Status)) {
+        Irp->IoStatus.Information = Size;
+    }
+
+    RfsdCompleteIrpContext(IrpContext, Status);
+    return Status;
+}
+
+#if RFSD_JOURNAL_WRITE
+/*
+ * BitLocker is going to write in the blocks of this file without us.  The disk must know before
+ * that they belong to it, and the journal must hold nothing for them.  They do not move later:
+ * no file in the folder of BitLocker ever does, see RfsdFveFolder.
+ */
+static NTSTATUS
+RfsdKeepInPlace (IN PRFSD_IRP_CONTEXT IrpContext)
+{
+    PIRP                Irp = IrpContext->Irp;
+    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PRFSD_VCB           Vcb = (PRFSD_VCB) IrpContext->DeviceObject->DeviceExtension;
+    PRFSD_FCB           Fcb = (PRFSD_FCB) IrpSp->FileObject->FsContext;
+    PMARK_HANDLE_INFO   Mark = Irp->AssociatedIrp.SystemBuffer;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    if (Irp->RequestorMode != KernelMode || IrpContext->DeviceObject == RfsdGlobal->DeviceObject) {
+        Status = STATUS_INVALID_DEVICE_REQUEST;
+    } else if (!Mark || IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(*Mark) ||
+               Mark->HandleInfo != MARK_HANDLE_PROTECT_CLUSTERS ||
+               !Fcb || Fcb->Identifier.Type != RFSDFCB || IsDirectory(Fcb)) {
+        Status = STATUS_INVALID_PARAMETER;
+    } else if (IsFlagOn(Vcb->Flags, VCB_READ_ONLY) || IsFlagOn(Vcb->Flags, VCB_WRITE_PROTECTED)) {
+        Status = STATUS_MEDIA_WRITE_PROTECTED;
+    } else {
+        ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+        Status = RfsdFlushFile(Fcb);
+        if (NT_SUCCESS(Status)) {
+            Status = RfsdSyncPlaces(Vcb);
+        }
+        ExReleaseResourceLite(&Fcb->MainResource);
+    }
+
+    RfsdCompleteIrpContext(IrpContext, Status);
+    return Status;
+}
+#endif
+
 __drv_mustHoldCriticalRegion
 NTSTATUS
 RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
@@ -596,9 +688,18 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         Status = RfsdInvalidateVolumes(IrpContext);
         break;
 
+    case FSCTL_GET_RETRIEVAL_POINTER_BASE:
+    case FSCTL_QUERY_PERSISTENT_VOLUME_STATE:
+        Status = RfsdAskVolume(IrpContext, FsControlCode);
+        break;
+
 #if RFSD_JOURNAL_WRITE
     case FSCTL_SET_REPARSE_POINT:
         Status = RfsdSetReparsePoint(IrpContext);
+        break;
+
+    case FSCTL_MARK_HANDLE:
+        Status = RfsdKeepInPlace(IrpContext);
         break;
 
     case FSCTL_RFSD_OPTIMIZE:
