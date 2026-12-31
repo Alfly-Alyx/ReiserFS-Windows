@@ -659,6 +659,10 @@ typedef struct _RFSD_VCB {
     FAST_MUTEX                  AheadMutex;             // For what follows, and for the same fields of the Fcb
     LIST_ENTRY                  AheadList;
     ULONG                       AheadBlocks;            // Free blocks promised to them
+
+    // What Disk Management was told (see change.c)
+    ULONG                       ToolSmallest;
+    ULONG                       ToolShrinkTo;           // Accepted, not begun; 0: nothing
     
 } RFSD_VCB, *PRFSD_VCB;
 
@@ -2510,10 +2514,16 @@ NTSTATUS
 RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext);
 
 BOOLEAN
-RfsdCanExtend (IN PRFSD_VCB Vcb);
+RfsdIsSizeTool (IN PIRP Irp);
+
+BOOLEAN
+RfsdCanResize (IN PRFSD_VCB Vcb);
+
+BOOLEAN
+RfsdRefuseTool (IN PRFSD_VCB Vcb, IN PIRP Irp);
 
 NTSTATUS
-RfsdExtendVolume (IN PRFSD_IRP_CONTEXT IrpContext);
+RfsdSizeRequest (IN PRFSD_IRP_CONTEXT IrpContext, IN ULONG Code);
 
 VOID
 RfsdAllowWriting (IN PRFSD_VCB Vcb);

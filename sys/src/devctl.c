@@ -93,6 +93,13 @@ RfsdDeviceControlNormal (IN PRFSD_IRP_CONTEXT IrpContext)
         }
         
         TargetDeviceObject = Vcb->TargetDeviceObject;
+
+#if RFSD_JOURNAL_WRITE
+        if (RfsdRefuseTool(Vcb, Irp)) {
+            Status = STATUS_NOT_SUPPORTED;
+            __leave;
+        }
+#endif
         
         //
         // Pass on the IOCTL to the driver below
