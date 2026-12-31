@@ -620,6 +620,10 @@ typedef struct _RFSD_VCB {
     BOOLEAN                     LoggedIdle;             // Nothing was added for a while
     BOOLEAN                     GroupFailed;            // The disk refused them: nothing more is written
     BOOLEAN                     DataWritten;            // Contents of files since the last flush of the disk
+    BOOLEAN                     MayGather;              // The contents being written may wait for the commit
+    PUCHAR                      Gather;                 // Small contents that wait, one block after another
+    PULONG                      GatherBlock;            // Where each one goes
+    ULONG                       GatherCount;
     BOOLEAN                     DiskKnown;              // The next three are set
     LONGLONG                    DiskSleep;              // RfsdSleepTime when the disk was last known to be ours
     struct _RFSD_JOURNAL_HEADER *DiskHeader;            // As we left them on the disk

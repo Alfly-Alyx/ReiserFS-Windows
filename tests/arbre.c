@@ -655,7 +655,7 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
     for (step = 1; step <= OPS + 1; step++) if (!Synced[step]) Synced[step] = Synced[step - 1];
     log = Requests;
     log_count = RequestCount;
-    printf("  %d operations, dont %d renommages sur le meme fichier, %lu demandes au disque, jusqu'a %ld blocs dans le seul journal\n", OPS, SameFile, log_count, most);
+    printf("  %d operations, dont %d renommages sur le meme fichier, %lu demandes au disque, jusqu'a %ld blocs dans le seul journal, %lu blocs de contenu en attente\n", OPS, SameFile, log_count, most, Gathered);
 
     for (i = log_count; i-- > 0; )
         if (log[i].size) memcpy(Memory + log[i].offset, log[i].old, log[i].size);

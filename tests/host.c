@@ -180,6 +180,7 @@ long k_logged(void);
 long k_place(void);
 const unsigned char *k_changed(unsigned long);
 extern int Grouped;
+extern unsigned long Gathered;
 extern unsigned long FewBlocks;
 
 enum { SECTOR = 512, FILES = 60, WRITES = 150, CUTS = 3000, CHECKS = 40, FIRST_TIME = 2000000000 };
