@@ -18,7 +18,7 @@ $cle = 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters'
 $null = @("create vdisk file=$t\hote.vhdx maximum=600 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=H') | diskpart.exe
 function Bourre { $f = [IO.File]::Create('H:\bourre'); $n = (New-Object IO.DriveInfo 'H').AvailableFreeSpace; try { $f.SetLength($n - ($n % 65536)) } catch { Note "         $_" }; $f.Dispose(); Note "         reste sur l'hote : $((New-Object IO.DriveInfo 'H').AvailableFreeSpace)" }
 function Evenements { @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $script:depuis } -ErrorAction SilentlyContinue | Where-Object { $_.Id -in 50, 26, 140, 57, 137 }) }
-function Dit($e) { "$($e.ProviderName) $($e.Id) : $(@($e.Properties | ForEach-Object { if ($_.Value -is [string]) { $_.Value } }) -join ' | ')" }
+function Dit($e) { "$($e.ProviderName) $($e.Id) : $(@($e.Properties | ForEach-Object { if ($_.Value -is [string]) { $_.Value } }) -join ' | ')$(if ($e.Id -eq 50) { ' ; etat ' + (@($e.Properties | ForEach-Object { if ($_.Value -is [byte[]]) { [BitConverter]::ToString($_.Value) } }) -join ' ') })" }
 foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, journal', 'USB, journal') {
     $mode, $quoi = $cas -split ', '; Note "[refus] $cas"
     Remove-Item H:\bourre, H:\petit.vhd* -ErrorAction SilentlyContinue
@@ -29,7 +29,7 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, 
         $null = New-ItemProperty $cle SyncOnClose -PropertyType DWord -Value ([int]($mode -eq 'USB')) -Force
         $d = 'H:\petit.vhd'
         python -I "$here\disque.py" "$t\ecrit.img" "$t\fixe.vhd" gpt
-        Note "         $(python -I "$here\dynamique.py" "$t\fixe.vhd" $d $(if ($quoi -eq 'journal') { '4-34', 'sauf' } else { '0-40' }))"
+        Note "         $(python -I "$here\dynamique.py" "$t\fixe.vhd" $d $(if ($quoi -eq 'journal') { '4-32', 'sauf' } else { '0-40' }))"
         $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite
     }
     $r = "$(Lettre $d):\"; $x = $r.Substring(0, 2); Bourre
