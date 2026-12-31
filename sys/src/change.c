@@ -39,8 +39,11 @@
 #include <initguid.h>
 #include <ioevent.h>
 #include <ntddstor.h>
+#include <ntddvol.h>
 
 #if RFSD_JOURNAL_WRITE
+
+NTKERNELAPI PUCHAR NTAPI PsGetProcessImageFileName(PEPROCESS Process);
 
 /* GLOBALS ******************************************************************/
 
@@ -118,8 +121,10 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdDiskSays)
 #pragma alloc_text(PAGE, RfsdGetSetting)
 #pragma alloc_text(PAGE, RfsdOptimize)
-#pragma alloc_text(PAGE, RfsdCanExtend)
-#pragma alloc_text(PAGE, RfsdExtendVolume)
+#pragma alloc_text(PAGE, RfsdIsSizeTool)
+#pragma alloc_text(PAGE, RfsdCanResize)
+#pragma alloc_text(PAGE, RfsdRefuseTool)
+#pragma alloc_text(PAGE, RfsdSizeRequest)
 #pragma alloc_text(PAGE, RfsdResize)
 #pragma alloc_text(PAGE, RfsdNow)
 #pragma alloc_text(PAGE, RfsdEndChange)
@@ -2657,12 +2662,67 @@ complete:
     return Status;
 }
 
+/* DISK MANAGEMENT **********************************************************/
+
 /*
- * Disk Management makes the partition larger before it asks us to follow: whatever would be refused
- * must be known before.  BitLocker, for one, is suspended by the change of the partition alone.
+ * Disk Management and diskpart are served by vds.exe, and to shrink by the service that optimizes
+ * disks, defragsvc.  They change the size of NTFS alone, so these two processes, and no other, are
+ * told that the volume is NTFS, and get the few answers they need:
+ *
+ *   to enlarge    the partition grows first, then FSCTL_EXTEND_VOLUME asks us to follow;
+ *   to shrink     FSCTL_GET_VOLUME_BITMAP shows how small the volume can be, FSCTL_SHRINK_VOLUME
+ *                 makes it smaller, and the partition only shrinks after that.
+ *
+ * That map is not the one of the disk: it shows everything at the beginning, as it could be.  What
+ * they would do with it, moving blocks or sending TRIM, is refused, see RfsdRefuseTool.
+ */
+
+/* S-1-5-80-...: NT SERVICE\defragsvc, the same on every PC. */
+static const struct {
+    UCHAR   Revision, Count, Authority[6];
+    ULONG   Sub[6];
+} DefragService = { 1, 6, { 0, 0, 0, 0, 0, 5 }, { 80, 654447679, 1163530548, 981569129, 3608673666, 3128964045 } };
+
+/* Is this request from one of these two processes? */
+BOOLEAN
+RfsdIsSizeTool (IN PIRP Irp)
+{
+    PEPROCESS       Process = IoGetRequestorProcess(Irp);
+    PCSTR           Name;
+    PACCESS_TOKEN   Token;
+    PTOKEN_GROUPS   Groups;
+    BOOLEAN         Found = FALSE;
+    ULONG           i;
+
+    PAGED_CODE();
+
+    if (Irp->RequestorMode != UserMode || !Process) {
+        return FALSE;
+    }
+    Name = (PCSTR) PsGetProcessImageFileName(Process);
+    if (_stricmp(Name, "vds.exe") == 0) {
+        return TRUE;
+    }
+    if (_stricmp(Name, "svchost.exe") != 0) {
+        return FALSE;
+    }
+    Token = PsReferencePrimaryToken(Process);
+    if (NT_SUCCESS(SeQueryInformationToken(Token, TokenGroups, (PVOID *) &Groups))) {
+        for (i = 0; i < Groups->GroupCount && !Found; i++) {
+            Found = RtlEqualSid(Groups->Groups[i].Sid, (PSID) &DefragService);
+        }
+        ExFreePool(Groups);
+    }
+    PsDereferencePrimaryToken(Token);
+    return Found;
+}
+
+/*
+ * Windows makes the partition larger before it asks us to follow: whatever would be refused must be
+ * known before.  BitLocker, for one, is suspended by the change of the partition alone.
  */
 BOOLEAN
-RfsdCanExtend (IN PRFSD_VCB Vcb)
+RfsdCanResize (IN PRFSD_VCB Vcb)
 {
     PAGED_CODE();
 
@@ -2672,59 +2732,272 @@ RfsdCanExtend (IN PRFSD_VCB Vcb)
            Vcb->Vpb->RealDevice->DriverObject != RfsdGlobal->DriverObject;      // Not inside LUKS or LVM
 }
 
-/* FSCTL_EXTEND_VOLUME: Windows has made the partition larger, and gives the sectors of the volume. */
+/* A TRIM sent through the volume by one of these tools would follow the wrong map, and erase files. */
+BOOLEAN
+RfsdRefuseTool (IN PRFSD_VCB Vcb, IN PIRP Irp)
+{
+    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    ULONGLONG           Blocks;
+
+    PAGED_CODE();
+
+    switch (IrpSp->Parameters.DeviceIoControl.IoControlCode) {
+
+    case IOCTL_STORAGE_MANAGE_DATA_SET_ATTRIBUTES:
+        return !IsFlagOn(Vcb->Flags, VCB_VOLUME_LOCKED) && RfsdIsSizeTool(Irp);     // Locked: it is formatted
+
+    case IOCTL_VOLUME_PREPARE_FOR_SHRINK:
+        // The partition is about to end there: never before the end of the volume
+        if (IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(VOLUME_SHRINK_INFO) || !Irp->AssociatedIrp.SystemBuffer) {
+            return FALSE;
+        }
+        Blocks = Vcb->ToolShrinkTo ? Vcb->ToolShrinkTo : Vcb->SuperBlock->s_blocks_count;
+        return ((PVOLUME_SHRINK_INFO) Irp->AssociatedIrp.SystemBuffer)->VolumeSize < Blocks * Vcb->BlockSize;
+    }
+    return FALSE;
+}
+
+/* All the steps to a new size, for a program that only waits for the end. */
+static NTSTATUS
+RfsdResizeToEnd (IN PRFSD_VCB Vcb, IN ULONG Blocks, IN PFILE_OBJECT FileObject)
+{
+    RFSD_OPTIMIZE   Optimize = { 0 };
+    NTSTATUS        Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    Optimize.Block = Blocks;
+    RfsdPauseTrims(Vcb);
+    while (NT_SUCCESS(Status) && !Optimize.Done) {
+        FsRtlEnterFileSystem();
+        ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
+        if (FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED | VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING)) {
+            Status = STATUS_MEDIA_WRITE_PROTECTED;
+        } else {
+            RfsdBeginChange(Vcb);
+            Status = RfsdEndChange(Vcb, RfsdResize(Vcb, &Optimize, FileObject));
+        }
+        ExReleaseResourceLite(&Vcb->MainResource);
+        FsRtlExitFileSystem();
+    }
+    RfsdAllowTrims(Vcb);
+    if (NT_SUCCESS(Status)) {
+        FsRtlNotifyVolumeEvent(Vcb->StreamObj, FSRTL_VOLUME_CHANGE_SIZE);
+    }
+    return Status;
+}
+
+/* How small the volume can be now.  What still waits in memory is written first. */
+static NTSTATUS
+RfsdAskSmallest (IN PRFSD_VCB Vcb, OUT PULONG Blocks)
+{
+    NTSTATUS Status = STATUS_MEDIA_WRITE_PROTECTED;
+
+    PAGED_CODE();
+
+    FsRtlEnterFileSystem();
+    ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
+    if (RfsdCanResize(Vcb)) {
+        RfsdBeginChange(Vcb);
+        Status = RfsdSyncVolume(Vcb);
+        if (NT_SUCCESS(Status)) {
+            Status = RfsdSmallestSize(Vcb, Blocks);
+        }
+        Status = RfsdEndChange(Vcb, Status);
+    }
+    ExReleaseResourceLite(&Vcb->MainResource);
+    FsRtlExitFileSystem();
+    return Status;
+}
+
+/* FSCTL_GET_VOLUME_BITMAP: the smallest volume, full, then nothing. */
+static NTSTATUS
+RfsdToolBitmap (IN PRFSD_VCB Vcb, IN PIRP Irp)
+{
+    PIO_STACK_LOCATION      IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PVOID                   Input = IrpSp->Parameters.FileSystemControl.Type3InputBuffer;
+    PVOLUME_BITMAP_BUFFER   Map = Irp->UserBuffer;
+    ULONG                   Out = IrpSp->Parameters.FileSystemControl.OutputBufferLength, Smallest;
+    ULONG                   Head = FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer), Bytes, i;
+    LONGLONG                First, Total = Vcb->SuperBlock->s_blocks_count;
+    UCHAR                   Bits;
+    NTSTATUS                Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    // The buffers of this request are addresses of the caller
+    if (!Input || !Map || IoGetRequestorProcess(Irp) != PsGetCurrentProcess() ||
+        IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(STARTING_LCN_INPUT_BUFFER)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (Out <= Head) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    __try {
+        ProbeForRead(Input, sizeof(STARTING_LCN_INPUT_BUFFER), sizeof(UCHAR));
+        RtlCopyMemory(&First, Input, sizeof(First));
+        ProbeForWrite(Map, Out, sizeof(UCHAR));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return GetExceptionCode();
+    }
+    if (First < 0 || First >= Total) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    First &= ~7LL;
+
+    // A long map is asked for in parts: the same answer for all of them
+    Smallest = Vcb->ToolSmallest;
+    if (First == 0 || Smallest == 0) {
+        Status = RfsdAskSmallest(Vcb, &Smallest);
+        if (!NT_SUCCESS(Status)) {
+            return Status;
+        }
+        Vcb->ToolSmallest = Smallest;
+    }
+
+    Bytes = (ULONG) ((Total - First + 7) / 8);
+    if (Bytes > Out - Head) {
+        Bytes = Out - Head;
+        Status = STATUS_BUFFER_OVERFLOW;                    // The beginning, as NTFS does
+    }
+    __try {
+        Total -= First;
+        RtlCopyMemory(&Map->StartingLcn, &First, sizeof(First));
+        RtlCopyMemory(&Map->BitmapSize, &Total, sizeof(Total));
+        for (i = 0; i < Bytes; i++, First += 8) {
+            Bits = First + 8 <= Smallest ? 0xFF : First >= Smallest ? 0 : (UCHAR) ((1 << (Smallest - First)) - 1);
+            Map->Buffer[i] = Bits;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return GetExceptionCode();
+    }
+    Irp->IoStatus.Information = Head + Bytes;
+    return Status;
+}
+
+/* FSCTL_GET_NTFS_VOLUME_DATA: the size and the free room.  There is no MFT. */
+static NTSTATUS
+RfsdToolData (IN PRFSD_VCB Vcb, IN PIRP Irp)
+{
+    PIO_STACK_LOCATION          IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PNTFS_VOLUME_DATA_BUFFER    Data = Irp->AssociatedIrp.SystemBuffer;
+
+    PAGED_CODE();
+
+    if (!Data || IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(*Data)) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    RtlZeroMemory(Data, sizeof(*Data));
+    Data->VolumeSerialNumber.QuadPart = Vcb->Vpb->SerialNumber;
+    Data->TotalClusters.QuadPart = Vcb->SuperBlock->s_blocks_count;
+    Data->FreeClusters.QuadPart = Vcb->SuperBlock->s_free_blocks_count;
+    Data->NumberSectors.QuadPart = Data->TotalClusters.QuadPart * (Vcb->BlockSize / 512);
+    Data->BytesPerSector = 512;
+    Data->BytesPerCluster = Vcb->BlockSize;
+    Data->BytesPerFileRecordSegment = 1024;
+    Irp->IoStatus.Information = sizeof(*Data);
+    return STATUS_SUCCESS;
+}
+
+/* FSCTL_SHRINK_VOLUME: nothing changes before the commit, and all of it is on the disk after. */
+static NTSTATUS
+RfsdToolShrink (IN PRFSD_VCB Vcb, IN PIRP Irp)
+{
+    PIO_STACK_LOCATION          IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PSHRINK_VOLUME_INFORMATION  Shrink = Irp->AssociatedIrp.SystemBuffer;
+    ULONGLONG                   Blocks;
+    ULONG                       Smallest, Wanted;
+    NTSTATUS                    Status;
+
+    PAGED_CODE();
+
+    if (!Shrink || IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(*Shrink)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    switch (Shrink->ShrinkRequestType) {
+
+    case ShrinkPrepare:
+        Vcb->ToolShrinkTo = 0;
+        Blocks = (ULONGLONG) Shrink->NewNumberOfSectors / (Vcb->BlockSize / 512);
+        Blocks -= Blocks % (Vcb->BlockSize * 8) == 1;       // Its bitmap would be alone
+        if (Shrink->NewNumberOfSectors <= 0 || Blocks == 0 || Blocks >= Vcb->SuperBlock->s_blocks_count) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        Status = RfsdAskSmallest(Vcb, &Smallest);
+        if (NT_SUCCESS(Status) && Blocks < Smallest) {
+            Status = STATUS_DISK_FULL;
+        }
+        if (NT_SUCCESS(Status)) {
+            Vcb->ToolShrinkTo = (ULONG) Blocks;
+        }
+        return Status;
+
+    case ShrinkCommit:
+        Wanted = InterlockedExchange((LONG *) &Vcb->ToolShrinkTo, 0);
+        return Wanted ? RfsdResizeToEnd(Vcb, Wanted, IrpSp->FileObject) : STATUS_INVALID_PARAMETER;
+
+    case ShrinkAbort:
+        Vcb->ToolShrinkTo = 0;
+        return STATUS_SUCCESS;
+    }
+    return STATUS_INVALID_PARAMETER;
+}
+
+/* FSCTL_EXTEND_VOLUME: the partition is larger, and Windows gives the sectors of the volume. */
+static NTSTATUS
+RfsdToolExtend (IN PRFSD_VCB Vcb, IN PIRP Irp)
+{
+    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    ULONGLONG           Blocks;
+
+    PAGED_CODE();
+
+    if (!Irp->AssociatedIrp.SystemBuffer || IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(ULONGLONG)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    Blocks = *(PULONGLONG) Irp->AssociatedIrp.SystemBuffer / (Vcb->BlockSize / 512);
+    Blocks -= Blocks % (Vcb->BlockSize * 8) == 1;
+    if (Blocks < Vcb->SuperBlock->s_blocks_count || Blocks > 0xFFFFFFFF) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    return RfsdResizeToEnd(Vcb, (ULONG) Blocks, IrpSp->FileObject);
+}
+
+/* The requests above, on the volume itself. */
 NTSTATUS
-RfsdExtendVolume (IN PRFSD_IRP_CONTEXT IrpContext)
+RfsdSizeRequest (IN PRFSD_IRP_CONTEXT IrpContext, IN ULONG Code)
 {
     PIRP                Irp = IrpContext->Irp;
-    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
-    PRFSD_VCB           Vcb = (PRFSD_VCB) IrpSp->FileObject->FsContext;
-    RFSD_OPTIMIZE       Optimize = { 0 };
-    ULONGLONG           Blocks;
-    NTSTATUS            Status = STATUS_INVALID_PARAMETER;
+    PFILE_OBJECT        FileObject = IoGetCurrentIrpStackLocation(Irp)->FileObject;
+    PRFSD_VCB           Vcb = (PRFSD_VCB) FileObject->FsContext;
+    NTSTATUS            Status;
 
     PAGED_CODE();
 
     Irp->IoStatus.Information = 0;
 
-    if (!Vcb || Vcb->Identifier.Type != RFSDVCB || !IrpSp->FileObject->FsContext2 || !Irp->AssociatedIrp.SystemBuffer ||
-        IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(ULONGLONG)) {
-        goto complete;
-    }
-    if (!IrpSp->FileObject->WriteAccess) {
-        Status = STATUS_ACCESS_DENIED;
-        goto complete;
-    }
-    if (!RfsdCanExtend(Vcb)) {
-        Status = STATUS_NOT_SUPPORTED;
-        goto complete;
-    }
-    Blocks = *(PULONGLONG) Irp->AssociatedIrp.SystemBuffer / (Vcb->BlockSize / 512);
-    if (Blocks < Vcb->SuperBlock->s_blocks_count || Blocks > 0xFFFFFFFF) {
-        goto complete;
-    }
-    Optimize.Block = (ULONG) Blocks - (Blocks % (Vcb->BlockSize * 8) == 1);
-
-    RfsdPauseTrims(Vcb);
-    FsRtlEnterFileSystem();
-    ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
-    Status = STATUS_SUCCESS;
-    while (NT_SUCCESS(Status) && !Optimize.Done) {
-        if (FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED | VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING)) {
-            Status = STATUS_MEDIA_WRITE_PROTECTED;
-        } else {
-            RfsdBeginChange(Vcb);
-            Status = RfsdEndChange(Vcb, RfsdResize(Vcb, &Optimize, IrpSp->FileObject));
+    if (Code == FSCTL_GET_COMPRESSION) {                    // Of a file too: nothing is compressed
+        Status = STATUS_INVALID_DEVICE_REQUEST;
+        if (IrpContext->DeviceObject != RfsdGlobal->DeviceObject && RfsdIsSizeTool(Irp) && Irp->AssociatedIrp.SystemBuffer &&
+            IoGetCurrentIrpStackLocation(Irp)->Parameters.FileSystemControl.OutputBufferLength >= sizeof(USHORT)) {
+            *(PUSHORT) Irp->AssociatedIrp.SystemBuffer = COMPRESSION_FORMAT_NONE;
+            Irp->IoStatus.Information = sizeof(USHORT);
+            Status = STATUS_SUCCESS;
         }
+    } else if (IrpContext->DeviceObject == RfsdGlobal->DeviceObject || !Vcb || Vcb->Identifier.Type != RFSDVCB ||
+               !FileObject->FsContext2 || !RfsdIsSizeTool(Irp)) {
+        Status = STATUS_INVALID_DEVICE_REQUEST;
+    } else if (!RfsdCanResize(Vcb)) {
+        Status = STATUS_NOT_SUPPORTED;
+    } else if (Code == FSCTL_GET_VOLUME_BITMAP) {
+        Status = RfsdToolBitmap(Vcb, Irp);
+    } else if (Code == FSCTL_GET_NTFS_VOLUME_DATA) {
+        Status = RfsdToolData(Vcb, Irp);
+    } else if (!FileObject->WriteAccess) {
+        Status = STATUS_ACCESS_DENIED;
+    } else {
+        Status = Code == FSCTL_EXTEND_VOLUME ? RfsdToolExtend(Vcb, Irp) : RfsdToolShrink(Vcb, Irp);
     }
-    ExReleaseResourceLite(&Vcb->MainResource);
-    FsRtlExitFileSystem();
-    RfsdAllowTrims(Vcb);
-    if (NT_SUCCESS(Status)) {
-        FsRtlNotifyVolumeEvent(Vcb->StreamObj, FSRTL_VOLUME_CHANGE_SIZE);
-    }
-
-complete:
 
     RfsdCompleteIrpContext(IrpContext, Status);
     return Status;

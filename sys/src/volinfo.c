@@ -255,11 +255,9 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                     RtlCopyMemory(FsAttrInfo->FileSystemName, L"NTFS\0", 10);
                 }
 
-                // The service behind Disk Management and diskpart enlarges nothing but NTFS and ReFS.
-                // As ReFS, it does not shrink.  Nobody else is told so, repair and formatting included.
-                if (Irp->RequestorMode == UserMode &&
-                    _stricmp((PCSTR) PsGetProcessImageFileName(PsGetCurrentProcess()), "vds.exe") == 0 && RfsdCanExtend(Vcb)) {
-                    RtlCopyMemory(FsAttrInfo->FileSystemName, L"ReFS\0", 10);
+                // Nor do the two processes behind Disk Management change the size of anything else (see change.c)
+                if (RfsdIsSizeTool(Irp) && RfsdCanResize(Vcb)) {
+                    RtlCopyMemory(FsAttrInfo->FileSystemName, L"NTFS\0", 10);
                 }
 #endif
                 

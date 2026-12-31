@@ -606,7 +606,11 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         break;
 
     case FSCTL_EXTEND_VOLUME:
-        Status = RfsdExtendVolume(IrpContext);
+    case FSCTL_SHRINK_VOLUME:
+    case FSCTL_GET_VOLUME_BITMAP:
+    case FSCTL_GET_NTFS_VOLUME_DATA:
+    case FSCTL_GET_COMPRESSION:
+        Status = RfsdSizeRequest(IrpContext, FsControlCode);
         break;
 
     case FSCTL_RFSD_ALERT:
