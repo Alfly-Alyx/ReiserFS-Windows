@@ -192,6 +192,7 @@ $null = Lance 'cmd.exe' @('/c', "rd /s /q ${r}refaits")
 $o = Lance 'cmd.exe' @('/c', "rd /s /q ${r}liens")
 Verifie 'rd /s sur un dossier plein de liens garde les cibles' (-not (Test-Path "${r}liens") -and (Get-ChildItem "${r}cible" -Recurse).Count -eq $avant) $o
 $null = New-Item -ItemType Directory "${r}restent"; $o = Lance 'cmd.exe' @('/c', "mklink /J ${r}restent\j ${r}cible && mklink ${r}restent\s ..\cible\f")
+$o = python -I "$here\liens.py" ecrit "${r}longs" 2>&1 | Out-String; Verifie 'liens vers des chemins de 1 a 3976 octets' ($LASTEXITCODE -eq 0) $o; Note $o
 
 Note '[ecriture] operations au hasard, comparees a NTFS'
 foreach ($g in 1, 2, 3) {
@@ -313,6 +314,7 @@ foreach ($g in 1..4) {
     Fsck $d "apres l'arrachage $g"
     $r = Rattache $d
 }
+$o = python -I "$here\liens.py" relit "${r}longs" 2>&1 | Out-String; Verifie 'les memes, apres plusieurs montages' ($LASTEXITCODE -eq 0) $o; Note $o
 Verifie 'les liens crees sont toujours la' ([IO.File]::ReadAllText("${r}restent\j\f") -eq 'par le lien' -and [IO.File]::ReadAllText("${r}restent\s") -eq 'par le lien')
 $o = Lance 'cmd.exe' @('/c', "rd /s /q ${r}hasard1 ${r}hasard2 ${r}hasard3 ${r}ps"); Verifie 'tout supprimer' (-not (Test-Path "${r}hasard3")) $o
 Note '[ecriture] cliche instantane'

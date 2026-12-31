@@ -143,6 +143,8 @@ else
             sudo mount -t reiserfs -o ro /dev/mapper/essai mnt
             sudo bash -c "$(declare -f somme); somme mnt" | LC_ALL=C sort > "linux-$n.txt"; tr -d '\r' < "windows-$n.txt" | LC_ALL=C sort > attendu.txt
             if cmp -s attendu.txt "linux-$n.txt" && [ -s attendu.txt ]; then echo "  ok     $nom : $(wc -l < attendu.txt) fichiers relus par Linux, identiques"; else faux "$nom : contenu"; diff attendu.txt "linux-$n.txt" | head -20; fi
+            sudo find mnt/longs -type l -printf '%f %l\n' | LC_ALL=C sort > liens-linux.txt; LC_ALL=C sort liens.txt > attendu.txt
+            if cmp -s attendu.txt liens-linux.txt && [ -s attendu.txt ]; then echo "  ok     $nom : $(wc -l < attendu.txt) liens lus par Linux, identiques"; else faux "$nom : liens"; diff attendu.txt liens-linux.txt | cut -c1-150 | head -20; fi
             sudo umount mnt
         else faux "$nom : pas compare (noyau $noyau, liste $(ls windows-$n.txt 2>&1))"; fi
         sudo cryptsetup close essai
