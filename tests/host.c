@@ -48,6 +48,14 @@ void host_free(void *p)
         if (VirtualFree(info.AllocationBase, 0, MEM_RELEASE)) Allocated--;
 }
 
+/* Le volume vient d'etre demonte. Le premier montage dit ce qui est deja pris par l'essai. */
+static long Mounts, AtFirst, Leaks;
+void host_left(void)
+{
+    if (!Mounts++) AtFirst = Allocated;
+    else if (Allocated != AtFirst && !Leaks++) printf("  ECHEC  %ld blocs de memoire gardes au demontage %ld\n", Allocated - AtFirst, Mounts);
+}
+
 int host_read(unsigned __int64 offset, void *buffer, unsigned long size)
 {
     if (Memory) {
@@ -584,6 +592,8 @@ int main(int argc, char **argv)
     if (!limit_memory()) { printf("  ECHEC  pas de limite de memoire\n"); return 5; }
     status = run_all(argc, argv);
     QueryInformationJobObject(Job, JobObjectExtendedLimitInformation, &used, sizeof(used), NULL);
+    if (Mounts > 1) printf("  memoire du driver : %ld demontages, %ld avec des blocs gardes\n", Mounts - 1, Leaks);
+    if (!status && Leaks) status = 1;
     if (used.PeakJobMemoryUsed >> 20 > 500) printf("  memoire : %llu Mo au plus\n", (unsigned long long) (used.PeakJobMemoryUsed >> 20));
     return status;
 }

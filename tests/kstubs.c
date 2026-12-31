@@ -10,6 +10,7 @@ void  host_free(void *p);
 int   host_read(unsigned __int64 offset, void *buffer, unsigned long size);
 int   host_write(unsigned __int64 offset, const void *buffer, unsigned long size);
 int   host_flush(void);
+void  host_left(void);
 
 PRFSD_GLOBAL RfsdGlobal = NULL;
 static RFSD_VCB TestVcb;
@@ -249,6 +250,7 @@ int k_mount(void)
     RfsdFreeReplay(&TestVcb);
     if (TestVcb.SuperBlock)
         ExFreePool(TestVcb.SuperBlock);
+    host_left();            /* Demonte : tout doit etre rendu, meme apres un refus du disque */
     TestVcb.SuperBlock = RfsdLoadSuper(&TestVcb, FALSE);
     if (!TestVcb.SuperBlock || !SuperblockContainsMagicKey(TestVcb.SuperBlock))
         return 0;
