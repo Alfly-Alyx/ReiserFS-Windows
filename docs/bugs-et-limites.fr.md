@@ -39,10 +39,11 @@
 - La fin des petits fichiers prend un bloc entier, donc plus de place que sous Linux.
 - Les attributs étendus de Linux ne sont pas supprimés avec leur fichier. Leur place reste prise ; un nouveau fichier n'en hérite pas.
 - Sur un disque USB, un fichier est sur le disque dès qu'il est fermé, une suppression ou un nouveau nom tout de suite. Supprimer est donc bien plus lent que sur un disque interne, comme avec NTFS et FAT32.
-- Sur un disque USB, créer beaucoup de petits fichiers va environ deux fois moins vite qu'avec FAT32, parce que chaque nouveau nom passe deux fois par le journal, à la création et à la fermeture.
+- Sur un disque USB, créer beaucoup de petits fichiers va moins vite qu'avec FAT32 et NTFS. À la dernière mesure, 62 par seconde contre 89 avec FAT32 et 122 avec NTFS ; pour les supprimer, 108 contre 112 et 209. Le driver attend le disque entre la copie dans le journal et le bloc qui la valide. Cette attente est gardée exprès : sans elle, une coupure de courant pourrait laisser un volume abîmé, car le journal de ReiserFS n'a pas de somme de contrôle qui révélerait une copie incomplète. FAT32 n'a pas de journal et n'attend jamais.
 - Dans VeraCrypt, ou sur un disque que Windows dit interne, les fichiers des dernières secondes peuvent être perdus si le disque est arraché. Vu avec VeraCrypt, avec ReiserFS comme avec NTFS.
-- Sur un disque interne, créer beaucoup de petits fichiers va à peu près aussi vite qu'avec FAT32, mais près de trois fois moins vite qu'avec NTFS.
-- Quand le disque refuse d'écrire le journal, le volume passe en lecture seule jusqu'au montage suivant, et les derniers noms, tailles et suppressions sont perdus. Windows le dit.
+- Sur un disque interne, créer et supprimer beaucoup de petits fichiers ne va pas moins vite qu'avec NTFS. À la dernière mesure, 2 144 créés par seconde contre 1 120 avec NTFS et 446 avec FAT32. Toutes ces vitesses viennent de disques virtuels sous Windows Server 2022 ; un vrai disque en donnera d'autres.
+- Quand le disque refuse d'écrire le journal, ou sur un disque interne le contenu de petits fichiers, le volume passe en lecture seule jusqu'au montage suivant, et les derniers noms, tailles et suppressions sont perdus. Windows le dit.
+- Le message « Échec de l'écriture différée » peut ne pas nommer le fichier perdu. Son nom est dans le journal Système, événement 50. Vu sous Windows Server 2022.
 
 ## Fonctions de Windows
 
