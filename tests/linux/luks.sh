@@ -5,7 +5,7 @@
 # Les mots de passe sont ceux de cet essai : ils ne servent nulle part ailleurs.
 set -euo pipefail
 etape=$1; d=$2; mkdir -p "$d"; cd "$d"
-sudo apt-get install -y -q reiserfsprogs cryptsetup-bin lvm2 gdisk "linux-modules-extra-$(uname -r)" >/dev/null 2>&1 || sudo apt-get install -y -q reiserfsprogs cryptsetup-bin lvm2 gdisk >/dev/null
+sudo apt-get install -y -q reiserfsprogs cryptsetup-bin lvm2 gdisk attr "linux-modules-extra-$(uname -r)" >/dev/null 2>&1 || sudo apt-get install -y -q reiserfsprogs cryptsetup-bin lvm2 gdisk attr >/dev/null
 uname -r; cryptsetup --version
 noyau=non; sudo modprobe reiserfs 2>/dev/null && noyau=oui; echo "reiserfs dans le noyau : $noyau"
 
@@ -104,7 +104,11 @@ if [ "$etape" = avant ]; then
             else
                 sudo mkreiserfs -q -f -f /dev/mapper/essai >/dev/null 2>&1
                 if [ $noyau = oui ]; then
-                    mkdir -p mnt; sudo mount -t reiserfs /dev/mapper/essai mnt; sudo mkdir -p mnt/dossier/sous
+                    mkdir -p mnt; sudo mount -t reiserfs -o user_xattr /dev/mapper/essai mnt; sudo mkdir -p mnt/dossier/sous
+                    if [ "$droits" = ecriture ]; then      # Windows ne doit pas toucher a ces attributs
+                        sudo mkdir mnt/attributs
+                        for f in ecrit renomme remplace supprime; do echo "$f" | sudo tee "mnt/attributs/$f" >/dev/null; for a in un deux trois; do sudo setfattr -n "user.$a" -v "$f-$a" "mnt/attributs/$f"; done; done
+                    fi
                     sudo dd if=/dev/urandom of=mnt/gros bs=1M count=20 status=none
                     for i in $(seq 1 60); do head -c $((i * 311)) /dev/urandom | sudo tee "mnt/dossier/f$i" >/dev/null; done
                     echo bonjour | sudo tee mnt/dossier/sous/été >/dev/null
@@ -140,11 +144,16 @@ else
         if ! echo "$mdp" | xxd -r -p | sudo cryptsetup open "$p" essai --key-file=-; then faux "$nom : cryptsetup ne l'ouvre plus"; continue; fi
         if sudo reiserfsck --check --yes --quiet /dev/mapper/essai; then echo "  ok     $nom : reiserfsck de Linux"; else faux "$nom : reiserfsck de Linux"; fi
         if [ $noyau = oui ] && [ -f "windows-$n.txt" ]; then
-            sudo mount -t reiserfs -o ro /dev/mapper/essai mnt
+            sudo mount -t reiserfs -o ro,user_xattr /dev/mapper/essai mnt
             sudo bash -c "$(declare -f somme); somme mnt" | LC_ALL=C sort > "linux-$n.txt"; tr -d '\r' < "windows-$n.txt" | LC_ALL=C sort > attendu.txt
             if cmp -s attendu.txt "linux-$n.txt" && [ -s attendu.txt ]; then echo "  ok     $nom : $(wc -l < attendu.txt) fichiers relus par Linux, identiques"; else faux "$nom : contenu"; diff attendu.txt "linux-$n.txt" | head -20; fi
             sudo find mnt/longs -type l -printf '%f %l\n' | LC_ALL=C sort > liens-linux.txt; LC_ALL=C sort liens.txt > attendu.txt
             if cmp -s attendu.txt liens-linux.txt && [ -s attendu.txt ]; then echo "  ok     $nom : $(wc -l < attendu.txt) liens lus par Linux, identiques"; else faux "$nom : liens"; diff attendu.txt liens-linux.txt | cut -c1-150 | head -20; fi
+            attributs() { sudo getfattr -d -m user "mnt/attributs/$1" 2>&1 | grep '^user' | LC_ALL=C sort | tr '\n' ' '; }
+            for f in ecrit:ecrit renomme2:renomme remplace: nouveau1: nouveau2: nouveau3:; do
+                q=${f#*:}; f=${f%%:*}; voulu=; [ -z "$q" ] || voulu="user.deux=\"$q-deux\" user.trois=\"$q-trois\" user.un=\"$q-un\" "
+                a=$(attributs "$f"); if [ -f "mnt/attributs/$f" ] && [ "$a" = "$voulu" ]; then echo "  ok     $nom : attributs de $f : ${a:-aucun}"; else faux "$nom : attributs de $f : '$a' au lieu de '$voulu'"; fi
+            done
             sudo umount mnt
         else faux "$nom : pas compare (noyau $noyau, liste $(ls windows-$n.txt 2>&1))"; fi
         sudo cryptsetup close essai

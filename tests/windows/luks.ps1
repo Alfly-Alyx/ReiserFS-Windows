@@ -31,7 +31,7 @@ public static class Luks {
   public static string Brut(int disque, int partition, long debut, long taille) { using (var h = CreateFileW(@"\\?\GLOBALROOT\Device\Harddisk" + disque + @"\Partition" + partition, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
     if (h.IsInvalid) return "erreur " + Marshal.GetLastWin32Error(); using (var s = SHA256.Create()) { var b = new byte[1 << 20]; int n; long p, lue = taille;
       SetFilePointerEx(h, debut, out p, 0); while (taille > 0 && ReadFile(h, b, (int)Math.Min(b.Length, taille), out n, IntPtr.Zero) && n > 0) { s.TransformBlock(b, 0, n, b, 0); taille -= n; } if (p != debut || taille == lue) return "rien lu " + Guid.NewGuid(); s.TransformFinalBlock(b, 0, 0); return BitConverter.ToString(s.Hash); } } }
-  static void Tous(string d, string nom, List<string> l) { foreach (var e in new DirectoryInfo(d).GetFileSystemInfos()) if ((e.Attributes & FileAttributes.ReparsePoint) != 0) continue; else if (e is DirectoryInfo) Tous(e.FullName, nom + e.Name + "/", l); else using (var s = SHA256.Create()) using (var f = File.OpenRead(e.FullName))
+  static void Tous(string d, string nom, List<string> l) { foreach (var e in new DirectoryInfo(d).GetFileSystemInfos()) if ((e.Attributes & FileAttributes.ReparsePoint) != 0 || nom == "" && e.Name == ".reiserfs_priv") continue; else if (e is DirectoryInfo) Tous(e.FullName, nom + e.Name + "/", l); else using (var s = SHA256.Create()) using (var f = File.OpenRead(e.FullName))
     l.Add(BitConverter.ToString(s.ComputeHash(f)).Replace("-", "").ToLower() + "  " + nom + e.Name); }
   public static string[] Sommes(string d) { var l = new List<string>(); Tous(d, "", l); l.Sort(StringComparer.Ordinal); return l.ToArray(); }
 }
@@ -92,6 +92,15 @@ foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
     $entete = if ($c.Nom -like '*luks1*') { 1MB } else { 16MB }; $avant = [Luks]::Brut($n, $c.P, 0, $entete)
     $r = OuvreLuks $c.P $c.Mdp $false; Verifie "$($c.Nom) : ouvert" ($r -and $code -eq 0) "$code $([Luks]::Erreur)"; if (-not $r) { continue }
     if (Test-Path "$src\sommes-$($c.P).txt") { Verifie "$($c.Nom) : contenu de Linux" (Pareils @([IO.File]::ReadAllLines("$src\sommes-$($c.P).txt")) @([Luks]::Sommes($r))) }
+    # Linux garde les attributs etendus dans un dossier qu'il cache
+    if (Test-Path "${r}attributs") {
+        Note "         dossier des attributs de Linux visible : $(Test-Path "${r}.reiserfs_priv")"
+        Essaie "$($c.Nom) : fichiers avec des attributs de Linux" {
+            [IO.File]::WriteAllBytes("${r}attributs\ecrit", (New-Object byte[] 70000)); [IO.File]::Move("${r}attributs\renomme", "${r}attributs\renomme2")
+            [IO.File]::WriteAllText("${r}attributs\tmp", 'neuf'); Move-Item "${r}attributs\tmp" "${r}attributs\remplace" -Force -ErrorAction Stop
+            [IO.File]::Delete("${r}attributs\supprime"); 1..3 | ForEach-Object { [IO.File]::WriteAllText("${r}attributs\nouveau$_", "$_") }
+        }
+    }
     $m = "$t\luks$($c.P)"; $null = New-Item -ItemType Directory $m, "${r}h" -Force
     Essaie "$($c.Nom) : operations au hasard" { Note "         $([Miroir]::Hasard("${r}h\", "$m\", 20 + $c.P, 250))" }
     $o = python -I "$here\liens.py" ecrit "${r}longs" 2>&1 | Out-String; Verifie "$($c.Nom) : liens de toutes les longueurs" ($LASTEXITCODE -eq 0) $o; python -I "$here\liens.py" liste "$src\liens.txt"
