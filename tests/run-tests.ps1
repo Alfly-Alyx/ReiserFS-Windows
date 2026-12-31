@@ -74,6 +74,13 @@ if ($Image) {
     }
     Remove-Item env:RFSD_TAILLE, env:RFSD_GROUPE
     if ($Vide) {
+        '[fichiers changes pendant leur deplacement]'
+        foreach ($n in 0..2) {
+            $env:RFSD_GROUPE = $n; if ($n -eq 0) { Remove-Item env:RFSD_GROUPE }
+            & "$Out\lecture.exe" -deplace $Vide $Fsck
+            if ($LASTEXITCODE) { $failed += "deplacements $n" }
+        }
+        Remove-Item env:RFSD_GROUPE
         '[nombreux]'
         & "$Out\lecture.exe" -nombreux $Vide $Fsck
         if ($LASTEXITCODE) { $failed += 'nombreux' }

@@ -308,6 +308,13 @@ long k_write(unsigned long DirId, unsigned long ObjectId, unsigned __int64 Offse
 
 /* Les recherches de blocs libres repartent du debut du disque. */
 void k_rewind(void) { TestVcb.NextFreeBlock = 0; }
+void k_next(unsigned long Block) { TestVcb.NextFreeBlock = Block; }
+/* Le fichier que la defragmentation est en train de deplacer, et ou elle en est */
+int k_moving(unsigned long *Object, unsigned long *Index)
+{
+    Object[0] = Optimize.DirId; Object[1] = Optimize.ObjectId; *Index = Optimize.Index;
+    return Optimize.Busy && !Optimize.Done;
+}
 
 unsigned long k_links(const unsigned long *Object)
 {
