@@ -11,6 +11,8 @@ function Journalise($cas, $x) {
     $null = Attends { (Journal).Count -gt 0 }; Start-Sleep 2; $j = Journal; $p = Peripherique $x
     Verifie "$cas : un seul evenement 55, au nom du volume" ($j.Count -eq 1 -and @($j[0].Properties | ForEach-Object Value) -contains $p) "$($j.Count) $p $($j | ForEach-Object { "[$($_.ProviderName) $(@($_.Properties | ForEach-Object Value) -join '|')]" })"
 }
+# Le retrait et le retour du support, que Windows attend pour poser sa question. Sous Windows Server, il ne la pose jamais.
+function Signaux { "$(([regex]::Matches([Etat]::Tous, 'd07433c1-')).Count) $(([regex]::Matches([Etat]::Tous, 'd07433c0-')).Count)" }
 Note '[abime] un volume sain'
 $r = Rattache $d; $x = $r.Substring(0, 2)
 $null = New-Item -ItemType Directory "${r}plein"
@@ -22,6 +24,7 @@ foreach ($j in 1..300) { $n = 150 + $j * 30; [IO.File]::WriteAllText("${r}bords\
 Start-Sleep 2
 $e = [Etat]::Volume($x); Verifie 'sain : FSCTL_IS_VOLUME_DIRTY repond 0' ($e -eq '0') $e
 Note "         sans droit d'ecriture : $x $([Etat]::SansDroit($x, 0x80)) / $([Etat]::SansDroit($x, 0)), C: $([Etat]::SansDroit('C:', 0x80)) / $([Etat]::SansDroit('C:', 0))"
+$null = [Etat]::Ecoute($x); $o = Lance "$outils\rfsdopt.exe" @('/ALERTNOW'); $k = $LASTEXITCODE; Start-Sleep 2; $s = Signaux; Verifie 'sain : rfsdopt /ALERT ne signale rien' ($k -eq 0 -and $s -eq '0 0') "$k $o $s"; [Etat]::Cesse()
 Verifie 'un dossier ou une place trop courte : refuses' ([Etat]::Dossier("${r}plein") -eq 87 -and [Etat]::Court($x) -eq 87) "$([Etat]::Dossier("${r}plein")) $([Etat]::Court($x))"
 $o = Lance 'fsutil.exe' @('dirty', 'query', $x); Note "         $o"
 Detache $d
@@ -45,15 +48,24 @@ Refuse 'plus rien ne s''ecrit' { [IO.File]::WriteAllText("${r}nouveau", 'x') }
 Verifie 'le reste se lit encore' ([IO.File]::ReadAllText("${r}bon") -eq 'bon')
 [Etat]::Lit("${r}plein"); Start-Sleep 3
 Verifie 'un seul evenement, sans repetition' ([Etat]::Recus -eq 1) ([Etat]::Tous)
+$s = Signaux; Verifie 'Windows est averti une fois : support retire, support revenu' ($s -eq '1 1') "$s $([Etat]::Tous)"
 [Etat]::Cesse()
 Journalise "feuille $position" $x
+# Le dommage est note sur le disque : au branchement suivant, Windows le sait sans signal
+Detache $d; $r = Rattache $d; $x = $r.Substring(0, 2)
+$e = [Etat]::Volume($x); Verifie 'rebranche : encore dit abime' ($e -eq '1') $e
+Verifie 'rebranche : se lit' ([IO.File]::ReadAllText("${r}bon") -eq 'bon')
+$e = [Etat]::Ecoute($x); [Etat]::Lit("${r}plein"); Start-Sleep 3; $s = Signaux; Verifie 'rebranche : aucun signal' ($s -eq '0 0') "$s $([Etat]::Tous)"
+$o = Lance "$outils\rfsdopt.exe" @('/ALERTNOW'); $k = $LASTEXITCODE; $null = Attends { (Signaux) -eq '1 1' }; Start-Sleep 1
+$s = Signaux; Verifie 'ouverture de session : un seul signal, a la demande' ($k -eq 0 -and $s -eq '1 1') "$k $o $s"; [Etat]::Cesse()
+Verifie 'apres le signal : le volume se lit toujours, meme lettre' ([IO.File]::ReadAllText("${r}bon") -eq 'bon')
 $o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk signale les erreurs' ($LASTEXITCODE -eq 3) "$LASTEXITCODE $o"
 $o = Lance 'cmd.exe' @('/c', "echo Yes| $outils\reiserfsck.exe --rebuild-tree --quiet $x"); Verifie 'reiserfsck --rebuild-tree, accepte a la main' ($LASTEXITCODE -le 1) "$LASTEXITCODE $o"
 $e = [Etat]::Volume($x); Verifie 'repare : plus signale, sans redemarrer' ($e -eq '0') $e
 Essaie 'repare : le volume s''ecrit' { [IO.File]::WriteAllText("${r}repare", 'x') }
 Detache $d
 Fsck $d 'apres la reconstruction'
-Verifie 'pas d''evenement de plus apres la reparation' ((Journal).Count -eq 1) (Journal).Count
+Verifie 'pas d''evenement de plus apres la reparation' ((Journal).Count -eq 2) (Journal).Count
 Start-Sleep 1; $depuis = Get-Date
 }
 

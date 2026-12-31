@@ -35,6 +35,8 @@ function Installe($cas) {
     Verifie "$cas : menu, sur les disques" ((Valeur "$menuDisque\command" '') -eq "$q %1" -and (Valeur $menuDisque 'MUIVerb') -like '*ReiserFS') "$(Valeur "$menuDisque\command" '')"
     Verifie "$cas : menu, sur Ce PC" ((Valeur "$menuPC\ReiserFS.Unlock\command" '') -eq $q -and (Valeur "$menuPC\ReiserFS.Unlock" 'Icon') -eq "$prog\Uninstall.exe,0") "$(Valeur "$menuPC\ReiserFS.Unlock\command" '')"
     Verifie "$cas : tache creee" (Get-ScheduledTask @tache -ErrorAction SilentlyContinue)
+    $a = Get-ScheduledTask -TaskPath $tache.TaskPath -TaskName 'Damage alert' -ErrorAction SilentlyContinue
+    Verifie "$cas : tache d'alerte a l'ouverture de session" ($a -and $a.Triggers[0].CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' -and $a.Actions[0].Arguments -eq '/ALERT') "$($a.Actions[0].Execute) $($a.Actions[0].Arguments)"
     # uraw.dll est celle de VolFormat : jamais la sans lui
     Verifie "$cas : pas d'uraw.dll a nous, ni de defrag.com" ((Test-Path "$sys32\uraw.dll") -eq [bool](Valeur "$desinst\VolFormat" 'DisplayVersion') -and -not (Test-Path "$sys32\defrag.com"))
     Verifie "$cas : cles des autres drivers" ((Valeur "$verifs\Autre" 'Library') -eq 'x' -and (Valeur "$formats\Autre" 'Library') -eq 'x')

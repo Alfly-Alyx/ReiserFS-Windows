@@ -82,7 +82,7 @@ function Essaie($quoi, $code) { try { & $code; Verifie $quoi $true } catch { Ver
 function Refuse($quoi, $code) { $m = try { & $code | Out-Null; '' } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })" }; Verifie $quoi ($m -ne '') 'accepte'; Note "         $m" }
 
 # Les etapes "abime", "autres", "chiffre" et "bitlocker" ne font que cela : tout ensemble depassent les 15 minutes de la machine
-if ($env:ETAPE -notin 'abime', 'autres', 'chiffre', 'arrachage', 'bitlocker', 'plein', 'luks', 'vitesse', 'coupe') {
+if ($env:ETAPE -notin 'abime', 'autres', 'chiffre', 'arrachage', 'bitlocker', 'plein', 'luks', 'vitesse', 'coupe', 'refus') {
 
 # Ce disque virtuel se dit interne : le traiter comme un disque USB, sauf la ou l'essai dit le contraire
 $null = New-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters' SyncOnClose -PropertyType DWord -Value 1 -Force
@@ -321,7 +321,7 @@ $n = 0
 foreach ($v in [regex]::Matches($nsi, '"\$\{VERIFS\}\\ReiserFS" "(Optimize\w+)" "([^"]*)"')) { Set-ItemProperty $cle $v.Groups[1].Value $v.Groups[2].Value.Replace('$INSTDIR', $prog); $n++ }
 Verifie 'inscription lue dans l''installateur' ($n -eq 5 -and $marques -like '65588:*') "$n $marques"
 
-if ($env:ETAPE -notin 'chiffre', 'arrachage', 'bitlocker', 'plein', 'luks', 'vitesse', 'coupe') {
+if ($env:ETAPE -notin 'chiffre', 'arrachage', 'bitlocker', 'plein', 'luks', 'vitesse', 'coupe', 'refus') {
 $r = Rattache $d; $x = $r.Substring(0, 2)
 $o = Lance 'chkdsk.exe' @($x); Verifie 'chkdsk' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
 $o = Lance 'chkdsk.exe' @($x, '/F', '/X'); Verifie 'chkdsk /F /X : volume sain' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
@@ -346,3 +346,4 @@ if ($env:ETAPE -in 'bitlocker', 'plein') { . "$here\bitlocker.ps1" }
 if ($env:ETAPE -eq 'luks') { . "$here\luks.ps1" }
 if ($env:ETAPE -eq 'vitesse') { . "$here\vitesse.ps1" }
 if ($env:ETAPE -eq 'coupe') { . "$here\coupe.ps1" }
+if ($env:ETAPE -eq 'refus') { . "$here\refus.ps1" }

@@ -1,0 +1,66 @@
+# Un disque qui refuse des ecritures : un VHD qui grandit, sur un volume plein. Rien ne doit se perdre en silence.
+# Lance par ecriture.ps1. ASCII seulement.
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Collections.Generic;
+public static class Perte {
+  public static SortedDictionary<string, string> Dit = new SortedDictionary<string, string>();   // ce que le programme a appris : "" si tout allait bien
+  static byte[] Contenu(string n) { int g = 17; foreach (char c in n) g = g * 31 + c; var r = new Random(g); var b = new byte[n[0] == 'p' ? 3000 : 3000000 + r.Next(90000)]; r.NextBytes(b); return b; }
+  static string Message(Exception e) { return e.HResult.ToString("x") + " " + e.Message; }
+  // g : gros, comme une copie ; v : gros, puis FlushFileBuffers ; p : petit
+  public static void Ecrit(string d, string n) { var b = Contenu(n); string m = "";
+    try { using (var f = new FileStream(d + n, FileMode.Create, FileAccess.Write, FileShare.Read, 1)) { for (int k = 0; k < b.Length; k += 65536) f.Write(b, k, Math.Min(65536, b.Length - k)); if (n[0] == 'v') f.Flush(true); } } catch (Exception e) { m = Message(e); } Dit[n] = m; }
+  public static string Vide(string d) { try { using (var f = new FileStream(d, FileMode.Open, FileAccess.ReadWrite)) f.Flush(true); return ""; } catch (Exception e) { return Message(e); } }
+  // Les fichiers que le programme croit bons et qui ne le sont pas
+  public static List<string> Faux(string d) { var l = new List<string>(); foreach (var p in Dit) { if (p.Value != "") continue; bool bon = false; try { var a = File.ReadAllBytes(d + p.Key); var b = Contenu(p.Key); bon = a.Length == b.Length; for (int k = 0; bon && k < b.Length; k++) bon = a[k] == b[k]; } catch (IOException) { } if (!bon) l.Add(p.Key); } return l; }
+}
+'@
+$cle = 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters'
+$null = @("create vdisk file=$t\hote.vhdx maximum=600 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=H') | diskpart.exe
+function Bourre { $f = [IO.File]::Create('H:\bourre'); $n = (New-Object IO.DriveInfo 'H').AvailableFreeSpace; try { $f.SetLength($n - ($n % 65536)) } catch { Note "         $_" }; $f.Dispose(); Note "         reste sur l'hote : $((New-Object IO.DriveInfo 'H').AvailableFreeSpace)" }
+function Evenements { @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $script:depuis } -ErrorAction SilentlyContinue | Where-Object { $_.Id -in 50, 26, 140, 57, 137 }) }
+function Dit($e) { "$($e.ProviderName) $($e.Id) : $(@($e.Properties | ForEach-Object { if ($_.Value -is [string]) { $_.Value } }) -join ' | ')" }
+foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, journal', 'USB, journal') {
+    $mode, $quoi = $cas -split ', '; Note "[refus] $cas"
+    Remove-Item H:\bourre, H:\petit.vhd* -ErrorAction SilentlyContinue
+    if ($mode -eq 'NTFS') {
+        $d = 'H:\petit.vhdx'
+        $null = @("create vdisk file=$d maximum=200 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign') | diskpart.exe
+    } else {
+        $null = New-ItemProperty $cle SyncOnClose -PropertyType DWord -Value ([int]($mode -eq 'USB')) -Force
+        $d = 'H:\petit.vhd'
+        python -I "$here\disque.py" "$t\ecrit.img" "$t\fixe.vhd" gpt
+        Note "         $(python -I "$here\dynamique.py" "$t\fixe.vhd" $d $(if ($quoi -eq 'journal') { '4-34', 'sauf' } else { '0-40' }))"
+        $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite
+    }
+    $r = "$(Lettre $d):\"; $x = $r.Substring(0, 2); Bourre
+    $depuis = Get-Date; [Perte]::Dit.Clear(); Start-Sleep 1
+    if ($quoi -eq 'contenu') { foreach ($i in 1..8) { [Perte]::Ecrit($r, "g$i"); [Perte]::Ecrit($r, "v$i"); [Perte]::Ecrit($r, "p$i") } }
+    else { foreach ($i in 1..1500) { [Perte]::Ecrit($r, "p$i"); if ([Perte]::Dit["p$i"]) { break }; if ($i % 50 -eq 0) { Start-Sleep -Milliseconds 1200 } } }
+    Start-Sleep 25
+    $refus = @([Perte]::Dit.GetEnumerator() | Where-Object Value); $v = @([Perte]::Dit.GetEnumerator() | Where-Object { -not $_.Value })
+    Note "         $([Perte]::Dit.Count) fichiers, $($refus.Count) erreurs dites au programme : $(@($refus | Select-Object -First 12 | ForEach-Object Key) -join ' ')"
+    @($refus | ForEach-Object Value | Sort-Object -Unique) | Select-Object -First 4 | ForEach-Object { Note "           $_" }
+    if ($quoi -eq 'journal') { Verifie "$cas : FlushFileBuffers rend l'erreur" ([Perte]::Vide("${r}p1") -ne ''); Refuse "$cas : plus rien ne s'ecrit" { [IO.File]::WriteAllText("${r}encore", 'x') } }
+    $e = Evenements; $dit = @($e | ForEach-Object { Dit $_ })
+    $dit | Group-Object | Select-Object -First 25 | ForEach-Object { Note "           $($_.Count) x $($_.Name)" }
+    Detache $d; Start-Sleep 2; $dit += @(Evenements | ForEach-Object { Dit $_ })
+    Remove-Item H:\bourre
+    if ($mode -eq 'NTFS') { $null = Mount-DiskImage $d -StorageType VHDX -Access ReadWrite } else { $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite }
+    $r = "$(Lettre $d):\"
+    $faux = [Perte]::Faux($r); Note "         $($faux.Count) fichiers abimes que le programme croit bons : $($faux -join ' ')"
+    $muets = @($faux | Where-Object { $n = $_; -not ($dit | Where-Object { $_ -match "[\\/]$n( |$)" }) })
+    if ($mode -ne 'NTFS') {
+        Verifie "$cas : le disque a bien refuse des ecritures" ($refus.Count + $faux.Count -gt 0)
+        Verifie "$cas : FlushFileBuffers n'a jamais menti" (-not ($faux | Where-Object { $_ -like 'v*' })) "$faux"
+        if ($mode -eq 'USB' -and $quoi -eq 'contenu') { Verifie "$cas : l'erreur est rendue au programme" ($faux.Count -eq 0) "$faux" }
+        # Un journal perdu est dit une fois, au nom du volume
+        $volume = @($dit | Where-Object { $_ -match 'rfsd 50 : .*\\Device\\HarddiskVolume\d+( |$)' }).Count
+        Verifie "$cas : aucune perte en silence" ($muets.Count -eq 0 -or $volume -gt 0) "$muets"
+        if ($quoi -eq 'journal') { Verifie "$cas : evenement 50 au nom du volume" ($volume -gt 0) "$dit" }
+        $x = $r.Substring(0, 2); $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$cas : reiserfsck apres un nouveau branchement" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
+        Essaie "$cas : le volume s'ecrit de nouveau" { [IO.File]::WriteAllText("${r}apres", 'x') }
+    } else { Note "         NTFS : $($muets.Count) sans evenement a leur nom : $($muets -join ' ')" }
+    Detache $d
+}
+Remove-ItemProperty $cle SyncOnClose
+Dismount-DiskImage "$t\hote.vhdx" | Out-Null
