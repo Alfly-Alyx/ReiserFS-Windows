@@ -29,6 +29,9 @@ RfsdAskVolume (IN PRFSD_IRP_CONTEXT IrpContext, IN ULONG Code);
 #if RFSD_JOURNAL_WRITE
 static NTSTATUS
 RfsdKeepInPlace (IN PRFSD_IRP_CONTEXT IrpContext);
+
+static NTSTATUS
+RfsdTellPlaces (IN PRFSD_IRP_CONTEXT IrpContext);
 #endif
 
 #ifdef ALLOC_PRAGMA
@@ -44,6 +47,7 @@ RfsdKeepInPlace (IN PRFSD_IRP_CONTEXT IrpContext);
 #pragma alloc_text(PAGE, RfsdAskVolume)
 #if RFSD_JOURNAL_WRITE
 #pragma alloc_text(PAGE, RfsdKeepInPlace)
+#pragma alloc_text(PAGE, RfsdTellPlaces)
 #endif
 #pragma alloc_text(PAGE, RfsdUserFsRequest)
 #pragma alloc_text(PAGE, RfsdIsMediaWriteProtected)
@@ -702,6 +706,10 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         Status = RfsdKeepInPlace(IrpContext);
         break;
 
+    case FSCTL_GET_RETRIEVAL_POINTERS:
+        Status = RfsdTellPlaces(IrpContext);
+        break;
+
     case FSCTL_RFSD_OPTIMIZE:
         Status = RfsdOptimize(IrpContext);
         break;
@@ -738,6 +746,116 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         RfsdCompleteIrpContext(IrpContext,  Status);
     }
     
+    return Status;
+}
+
+/*
+ * Where a file is on the disk.  BitLocker asks it for its own files before it decrypts a volume, and
+ * writes there by itself.  Without BitLocker nobody needs it: the answer would only invite programs
+ * to move blocks, which is refused.
+ */
+static NTSTATUS
+RfsdTellPlaces (IN PRFSD_IRP_CONTEXT IrpContext)
+{
+    PIRP                        Irp = IrpContext->Irp;
+    PIO_STACK_LOCATION          IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PRFSD_VCB                   Vcb = (PRFSD_VCB) IrpContext->DeviceObject->DeviceExtension;
+    PRFSD_FCB                   Fcb = (PRFSD_FCB) IrpSp->FileObject->FsContext;
+    PVOID                       Input = IrpSp->Parameters.FileSystemControl.Type3InputBuffer;
+    PRETRIEVAL_POINTERS_BUFFER  Out = Irp->UserBuffer;
+    ULONG                       Length = IrpSp->Parameters.FileSystemControl.OutputBufferLength;
+    ULONG                       Room, Used = 0, Count = 0, i;
+    LONGLONG                    First, Total, Vcn, Lcn, Last = 0;
+    PRFSD_BDL                   Bdl = NULL;
+    NTSTATUS                    Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    if (IrpContext->DeviceObject == RfsdGlobal->DeviceObject || !Vcb->FveCount) {
+        Status = STATUS_INVALID_DEVICE_REQUEST;
+        goto errorout;
+    }
+    if (!Fcb || Fcb->Identifier.Type != RFSDFCB || IsDirectory(Fcb) || !Input || !Out ||
+        IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(STARTING_VCN_INPUT_BUFFER) ||
+        IoGetRequestorProcess(Irp) != PsGetCurrentProcess()) {
+        Status = STATUS_INVALID_PARAMETER;
+        goto errorout;
+    }
+    if (Length < sizeof(RETRIEVAL_POINTERS_BUFFER)) {
+        Status = STATUS_BUFFER_TOO_SMALL;
+        goto errorout;
+    }
+    Room = (Length - FIELD_OFFSET(RETRIEVAL_POINTERS_BUFFER, Extents)) / sizeof(Out->Extents[0]);
+
+    __try {
+        if (Irp->RequestorMode != KernelMode) {
+            ProbeForRead(Input, sizeof(First), sizeof(UCHAR));
+            ProbeForWrite(Out, Length, sizeof(UCHAR));
+        }
+        RtlCopyMemory(&First, Input, sizeof(First));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Status = GetExceptionCode();
+        goto errorout;
+    }
+
+    // What still waits in the cache has no place yet
+    ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+    if (!IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
+        Status = RfsdFlushFile(Fcb);
+    }
+    if (NT_SUCCESS(Status)) {
+        ExAcquireSharedStarveExclusive(&Vcb->TreeResource, TRUE);
+        Status = RfsdBuildBDL2(Vcb, &Fcb->RfsdMcb->Key, Fcb->Inode, 0, Fcb->Inode->i_size, &Count, &Bdl);
+        ExReleaseResourceLite(&Vcb->TreeResource);
+    }
+    ExReleaseResourceLite(&Fcb->MainResource);
+    if (!NT_SUCCESS(Status)) {
+        goto errorout;
+    }
+
+    // Whole blocks only: a tail is inside the tree, and has no place of its own
+    for (i = 0; i < Count && (Bdl[i].Lba == 0 || Bdl[i].Lba % Vcb->BlockSize == 0); i++);
+    Count = i;
+    Total = Count ? (LONGLONG) (Bdl[Count - 1].Offset / Vcb->BlockSize) + 1 : 0;
+    if (First < 0 || First >= Total) {
+        Status = STATUS_END_OF_FILE;
+        goto errorout;
+    }
+
+    __try {
+        for (i = 0; i < Count; i++) {
+            Vcn = Bdl[i].Offset / Vcb->BlockSize;
+            Lcn = Bdl[i].Lba ? (LONGLONG) (Bdl[i].Lba / Vcb->BlockSize) : -1;
+            if (Vcn < First) {
+                continue;
+            }
+            if (Used == 0) {
+                Out->StartingVcn.QuadPart = Vcn;
+            } else if (Lcn == Last) {
+                Out->Extents[Used - 1].NextVcn.QuadPart = Vcn + 1;      // Goes on
+                Last = Lcn == -1 ? -1 : Lcn + 1;
+                continue;
+            } else if (Used == Room) {
+                Status = STATUS_BUFFER_OVERFLOW;
+                break;
+            }
+            Out->Extents[Used].NextVcn.QuadPart = Vcn + 1;
+            Out->Extents[Used].Lcn.QuadPart = Lcn;
+            Last = Lcn == -1 ? -1 : Lcn + 1;
+            Used++;
+        }
+        Out->ExtentCount = Used;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Status = GetExceptionCode();
+        goto errorout;
+    }
+    Irp->IoStatus.Information = FIELD_OFFSET(RETRIEVAL_POINTERS_BUFFER, Extents) + Used * sizeof(Out->Extents[0]);
+
+errorout:
+    if (Bdl) {
+        ExFreePool(Bdl);
+    }
+    RfsdCompleteIrpContext(IrpContext, Status);
     return Status;
 }
 
