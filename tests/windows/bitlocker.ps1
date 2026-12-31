@@ -107,6 +107,10 @@ if ($s -like 'FullyEncrypted*') {
     }
     $c = Ferme; $null = Ouvre $x; Verifie 'formate par la DLL : verrouille, deverrouille, relu' ($c -eq 0 -and [IO.File]::ReadAllText("${r}apres") -eq 'x') $c
     $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie 'formate par la DLL : reiserfsck' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
+    # BitLocker range ses zones a des places fixes de la partition : la taille ne change pas, et rien n'est touche
+    . "$here\taille-dedans.ps1"; $c = Chiffrement; $p = (Get-Partition -DriveLetter V).Size; $m = Mesures; Verifie 'BitLocker : tailles annoncees' ($code -eq 0) "$code $m"
+    foreach ($q in ":$($m[1])", ':MAX', ':200') { Commande $q; Verifie "BitLocker : /SIZE$q refuse" ($code -eq 4) $code }
+    Verifie 'BitLocker : rien n''a change' ((Get-Partition -DriveLetter V).Size -eq $p -and (Chiffrement) -eq $c -and [IO.File]::ReadAllText("${r}apres") -eq 'x' -and (Mesures)[0] -eq $m[0]); $c = Reserves; Verifie 'BitLocker : zones toujours reservees' ($c -like '50 sur 50*') $c
     # Le formatage de Windows retire BitLocker lui-meme, par format.com comme par FormatEx de fmifs.dll : pour comparer
     $null = Lance 'python' @('-I', "$here\direct.py", "\??\$x", 'FAT32'); Start-Sleep 3; Note "         apres fmifs : $([Vol]::Systeme($r)), $(Chiffrement)"
     $null = Lance 'format.com' @($x, '/FS:FAT32', '/Q', '/Y'); Start-Sleep 3; Note "         apres format.com : $([Vol]::Systeme($r)), $(Chiffrement)"

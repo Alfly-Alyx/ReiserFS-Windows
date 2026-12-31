@@ -61,7 +61,12 @@ if ($env:ETAPE -eq 'arrachage') {
     if ($a) { Kd @('.reload /f rfsd.sys', '.echo DEBUT', "!object $a", "!devobj $a", "!obtrace $a") 100 | Resume | ForEach-Object { Note "           $_" } }
     }
 }
-if ($env:ETAPE -eq 'chiffre') { Parcours 'coffre en fichier' $hc }
+if ($env:ETAPE -eq 'chiffre') {
+    Parcours 'coffre en fichier' $hc
+    . "$here\taille-dedans.ps1"; $null = Ouvre $hc; $s = [Vol]::Systeme($r); if ($s -notlike '*RFSD*') { Verifie 'coffre : ReiserFS pour changer la taille' $false $s }
+    else { Dedans 'VeraCrypt' '' { $null = Ferme; $null = Ouvre $hc; $null = [Vol]::Systeme($r) } }
+    $null = Ferme
+}
 
 # Une partition chiffree a le meme contenu qu'un coffre en fichier de la meme taille
 $d = "$t\chiffre.vhd"; python -I "$here\disque.py" "$t\vide.hc" $d gpt 0 windows

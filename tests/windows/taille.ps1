@@ -55,4 +55,15 @@ Note '[taille] volume a reparer'
 # s_fs_state : reiserfsck a ete arrete pendant une reparation
 $o = python -I "$here\etat-fs.py" "\\.\$x" 1; Verifie 'volume marque a reparer' ($LASTEXITCODE -eq 0) $o; Attend
 $v = [Proto]::Volume($x); $p = Partition; Taille ':700'; Verifie 'a reparer : refuse' ($code -in 5, 8) $code; Verifie 'a reparer : rien ne change' ([Proto]::Volume($x) -eq $v -and (Partition) -eq $p)
+
+Note '[taille] retreci par Windows sans le driver, puis partition rendue a sa taille'
+Fabrique 'gpt' 400; Note "         $([Proto]::Remplit($r, 10, 50))"; $v = [Proto]::Volume($x); Dismount-DiskImage $f | Out-Null; Start-Sleep 1
+$o = Lance 'sc.exe' @('stop', 'rfsd'); Note "         $((Get-Service rfsd).Status)"; $null = Diskpart "select vdisk file=$f", 'attach vdisk'; Start-Sleep 4; $n = (Get-DiskImage $f).Number
+Note "         systeme : $([Vol]::Systeme($r))"
+$null = Diskpart 'select volume V', 'shrink desired=120'; $p = Partition; Verifie 'sans le driver, Windows raccourcit la partition' ($p -eq 280) $p
+Dismount-DiskImage $f | Out-Null; Start-Sleep 1; $o = Lance 'sc.exe' @('start', 'rfsd'); $null = Diskpart "select vdisk file=$f", 'attach vdisk'; Start-Sleep 4; $n = (Get-DiskImage $f).Number
+$s = [Vol]::Systeme($r); Note "         vu par le driver : $s, $([Proto]::Longueur($x) / 1MB) Mo"; try { [IO.File]::WriteAllText("${r}trop", 'x'); $c = 'ecriture acceptee' } catch { $c = "$($_.Exception.InnerException.Message)" }; Note "         $c"; Verifie 'raccourci : le driver n''ecrit pas' ($c -ne 'ecriture acceptee') $c
+Taille ':280'; Verifie 'raccourci : la commande refuse' ($code -ne 0) $code
+$k = [Proto]::Partition($n, $num, 120MB); Start-Sleep 1; Verifie 'partition rendue a sa taille' ($k -eq 0 -and (Partition) -eq 400) "$k $(Partition)"
+Rebranche; Tout 'recupere' 400; Taille ':450'; Verifie 'recupere : change encore de taille' ($code -eq 0) $code; Tout 'recupere, agrandi' 450
 Dismount-DiskImage $f | Out-Null; Remove-Item $f

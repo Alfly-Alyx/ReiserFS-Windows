@@ -123,6 +123,8 @@ foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
     $s = Pareil "${r}h\" "$m\"; Verifie "$($c.Nom) : le reste est intact" ($s -eq '') $s
     $x = $r.Substring(0, 2); $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$($c.Nom) : reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
     $o = python -I "$here\liens.py" relit "${r}longs" 2>&1 | Out-String; Verifie "$($c.Nom) : ces liens apres l'arrachage" ($LASTEXITCODE -eq 0) $o
+    # Les volumes pairs restent au plus petit : Linux doit les lire ainsi
+    . "$here\taille-dedans.ps1"; Dedans "$($c.Nom)" $(if ($c.P % 2) { '' } else { 'petit' }) { $null = [Luks]::Ferme($nom, $false); $script:r = OuvreLuks $c.P $c.Mdp $false; $script:x = $script:r.Substring(0, 2) }
     # Ce que Linux doit retrouver
     [IO.File]::WriteAllLines("$src\windows-$($c.P).txt", [Luks]::Sommes($r), (New-Object Text.UTF8Encoding $false))
     $k = [Luks]::Ferme($nom, $false); Verifie "$($c.Nom) : verrouille" ($k -eq 0) "$k $([Luks]::Erreur)"

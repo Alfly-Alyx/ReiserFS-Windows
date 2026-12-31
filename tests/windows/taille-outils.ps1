@@ -1,7 +1,7 @@
 # Changer la taille d'un volume ReiserFS monte : commun aux essais taille*.ps1. ASCII seulement.
 $outils = "$t\outils"; if (-not (Test-Path "$outils\mkreiserfs.exe")) { & "$root\outils\windows\build.ps1" -Out $outils | Out-Null }
 $x = 'V:'; $r = 'V:\'; $dp = "$t\dp.txt"
-Add-Type -TypeDefinition @"
+Add-Type -TypeDefinition @'
 using System; using System.IO; using System.Text; using System.Threading; using System.Collections.Generic; using System.Security.Cryptography; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
 public static class Proto {
   [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
@@ -39,7 +39,7 @@ public static class Proto {
   public static void Travaille(string d) { arret = false; Tours = 0; Erreur = ""; autre = new Thread(() => { try { for (int k = 0; !arret; k++) { var b = Octets(k, 1 + k * 7919 % 400000); string n = d + "travail" + k % 25; File.WriteAllBytes(n, b); if (Somme(File.ReadAllBytes(n)) != Somme(b)) { Erreur = "relu faux : " + n; return; } if (k % 3 == 0) File.Delete(n); Tours++; } } catch (Exception e) { Erreur = e.Message; } }); autre.Start(); }
   public static string Cesse(string d) { arret = true; autre.Join(20000); for (int k = 0; k < 25; k++) try { File.Delete(d + "travail" + k); } catch { } return Erreur; }
 }
-"@
+'@
 function Diskpart($lignes) { [IO.File]::WriteAllText($dp, ($lignes -join "`r`n") + "`r`n"); Lance 'diskpart.exe' @('/s', $dp) }
 function Attend { for ($i = 0; $i -lt 20 -and [Vol]::Systeme($r) -notlike '*RFSD*'; $i++) { Start-Sleep -Milliseconds 500 } }
 function Fsck { $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); if ($LASTEXITCODE) { "$LASTEXITCODE $((("$o" -split '[\r\n]+') | Where-Object { $_ -match 'vpf|bad|Zero|corrupt|rror' } | Select-Object -First 5) -join ' / ')" } else { '' } }
