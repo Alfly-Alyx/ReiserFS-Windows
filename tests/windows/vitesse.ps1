@@ -32,6 +32,22 @@ public static class Vit {
   // Blocs de 4 Kio au hasard, un a la fois, sans le cache de Windows : par seconde
   public static double Hasard(string r, bool ecrit, int ms) { using (var h = Ouvre(r + "gros", 0x20000000)) { long t = new FileInfo(r + "gros").Length / 4096, p; int n = 0, k; var a = new Random(3); var s = Stopwatch.StartNew(); while (s.ElapsedMilliseconds < ms) { SetFilePointerEx(h, (long)(a.NextDouble() * t) * 4096, out p, 0); if (!(ecrit ? WriteFile(h, tampon, 4096, out k, IntPtr.Zero) : ReadFile(h, tampon, 4096, out k, IntPtr.Zero))) Faux("hasard"); n++; } if (ecrit) FlushFileBuffers(h); return n / s.Elapsed.TotalSeconds; } }
   static long Ecrits(string disque) { return BitConverter.ToInt64(Demande(disque, 0x70020, null, 88), 8); }
+  // Ecritures recues par le disque, et combien etaient en route a la fois : 1 au plus si elles passent une par une
+  public static string Route(string r, string v, string disque, int combien) { var a = Demande(disque, 0x70020, null, 88); Directory.CreateDirectory(r + "route"); var s = Stopwatch.StartNew();
+    for (int i = 0; i < combien; i++) using (var f = new FileStream(r + "route\\f" + i, FileMode.Create, FileAccess.Write, FileShare.None, 1)) f.Write(mega, i, 16384);
+    double cree = s.Elapsed.TotalSeconds; Vide(v); double t = s.Elapsed.TotalSeconds; var b = Demande(disque, 0x70020, null, 88);
+    return combien + " fichiers : crees en " + cree.ToString("f2") + " s, vides en " + (t - cree).ToString("f2") + " s ; " + (BitConverter.ToInt32(b, 44) - BitConverter.ToInt32(a, 44)) + " ecritures, " + ((BitConverter.ToInt64(b, 8) - BitConverter.ToInt64(a, 8)) >> 10) + " Kio, en route en moyenne " + ((BitConverter.ToInt64(b, 24) - BitConverter.ToInt64(a, 24)) / 1e7 / t).ToString("f2"); }
+  // Le nom est-il dans les 100 premiers Mio du disque lui-meme, lu sans aucun cache ?
+  static bool Present(string disque, string nom) { var c = new List<byte[]> { System.Text.Encoding.ASCII.GetBytes(nom), System.Text.Encoding.Unicode.GetBytes(nom) }; int n;
+    using (var h = Ouvre(disque, 0x20000000)) for (int i = 0; i < 100; i++) { if (!ReadFile(h, tampon, 1 << 20, out n, IntPtr.Zero)) Faux("disque"); var z = new byte[n]; Marshal.Copy(tampon, z, 0, n);
+      foreach (var m in c) for (int k = Array.IndexOf(z, m[0]); k >= 0 && k <= n - m.Length; k = Array.IndexOf(z, m[0], k + 1)) { int j = 1; while (j < m.Length && z[k + j] == m[j]) j++; if (j == m.Length) return true; } }
+    return false; }
+  // Un fichier cree et pas encore ferme : son nom est-il deja sur le disque ?
+  static int numero = 10000;                 // Un formatage rapide laisse les anciens noms sur le disque
+  public static string Ouvert(string r, string disque, bool contenu) { string nom = "NOM" + ++numero, dit = ""; System.Threading.Thread.Sleep(2500);
+    using (var f = new FileStream(r + nom, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1)) { if (contenu) f.Write(mega, 0, 16384); var s = Stopwatch.StartNew();
+      foreach (int ms in new[] { 0, 400, 1000, 3000, 8000 }) { int w = ms - (int)s.ElapsedMilliseconds; if (w > 0) System.Threading.Thread.Sleep(w); long d = s.ElapsedMilliseconds; bool p = Present(disque, nom); dit += d + " ms " + (p ? "oui" : "non") + ", "; if (p) break; } }
+    return dit + "ferme " + (Present(disque, nom) ? "oui" : "non"); }
   // Ce que le disque a recu quand un fichier de 1 Mio vient d'etre ferme, puis cinq secondes apres
   public static string Fermeture(string r, string disque) { System.Threading.Thread.Sleep(3000); long a = Ecrits(disque); using (var f = new FileStream(r + "ferme", FileMode.Create, FileAccess.Write, FileShare.None, 1)) for (int i = 0; i < 256; i++) f.Write(mega, i * 4096, 4096); long b = Ecrits(disque); System.Threading.Thread.Sleep(5000); long c = Ecrits(disque); return ((b - a) >> 10) + " Kio a la fermeture, " + ((c - a) >> 10) + " Kio apres 5 s"; }
 }
@@ -42,14 +58,22 @@ $f = "$t\vitesse.vhd"; $x = 'V:'; $r = 'V:\'; $v = '\\.\V:'
 $o = Lance 'diskpart.exe' @('/s', "$t\dp.txt"); if ($LASTEXITCODE) { $o }
 $q = Get-DiskImage $f | Get-Disk; $dis = "\\.\PhysicalDrive$($q.Number)"
 Note "         disque virtuel VHD fixe de 1500 Mo, bus $($q.BusType), sur le disque $((Get-Partition -DriveLetter $env:SystemDrive[0] | Get-Disk).FriendlyName) ; antivirus actif : $((Get-MpComputerStatus -ErrorAction SilentlyContinue).RealTimeProtectionEnabled)"
-$gros = 256; $petits = 1000; $mesures = @{}
+$gros = 256; $mesures = @{}
 function Garde($cle, $x) { if (-not $mesures.ContainsKey($cle)) { $mesures[$cle] = New-Object Collections.ArrayList }; $null = $mesures[$cle].Add($x) }
+Note '[un fichier cree, pas encore ferme : son nom est-il sur le disque ?]'
+[Vit]::Retirable($dis, $true); Note "         $([Vit]::Reglage($dis))"
+foreach ($fs in 'FAT32', 'exFAT', 'ReiserFS') {
+    if ($fs -eq 'ReiserFS') { $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x) } else { $o = Lance 'format.com' @($x, "/FS:$fs", '/Q', '/Y') }
+    [Vit]::Remonte($v)
+    foreach ($c in $false, $true) { foreach ($i in 1..3) { Note "         OUVERT $fs $(if ($c) { 'avec contenu' } else { 'vide' }) : $([Vit]::Ouvert($r, $dis, $c))" } }
+}
 $fin = (Get-Date).AddSeconds(420)
 for ($tour = 1; $tour -le 3 -and (Get-Date) -lt $fin; $tour++) {
     foreach ($mode in 'interne', 'USB') {
         try { [Vit]::Retirable($dis, $mode -eq 'USB') } catch { Note "         reglage refuse : $_" }
         Note "[tour $tour, $mode] $([Vit]::Reglage($dis)) ; disque seul en lecture $([int][Vit]::DisqueLit($dis, 256)) Mo/s"
-        foreach ($fs in 'ReiserFS', 'NTFS', 'FAT32', 'exFAT') {
+        $petits = if ($mode -eq 'USB') { 500 } else { 1000 }
+        foreach ($fs in 'ReiserFS', 'NTFS', 'FAT32') {
             if ($fs -eq 'ReiserFS') { $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x) } else { $o = Lance 'format.com' @($x, "/FS:$fs", '/Q', '/Y') }
             $s = [Vol]::Systeme($r); if ($tour -eq 1) { Verifie "$mode : formate en $fs" ($LASTEXITCODE -eq 0 -and ($s -eq $fs -or ($fs -eq 'ReiserFS' -and $s -like '*RFSD*'))) "$LASTEXITCODE $s $o" }
             try {
@@ -58,6 +82,7 @@ for ($tour = 1; $tour -le 3 -and (Get-Date) -lt $fin; $tour++) {
                 $m['ecrit gros Mo/s'] = [Vit]::EcritGros($r, $gros); [Vit]::Remonte($v); $m['lit gros Mo/s'] = [Vit]::LitGros($r); [Vit]::Remonte($v)
                 $m['lit 4K /s'] = [Vit]::Hasard($r, $false, 1500); $m['ecrit 4K /s'] = [Vit]::Hasard($r, $true, 1500)
                 $m['cree petits /s'] = [Vit]::EcritPetits($r, $v, $petits); [Vit]::Remonte($v); $m['lit petits /s'] = [Vit]::LitPetits($r, $petits); $m['efface petits /s'] = [Vit]::EffacePetits($r, $v, $petits)
+                if ($mode -eq 'interne') { [Vit]::Remonte($v); Note "         ROUTE $fs : $([Vit]::Route($r, $v, $dis, 1000))" }
                 foreach ($c in $m.Keys) { Garde "$k$c" $m[$c] }
                 Note "         $fs : $(($m.Keys | ForEach-Object { "$_ $([int]$m[$_])" }) -join ' ; ')"
             } catch { Verifie "$mode, $fs, tour $tour" $false "$(if ($_.Exception.InnerException) { $_.Exception.InnerException.Message } else { $_ })" }
