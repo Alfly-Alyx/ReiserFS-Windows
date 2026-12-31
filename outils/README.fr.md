@@ -93,7 +93,7 @@ Un disque formaté en ReiserFS sous Linux après avoir quitté un RAID peut gard
 - Pour rétrécir, les fichiers de la fin sont copiés plus haut, à travers le journal, avant que le volume change. La partition ne change qu'ensuite. Pour agrandir, c'est l'inverse.
 - Si le disque est débranché ou si le courant est coupé pendant ce temps, le volume a son ancienne taille ou la nouvelle, avec tous ses fichiers. Refaire la même commande finit le travail.
 - Seule la fin de la partition bouge. La place libre doit donc être juste après elle. Une partition logique d'un disque MBR et un disque dynamique sont refusés.
-- **BitLocker** : refusé, rien ne change. BitLocker garde ses propres zones à des places fixes de la partition.
+- **BitLocker** : refusé, rien ne change. BitLocker garde ses propres zones à des places fixes de la partition, et ce qui est écrit dans une place ajoutée par un autre programme que Windows reste en clair sur le disque.
 - **VeraCrypt, LUKS et LVM** : seul le volume ReiserFS change, à l'intérieur. Le coffre, la partition ou le volume logique qui le contient garde sa taille.
 - La Gestion des disques, `diskpart` et `Resize-Partition` refusent ReiserFS, comme ils refusent FAT32 : ils ne demandent rien au driver.
 

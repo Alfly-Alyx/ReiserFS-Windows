@@ -2534,6 +2534,10 @@ RfsdResize (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, IN PFILE_OBJECT Fi
     if (Vcb->ShrinkTo && Vcb->ShrinkFile != FileObject) {
         return STATUS_DEVICE_BUSY;
     }
+    // BitLocker keeps its places in the partition, and leaves in clear what is written in added room
+    if (Vcb->FveCount > 0) {
+        return STATUS_NOT_SUPPORTED;
+    }
     Status = RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &Length, &Size);
     if (!NT_SUCCESS(Status)) {
         return Status;
