@@ -39,6 +39,8 @@ Fuit 'TRIM' 12 { $null = & "$outils\rfsdopt.exe" $x /L; if ($LASTEXITCODE -notin
 $petit = (Tailles)[1]
 Fuit 'changement de taille' 10 { foreach ($k in ($petit + 15), 300) { $null = & "$outils\rfsdopt.exe" $x "/SIZE:$k"; if ($LASTEXITCODE) { return "code $LASTEXITCODE" } } } 2
 Fuit 'retrecissement abandonne' 10 { $null = & "$outils\rfsdopt.exe" $x /SIZE:20; $k = Start-Process "$outils\rfsdopt.exe" "$x /SIZE:$($petit + 15)" -PassThru -WindowStyle Hidden; Start-Sleep -Milliseconds 60; if (-not $k.HasExited) { $k.Kill() }; $k.WaitForExit(); $null = & "$outils\rfsdopt.exe" $x /SIZE:300; if ($LASTEXITCODE) { "code $LASTEXITCODE" } } 2
+$env:PYTHONIOENCODING = 'utf-8'; $o = Lance 'python.exe' @('-I', "$root\tests\fuites_outils.py", $outils, $x, ($petit + 15), 300); $rendu = $LASTEXITCODE
+$o -split '[\r\n]+' | Where-Object { $_ -match '^  (ok|ECHEC) |Error|reste' } | ForEach-Object { Note "       $_" }; Verifie 'les programmes rendent tout, appeles beaucoup de fois' ($rendu -eq 0) $rendu
 $c = [Proto]::Relit($r); Verifie 'tous les fichiers sont identiques' ($c -eq '') $c
 
 Note '[memoire] disque branche, puis retire avec des fichiers ouverts'
