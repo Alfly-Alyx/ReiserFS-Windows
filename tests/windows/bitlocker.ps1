@@ -61,6 +61,23 @@ function Chiffre($d, $mo, $fs = 'ntfs') {
 }
 if ($env:ETAPE -eq 'plein') { . "$here\plein.ps1"; return }
 
+# ETUDE : sous BitLocker, les outils de Windows doivent refuser avant de toucher a la partition, meme quand un autre nom est permis
+$d = "$t\gestbit.vhdx"; $dp = "$t\dp.txt"; $etude = 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Etude'; $null = New-Item $etude -Force
+$null = Diskpart "create vdisk file=$d maximum=900 type=expandable", 'attach vdisk', 'create partition primary size=400', 'format fs=ntfs quick', 'assign letter=V'
+Enable-BitLocker $x -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly -ErrorAction Continue | Out-Null
+for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ("$($s.VolumeStatus)" -like 'FullyEncrypted*' -and "$($s.ProtectionStatus)" -eq 'On') { break }; Start-Sleep 2 }
+Verifie 'gestionnaire : chiffre' ("$($s.VolumeStatus)" -like 'FullyEncrypted*'); Zones $d
+$o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); for ($i = 0; $i -lt 10 -and [Vol]::Systeme($r) -notlike '*RFSD*'; $i++) { Start-Sleep 1 }; [IO.File]::WriteAllText("${r}garde", 'garde'); $pn = (Get-Partition -DriveLetter V).PartitionNumber; $dn = (Get-DiskImage $d).Number
+foreach ($mode in 0, 1, 2) {
+    Set-ItemProperty $etude Mode $mode; Get-Service vds | Stop-Service -Force -ErrorAction SilentlyContinue; $a = "$((Get-Partition -DriveLetter V).Size) $(Chiffrement)"
+    foreach ($q in 'extend size=100', 'shrink desired=50') { $o = Diskpart 'select volume V', $q; $o -split '[\r\n]+' | Where-Object { $_ -match 'rror|succes|support' } | Select-Object -First 3 | ForEach-Object { Note "           $_" }
+        Update-Disk $dn -ErrorAction SilentlyContinue; Start-Sleep 5; $b = "$((Get-Partition -DiskNumber $dn -PartitionNumber $pn).Size) $(Chiffrement)"; Verifie "gestionnaire, nom $mode, $q : partition et BitLocker inchanges" ($a -eq $b) "$a > $b" }
+    $o = try { Resize-Partition -DiskNumber $dn -PartitionNumber $pn -Size 450MB -ErrorAction Stop; 'accepte' } catch { "$_" }; Note "           Resize-Partition : $o"; Start-Sleep 5
+    $b = "$((Get-Partition -DiskNumber $dn -PartitionNumber $pn).Size) $(Chiffrement)"; Verifie "gestionnaire, nom $mode, Resize-Partition : partition et BitLocker inchanges" ($a -eq $b) "$a > $b"
+}
+$null = Ferme; $null = Ouvre $x; $c = try { [IO.File]::ReadAllText("${r}garde") } catch { "$_" }; Verifie 'gestionnaire : relu apres verrouillage' ($c -eq 'garde') $c
+$null = Ferme; Dismount-DiskImage $d | Out-Null; Set-ItemProperty $etude Mode 0; return
+
 $d = "$t\bit.vhdx"; $dp = "$t\dp.txt"
 $s = Chiffre $d 400; Verifie 'volume chiffre par BitLocker' ($s -like 'FullyEncrypted*') $s
 if ($s -like 'FullyEncrypted*') {
