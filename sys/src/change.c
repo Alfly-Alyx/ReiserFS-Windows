@@ -2944,6 +2944,8 @@ RfsdToolShrink (IN PRFSD_VCB Vcb, IN PIRP Irp)
 
     case ShrinkCommit:
         Wanted = InterlockedExchange((LONG *) &Vcb->ToolShrinkTo, 0);
+        { RTL_QUERY_REGISTRY_TABLE T[2] = { 0 }; ULONG V = 0; T[0].Flags = RTL_QUERY_REGISTRY_DIRECT; T[0].Name = L"RefuseFin"; T[0].EntryContext = &V;
+          RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Parameters", T, NULL, NULL); if (V) return STATUS_IO_DEVICE_ERROR; }
         return Wanted ? RfsdResizeToEnd(Vcb, Wanted, IrpSp->FileObject) : STATUS_INVALID_PARAMETER;
 
     case ShrinkAbort:

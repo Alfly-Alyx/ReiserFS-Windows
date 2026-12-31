@@ -51,6 +51,9 @@ Imposteur 'faux vds.exe'; Demandes 'faux vds.exe'
 Dit (Diskpart 'select volume V', 'shrink querymax'); Demandes 'shrink querymax'
 [Proto]::Travaille($r); Dit (Diskpart 'select volume V', 'shrink desired=50'); $e = [Proto]::Cesse($r); Verifie 'retreci par diskpart pendant des ecritures' ($e -eq '') $e; Tout 'diskpart, retreci' 450; Demandes 'shrink desired=50'
 Rebranche; Tout 'diskpart, retreci, rebranche' 450
+# La fin de la reduction echoue : la partition ne doit pas avoir bouge
+$pa = 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters'; $null = New-ItemProperty $pa RefuseFin -PropertyType DWord -Value 1 -Force; Dit (Diskpart 'select volume V', 'shrink desired=50'); Remove-ItemProperty $pa RefuseFin
+Tout 'fin refusee : rien ne change' 450; Demandes 'fin refusee'
 Dit (Diskpart 'select volume V', 'shrink desired=5000'); Tout 'diskpart, trop retrecir : refuse' 450
 Dit (Diskpart 'select volume V', 'extend size=50'); Tout 'diskpart, de nouveau 500' 500; Demandes 'le reste'
 $q = try { Get-PartitionSupportedSize -DiskNumber $n -PartitionNumber $num -ErrorAction Stop | Format-List SizeMin, SizeMax | Out-String; Resize-Partition -DiskNumber $n -PartitionNumber $num -Size 480MB -ErrorAction Stop } catch { "Resize-Partition : $_" }; Dit $q; Tout 'Resize-Partition' (Partition); Demandes 'Resize-Partition'
