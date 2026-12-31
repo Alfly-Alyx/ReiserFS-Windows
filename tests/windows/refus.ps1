@@ -63,5 +63,54 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, 
     } else { Note "         NTFS : $($muets.Count) sans evenement a leur nom : $($muets -join ' ')" }
     Detache $d
 }
+# Une simple copie, sans FlushFileBuffers, puis aussitot la fin du volume : Windows n'a pas encore ecrit de lui-meme
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class Fin {
+  [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint c, uint f, IntPtr t);
+  [DllImport("kernel32", SetLastError = true)] static extern bool FlushFileBuffers(SafeFileHandle h);
+  [DllImport("kernel32", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int ni, byte[] o, int no, out int r, IntPtr v);
+  static string Rendu(bool b) { return b ? "0" : Marshal.GetLastWin32Error().ToString(); }
+  public static string Fait(string volume, string quoi) { int r;
+    using (var h = CreateFileW(@"\\.\" + volume, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+      if (h.IsInvalid) return "ouverture " + Marshal.GetLastWin32Error();
+      if (quoi == "vidage") return Rendu(FlushFileBuffers(h));
+      if (quoi == "demontage") return Rendu(DeviceIoControl(h, 0x90020, null, 0, null, 0, out r, IntPtr.Zero));
+      string s = ""; for (int k = 0; k < 20; k++) { s = Rendu(DeviceIoControl(h, 0x90018, null, 0, null, 0, out r, IntPtr.Zero)); if (s == "0") break; System.Threading.Thread.Sleep(100); }
+      return s; } }
+}
+'@
+foreach ($cas in 'NTFS, vidage', 'interne, vidage', 'NTFS, verrouillage', 'interne, verrouillage', 'NTFS, demontage', 'interne, demontage', 'NTFS, hors ligne', 'interne, hors ligne', 'NTFS, retrait', 'interne, retrait') {
+    $mode, $quoi = $cas -split ', '; Note "[refus] simple copie, puis aussitot : $cas"
+    Remove-Item H:\bourre, H:\petit.vhd* -ErrorAction SilentlyContinue
+    if ($mode -eq 'NTFS') { $d = 'H:\petit.vhdx'; $type = 'VHDX'; $null = @("create vdisk file=$d maximum=200 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign') | diskpart.exe }
+    else {
+        $null = New-ItemProperty $cle SyncOnClose -PropertyType DWord -Value 0 -Force; $d = 'H:\petit.vhd'; $type = 'VHD'
+        python -I "$here\disque.py" "$t\ecrit.img" "$t\fixe.vhd" gpt; $null = python -I "$here\dynamique.py" "$t\fixe.vhd" $d '0-40'; $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite
+    }
+    $r = "$(Lettre $d):\"; $x = $r.Substring(0, 2); $numero = (Get-DiskImage $d).Number; Bourre
+    [IO.File]::WriteAllText("${r}amorce", 'x'); $depuis = Get-Date; [Perte]::Dit.Clear(); Start-Sleep 2
+    foreach ($i in 1..8) { [Perte]::Ecrit($r, "g$i"); [Perte]::Ecrit($r, "p$i") }
+    $rendu = switch ($quoi) { 'hors ligne' { try { Set-Disk $numero -IsOffline $true -ErrorAction Stop; '0' } catch { "$_" } } 'retrait' { Dismount-DiskImage $d | Out-Null; '0' } default { [Fin]::Fait($x, $quoi) } }
+    Start-Sleep 2; $dit = @(Evenements | ForEach-Object { Dit $_ }); $pendant = @($dit | Where-Object { $_ -match '^(rfsd|Ntfs|Microsoft-Windows-Ntfs) ' }).Count
+    $refus = @([Perte]::Dit.GetEnumerator() | Where-Object Value)
+    Note "         rendu : $rendu ; $($refus.Count) erreurs dites au programme ; $pendant evenements a cet instant"
+    if ($quoi -eq 'hors ligne') { Set-Disk $numero -IsOffline $false -ErrorAction SilentlyContinue }
+    Dismount-DiskImage $d -ErrorAction SilentlyContinue | Out-Null; Start-Sleep 3
+    $dit = @(Evenements | ForEach-Object { Dit $_ }); $dit | Group-Object | Select-Object -First 12 | ForEach-Object { Note "           $($_.Count) x $($_.Name)" }
+    Remove-Item H:\bourre; $null = Mount-DiskImage $d -StorageType $type -Access ReadWrite; $r = "$(Lettre $d):\"
+    $faux = [Perte]::Faux($r); $muets = @($faux | Where-Object { $n = $_; -not ($dit | Where-Object { $_ -match "[\\/]$n( |$)" }) })
+    $volume = @($dit | Where-Object { $_ -match 'rfsd 50 : .*\\Device\\HarddiskVolume\d+( |$)' }).Count
+    Note "         $($faux.Count) fichiers abimes que le programme croit bons : $($faux -join ' ') ; sans evenement a leur nom : $($muets -join ' ') ; au nom du volume : $volume"
+    if ($mode -ne 'NTFS') {
+        Verifie "$cas : le disque a bien refuse des ecritures" ($refus.Count + $faux.Count -gt 0)
+        Verifie "$cas : perte dite des cet instant" ($faux.Count -eq 0 -or $pendant -gt 0) "$dit"
+        Verifie "$cas : aucune perte en silence" ($muets.Count -eq 0 -or $volume -gt 0) "$muets"
+        if ($quoi -eq 'vidage') { Verifie "$cas : l'erreur est rendue" ($rendu -ne '0') $rendu }
+        $deux = @($dit | Where-Object { $_ -match '^rfsd 50 ' } | Group-Object | Where-Object Count -gt 1 | ForEach-Object Name); Verifie "$cas : chaque perte dite une seule fois" ($deux.Count -eq 0) "$deux"
+        $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $r.Substring(0, 2)); Verifie "$cas : reiserfsck apres un nouveau branchement" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
+    }
+    Detache $d
+}
 Remove-ItemProperty $cle SyncOnClose
 Dismount-DiskImage "$t\hote.vhdx" | Out-Null
