@@ -246,6 +246,21 @@ $o = Lance $opt @($rx, '/L'); Verifie 'TRIM de l''espace libre' ($LASTEXITCODE -
 $o = Lance $opt @($rx, '/O'); Note "         /O : code $LASTEXITCODE $o"
 $o = Lance $opt @('/AUTO'); Verifie 'rfsdopt /AUTO' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"; Note "         $o"
 Essaie 'ecrire et supprimer avec TRIM' { 1..60 | ForEach-Object { [IO.File]::WriteAllBytes("$rx\t$_", (New-Object byte[] 50000)) }; 1..60 | ForEach-Object { if ($_ % 3) { [IO.File]::Delete("$rx\t$_") } } }
+# Des TRIM en route pendant que d'autres fichiers reprennent les blocs, puis un verrouillage aussitot
+$fond = Start-Process cmd.exe -ArgumentList '/c', "for /L %i in (1,1,40) do $opt $rx /L" -PassThru -WindowStyle Hidden
+Essaie 'reprendre les blocs pendant les TRIM' {
+    foreach ($tour in 1..12) {
+        1..80 | ForEach-Object { $b = New-Object byte[] (3000 + 700 * $_); for ($i = 0; $i -lt $b.Length; $i += 512) { $b[$i] = ($_ + $tour) % 251 }; [IO.File]::WriteAllBytes("$rx\r$_", $b) }
+        1..80 | ForEach-Object { if ($_ % 4) { [IO.File]::Delete("$rx\r$_") } }
+    }
+    foreach ($k in 4, 40, 80) { $b = [IO.File]::ReadAllBytes("$rx\r$k"); for ($i = 0; $i -lt $b.Length; $i += 512) { if ($b[$i] -ne ($k + 12) % 251) { throw "r$k change a l'octet $i" } } }
+}
+Verifie 'optimisation en meme temps : finie' ($fond.WaitForExit(120000)) "toujours en cours"
+foreach ($tour in 1..5) {
+    1..80 | ForEach-Object { [IO.File]::WriteAllBytes("$rx\r$_", (New-Object byte[] 30000)) }; 1..80 | ForEach-Object { [IO.File]::Delete("$rx\r$_") }
+    $o = Lance 'fsutil.exe' @('volume', 'dismount', $rx); if ($LASTEXITCODE) { Verifie "demontage $tour juste apres des suppressions" $false "$LASTEXITCODE $o" }
+}
+Verifie 'cinq demontages juste apres des suppressions' (Test-Path "$rx\hasard1") ''
 $c = Pareil "$rx\hasard1\" "$t\miroir1\"; Verifie 'contenu inchange apres TRIM' ($c -eq '') $c
 Detache $vx
 $null = Mount-DiskImage $vx -StorageType VHDX -Access ReadWrite; $rx = "$(Lettre $vx):"
