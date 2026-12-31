@@ -6,6 +6,9 @@ Portage de `mkreiserfs` (formatage) et `reiserfsck` (vérification et réparatio
 
 - `reiserfsprogs/` : sources d'origine. Le premier commit les importe sans changement ; les suivants montrent chaque adaptation.
 - `windows/` : couche de compatibilité et script de compilation.
+- `taches/` : les deux tâches planifiées, optimisation et alerte.
+
+[Installer et désinstaller à la main](INSTALLATION.fr.md)
 
 **Pas encore essayé sur un vrai disque.** Les tests portent sur des images, et sur des disques virtuels sous Windows Server 2022. Le code pour les volumes (`X:`, à lancer en administrateur) est écrit :
 
@@ -22,7 +25,7 @@ outils\windows\out\reiserfsck.exe --check image.img
 
 ## `chkdsk` et `format`
 
-**`chkdsk X:` a besoin de VolFormat 1.1 ou plus récent**, que l'installateur ajoute. Seul, le `chkdsk` de Windows voit « RAW » et n'appelle pas `urfsd.dll`, quel que soit le type de la partition. Sans VolFormat, lancer la commande de vérification :
+**`chkdsk X:` a besoin de VolFormat 1.1 ou plus récent**, à installer à part. Seul, le `chkdsk` de Windows voit « RAW » et n'appelle pas `urfsd.dll`, quel que soit le type de la partition. Sans VolFormat, lancer la commande de vérification :
 
 - `reiserfsck --check X:` contrôle sans rien écrire ;
 - `reiserfsck --fix-fixable X:` répare les erreurs simples.
@@ -45,7 +48,7 @@ L'interface n'est pas documentée par Microsoft. Elle a été relevée sur Windo
 | `BlockSizes` (REG_SZ) | `4096` |
 | `LabelMax` (REG_DWORD) | `16` |
 
-Pour `chkdsk`, l'installateur écrit aussi `Library` et `Signatures` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. Il le fait même sans VolFormat, qui peut être installé plus tard. Il n'installe et ne modifie jamais `uraw.dll`.
+Pour `chkdsk`, il faut aussi `Library` et `Signatures` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. Les commandes sont dans le [guide d'installation](INSTALLATION.fr.md). `uraw.dll` appartient à VolFormat : ne pas la modifier.
 
 - Le volume doit faire au moins 33 Mio : le journal en prend 32.
 - Sans l'option de formatage rapide, tout le volume est d'abord rempli de zéros.
@@ -55,15 +58,15 @@ Pour `chkdsk`, l'installateur écrit aussi `Library` et `Signatures` dans `HKLM\
 
 ## Écriture
 
-L'installateur allume l'écriture : `WritingSupport` = 1 dans `HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters`. Rien d'autre n'est à faire. Pour l'éteindre, lancer cette commande en administrateur, puis redémarrer :
+Le [guide d'installation](INSTALLATION.fr.md) allume l'écriture : `WritingSupport` = 1 dans `HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters`. Rien d'autre n'est à faire. Pour l'éteindre, lancer cette commande en administrateur, puis redémarrer :
 
 ```
 reg add HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters /v WritingSupport /t REG_DWORD /d 0 /f
 ```
 
-Une valeur déjà présente est gardée lors d'une mise à jour. Le pilote seul, sans cet installateur, reste en lecture seule. Certains volumes aussi : volume marqué abîmé par `reiserfsck`, format 3.5, noms qui ne sont pas classés par `r5`, journal non pris en charge, disque protégé en écriture.
+Sans cette valeur, le pilote reste en lecture seule. Certains volumes aussi : volume marqué abîmé par `reiserfsck`, format 3.5, noms qui ne sont pas classés par `r5`, journal non pris en charge, disque protégé en écriture.
 
-Quand le pilote vient de démarrer, l'installateur lance `rfsdopt /MOUNT` : un volume ReiserFS déjà branché, que Windows avait ouvert comme « RAW », est démonté pour que le pilote le prenne. Un volume utilisé à ce moment demande un redémarrage.
+Quand le pilote vient de démarrer pour la première fois, `rfsdopt /MOUNT` sert aux disques déjà branchés : un volume ReiserFS déjà branché, que Windows avait ouvert comme « RAW », est démonté pour que le pilote le prenne. Un volume utilisé à ce moment demande un redémarrage.
 
 Un volume trouvé abîmé passe aussi en lecture seule jusqu'à sa réparation, et Windows en est averti. `reiserfsck --check X:` montre ce qui ne va pas, `reiserfsck --fix-fixable X:` répare les erreurs simples, puis le volume s'écrit de nouveau sans redémarrer. Si `reiserfsck` demande `--rebuild-tree`, copier d'abord le disque : des fichiers peuvent être perdus.
 
@@ -110,7 +113,7 @@ Le driver n'ouvre jamais un volume LUKS de lui-même. Si l'intérieur n'est pas 
 - Les fichiers écrits sous Windows ont été relus identiques par un noyau Linux, avec les trois sortes de volumes essayées (LUKS2, LUKS1 en CBC, LUKS2 à secteurs de 4096 octets).
 - Le volume se ferme quand le disque est arraché ou retiré, et avant la veille ou la veille prolongée : il faut retaper le mot de passe. Le TRIM n'est pas transmis au disque.
 - Le mot de passe est effacé dès que la clé est trouvée. La clé reste dans la mémoire du driver tant que le volume est ouvert, comme avec les autres programmes de chiffrement. Si Windows plante à ce moment et qu'il est réglé pour écrire un vidage complet ou du noyau, la clé peut être dans ce fichier. Garder un tel vidage comme un secret, ou désactiver les vidages.
-- L'entrée sur Ce PC est ajoutée pour les utilisateurs connectés pendant l'installation. Les autres comptes se servent de l'entrée sur les disques, ou relancent l'installateur.
+- L'entrée sur Ce PC n'est ajoutée que pour le compte qui a lancé la commande. Les autres se servent de l'entrée sur les disques.
 
 ## Optimisation
 
@@ -128,7 +131,7 @@ C'est le pilote qui fait chaque changement, par petites étapes qui passent par 
 | 5 | lecture seule, verrouillé, ou écriture éteinte dans le pilote |
 | 6 | échec |
 
-Une seule optimisation à la fois par disque : le programme tient `Global\VolFormatOptimize-Disk<n>`, le même nom que VolFormat. L'installateur ajoute la tâche `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), avec les mêmes réglages que la tâche `ScheduledDefrag` de Windows : maintenance automatique, tous les 7 jours, pas sur batterie. Il ne remplace jamais `defrag.exe`. Pour le `defrag.com` commun de VolFormat, il écrit les valeurs `Optimize...` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS` (`volformat/volopt.h`). `defrag X:` marchera avec les disques ReiserFS une fois installée la prochaine version de VolFormat, qui apporte un `defrag.com` commun. VolFormat 1.1 ne le contient pas, et Windows seul refuse le volume. Essayé sous Windows Server 2022, sauf le TRIM et le lancement automatique.
+Une seule optimisation à la fois par disque : le programme tient `Global\VolFormatOptimize-Disk<n>`, le même nom que VolFormat. La tâche `ReiserFS for Windows\Optimize` (`taches/optimisation.xml`) a les mêmes réglages que la tâche `ScheduledDefrag` de Windows : maintenance automatique, tous les 7 jours, pas sur batterie. `defrag.exe` n'est jamais remplacé. Le `defrag.com` commun de VolFormat lit les valeurs `Optimize...` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS` (`volformat/volopt.h`). `defrag X:` marchera avec les disques ReiserFS une fois installée la prochaine version de VolFormat, qui apporte un `defrag.com` commun. VolFormat 1.1 ne le contient pas, et Windows seul refuse le volume. Essayé sous Windows Server 2022, sauf le TRIM et le lancement automatique.
 
 ## Tests
 
