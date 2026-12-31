@@ -9,7 +9,7 @@ void *host_alloc(size_t size);
 void  host_free(void *p);
 int   host_read(unsigned __int64 offset, void *buffer, unsigned long size);
 int   host_write(unsigned __int64 offset, const void *buffer, unsigned long size);
-void  host_flush(void);
+int   host_flush(void);
 
 PRFSD_GLOBAL RfsdGlobal = NULL;
 static RFSD_VCB TestVcb;
@@ -70,8 +70,7 @@ NTSTATUS RfsdWriteDisk(PRFSD_VCB Vcb, ULONGLONG Offset, ULONG Size, PVOID Buffer
 NTSTATUS RfsdFlushDisk(PRFSD_VCB Vcb)
 {
     UNREFERENCED_PARAMETER(Vcb);
-    host_flush();
-    return STATUS_SUCCESS;
+    return host_flush() ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
 }
 
 /* Un disque peut rendre n'importe quoi pour un bloc qu'on lui a dit libre : ici, 0xDD */
@@ -110,6 +109,7 @@ void k_trims(int All)
         else break;
     } while (All);
 }
+int k_failed(void) { return TestVcb.GroupFailed; }
 void k_pause(void) { RfsdPauseTrims(&TestVcb); RfsdAllowTrims(&TestVcb); }
 unsigned long k_reserved(void) { return TestVcb.TrimBlocks; }
 
