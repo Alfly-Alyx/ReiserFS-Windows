@@ -34,10 +34,25 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, 
         Note "         $(python -I "$here\dynamique.py" "$t\fixe.vhd" $d $(if ($quoi -eq 'journal') { '4-32', 'sauf' } else { '0-40' }))"
         $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite
     }
-    $r = "$(Lettre $d):\"; $x = $r.Substring(0, 2); Bourre
+    $r = "$(Lettre $d):\"; $x = $r.Substring(0, 2)
+    if ($quoi -eq 'contenu') { [IO.File]::WriteAllBytes("${r}ajout", (New-Object byte[] 100000)); $f = [IO.File]::Create("${r}trous"); $f.SetLength(30MB); $f.Dispose() }
+    Bourre
     $depuis = Get-Date; [Perte]::Dit.Clear(); Start-Sleep 1
     if ($quoi -eq 'contenu') { foreach ($i in 1..8) { [Perte]::Ecrit($r, "g$i"); [Perte]::Ecrit($r, "v$i"); [Perte]::Ecrit($r, "p$i") } }
     else { foreach ($i in 1..1500) { [Perte]::Ecrit($r, "p$i"); if ([Perte]::Dit["p$i"]) { break }; if ($mode -eq 'interne' -and $i % 3 -eq 0) { if ([Perte]::Vide("${r}p$i")) { break } } elseif ($i % 50 -eq 0) { Start-Sleep -Milliseconds 1200 } } }
+    # Ecritures directes refusees : un ajout rend la taille d'avant, un trou reste a zero
+    if ($quoi -eq 'contenu') {
+        $z = New-Object byte[] 12MB; for ($i = 0; $i -lt $z.Length; $i += 1000) { $z[$i] = 90 }
+        foreach ($q in @('ajout', 100000), @('trous', 10MB)) {
+            $m = ''; $f = New-Object IO.FileStream "${r}$($q[0])", 'Open', 'ReadWrite', 'ReadWrite', 1, 'WriteThrough'
+            try { $null = $f.Seek($q[1], 'Begin'); $f.Write($z, 0, $z.Length) } catch { $m = "$($_.Exception.InnerException.Message)" }; try { $f.Dispose() } catch { }
+            $l = (Get-Item "${r}$($q[0])").Length; Note "         $($q[0]) : '$m', taille $l"
+            if ($m -and $mode -ne 'NTFS') {
+                Verifie "$cas : $($q[0]) refuse, meme taille qu'avant" ($l -eq $(if ($q[0] -eq 'ajout') { 100000 } else { 30MB })) $l
+                try { $lu = [IO.File]::ReadAllBytes("${r}$($q[0])"); $k = 0; for ($i = [int]$q[1]; $i -lt [Math]::Min($lu.Length, $q[1] + $z.Length); $i += 100) { if ($lu[$i] -ne 0 -and $lu[$i] -ne $z[$i - $q[1]]) { $k++ } }; Verifie "$cas : $($q[0]) refuse, rien d'etranger dedans" ($k -eq 0) $k } catch { Note "         relecture : $_" }
+            }
+        }
+    }
     Start-Sleep 25
     $refus = @([Perte]::Dit.GetEnumerator() | Where-Object Value); $v = @([Perte]::Dit.GetEnumerator() | Where-Object { -not $_.Value })
     Note "         $([Perte]::Dit.Count) fichiers, $($refus.Count) erreurs dites au programme : $(@($refus | Select-Object -First 12 | ForEach-Object Key) -join ' ')"
