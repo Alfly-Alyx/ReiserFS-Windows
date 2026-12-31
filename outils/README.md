@@ -9,11 +9,13 @@ Port of `mkreiserfs` (formatting) and `reiserfsck` (check and repair) from reise
 
 **Not yet tried on a real disk.** Tests cover image files, and virtual disks on Windows Server 2022. The code for volumes (`X:`, run as administrator) is written: a volume is opened for writing only once locked, nothing is written if it is in use, and whole disks and the Windows volume are refused.
 
+[Installing and removing by hand](INSTALLATION.md). `taches/` holds the two scheduled tasks, optimization and alert.
+
 Build with `pwsh outils/windows/build.ps1`. `mkreiserfs` erases the target. `--check` replays the journal in memory and never writes, unlike the original version. Run `--rebuild-tree` on a copy, or with `-R file` so that it can be undone.
 
 ## `chkdsk` and `format`
 
-**`chkdsk X:` needs VolFormat 1.1 or later**, which the installer adds. Alone, the `chkdsk` of Windows sees "RAW" and does not call `urfsd.dll`, whatever the partition type. Without VolFormat, use `reiserfsck --check X:`, which writes nothing, and `reiserfsck --fix-fixable X:` for simple errors. `urfsd.dll` does the same with its `ChkdskEx` function, which follows the interface of that module (`volformat/volchk.h`, published by VolFormat). With `chkdsk /x`, a volume in use is dismounted before the repair. Tried on Windows Server 2022: `chkdsk` reports an error and `chkdsk /F /X` repairs it. It first checks, read-only, that the volume is ReiserFS and does not carry the signature of another file system; if not, it returns without writing anything. `--rebuild-tree` stays a manual command.
+**`chkdsk X:` needs VolFormat 1.1 or later**, to install separately. Alone, the `chkdsk` of Windows sees "RAW" and does not call `urfsd.dll`, whatever the partition type. Without VolFormat, use `reiserfsck --check X:`, which writes nothing, and `reiserfsck --fix-fixable X:` for simple errors. `urfsd.dll` does the same with its `ChkdskEx` function, which follows the interface of that module (`volformat/volchk.h`, published by VolFormat). With `chkdsk /x`, a volume in use is dismounted before the repair. Tried on Windows Server 2022: `chkdsk` reports an error and `chkdsk /F /X` repairs it. It first checks, read-only, that the volume is ReiserFS and does not carry the signature of another file system; if not, it returns without writing anything. `--rebuild-tree` stays a manual command.
 
 `format X: /fs:rfsd /q` does load `urfsd.dll`, from `System32`, and runs `mkreiserfs`. This interface is not documented by Microsoft; it was read from Windows 10 (19045) and Windows 11 (26100).
 
@@ -27,19 +29,19 @@ Build with `pwsh outils/windows/build.ps1`. `mkreiserfs` erases the target. `--c
 | `BlockSizes` (REG_SZ) | `4096` |
 | `LabelMax` (REG_DWORD) | `16` |
 
-For `chkdsk`, the installer also writes `Library` and `Signatures` in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. It does so even without VolFormat, which may be installed later. It never installs or changes `uraw.dll`.
+`chkdsk` also needs `Library` and `Signatures` in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS`. The commands are in the [installation guide](INSTALLATION.md). `uraw.dll` belongs to VolFormat: do not change it.
 
 ## Writing
 
-The installer turns writing on: `WritingSupport` = 1 in `HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters`. Nothing else is needed. To turn it off, run this as administrator, then restart:
+The [installation guide](INSTALLATION.md) turns writing on: `WritingSupport` = 1 in `HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters`. Nothing else is needed. To turn it off, run this as administrator, then restart:
 
 ```
 reg add HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters /v WritingSupport /t REG_DWORD /d 0 /f
 ```
 
-An update keeps a value that is already there. The driver alone, without this installer, stays read-only. So do some volumes: marked as damaged by `reiserfsck`, format 3.5, names not sorted by `r5`, unsupported journal, write-protected disk.
+Without this value, the driver stays read-only. So do some volumes: marked as damaged by `reiserfsck`, format 3.5, names not sorted by `r5`, unsupported journal, write-protected disk.
 
-When the driver has just started, the installer runs `rfsdopt /MOUNT`: a ReiserFS volume that was already connected, and that Windows had opened as "RAW", is dismounted so that the driver takes it. A volume in use at that time needs a restart.
+When the driver has just started for the first time, `rfsdopt /MOUNT` is for the disks already connected: a ReiserFS volume that was already connected, and that Windows had opened as "RAW", is dismounted so that the driver takes it. A volume in use at that time needs a restart.
 
 A volume found damaged also becomes read-only until it is repaired, and Windows is told. `reiserfsck --check X:` shows what is wrong, `reiserfsck --fix-fixable X:` repairs simple errors, and the volume can then be written again without a restart. If `reiserfsck` asks for `--rebuild-tree`, copy the disk first: files can be lost.
 
@@ -86,7 +88,7 @@ The driver never opens a LUKS volume by itself. If what is inside is not ReiserF
 - The files written under Windows were read back identical by a Linux kernel, with the three kinds of volume tried (LUKS2, LUKS1 in CBC, LUKS2 with sectors of 4096 bytes).
 - The volume is closed when the disk is unplugged or safely removed, and before sleep or hibernation: the password has to be typed again. TRIM is not passed to the disk.
 - The password is erased as soon as the key is found. The key stays in the memory of the driver while the volume is open, as with other encryption programs. If Windows crashes at that time and is set to write a complete or kernel memory dump, the key can be in that file. Treat such a dump as a secret, or turn dumps off.
-- The entry on This PC is added for the users signed in during the installation. The other accounts use the entry on the disks, or run the installer again.
+- The entry on This PC is only added for the account that ran the command. The others use the entry on the disks.
 
 ## Optimization
 
@@ -104,7 +106,7 @@ The driver makes every change, in short steps that go through the journal: the p
 | 5 | read-only, locked, or writing off in the driver |
 | 6 | failure |
 
-Only one optimization runs per disk: the program holds `Global\VolFormatOptimize-Disk<n>`, the same name as VolFormat. The installer adds the task `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), with the same settings as the `ScheduledDefrag` task of Windows: automatic maintenance, every 7 days, not on battery. It never replaces `defrag.exe`. For the shared `defrag.com` of VolFormat, it writes the `Optimize...` values in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS` (`volformat/volopt.h`). `defrag X:` will work with ReiserFS disks once the next version of VolFormat is installed, which brings a shared `defrag.com`. VolFormat 1.1 does not contain it, and Windows alone refuses the volume. Tried on Windows Server 2022, except TRIM and the automatic start.
+Only one optimization runs per disk: the program holds `Global\VolFormatOptimize-Disk<n>`, the same name as VolFormat. The task `ReiserFS for Windows\Optimize` (`taches/optimisation.xml`) has the same settings as the `ScheduledDefrag` task of Windows: automatic maintenance, every 7 days, not on battery. `defrag.exe` is never replaced. The shared `defrag.com` of VolFormat reads the `Optimize...` values in `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS` (`volformat/volopt.h`). `defrag X:` will work with ReiserFS disks once the next version of VolFormat is installed, which brings a shared `defrag.com`. VolFormat 1.1 does not contain it, and Windows alone refuses the volume. Tried on Windows Server 2022, except TRIM and the automatic start.
 
 ## Tests
 

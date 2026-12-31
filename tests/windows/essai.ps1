@@ -1,7 +1,7 @@
 # Essai du pilote dans une machine Windows jetable (GitHub, ou une VM Windows 10, 11 ou Server).
 # A lancer en administrateur, signature de test active, jamais sur un PC de travail.
 # Windows PowerShell 5.1. ASCII seulement.
-param([string]$Pilote, [switch]$SansVerifier, [switch]$Ecriture, [switch]$Installateur)     # -Ecriture, -Installateur : ces essais a la place de ceux de la lecture
+param([string]$Pilote, [switch]$SansVerifier, [switch]$Ecriture, [switch]$Manuelle)     # -Ecriture, -Manuelle : ces essais a la place de ceux de la lecture
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot; $root = Split-Path (Split-Path $here); $t = Join-Path $env:SystemDrive 'rfsd-essai'
 New-Item -ItemType Directory -Force $t | Out-Null
@@ -47,7 +47,7 @@ if (-not $Pilote) {
 }
 python -I "$root\tests\make_image.py" "$t\images"
 if ($LASTEXITCODE) { throw 'Images non creees' }
-if (-not $Installateur) {       # sinon c'est l'installateur qui pose le pilote
+if (-not $Manuelle) {       # sinon ce sont les commandes du guide qui posent le pilote
 $drv = "$env:SystemRoot\System32\drivers\rfsd.sys"
 Copy-Item $Pilote $drv -Force
 $c = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Essai rfsd' -CertStoreLocation Cert:\LocalMachine\My
@@ -84,8 +84,8 @@ function Cas($type, $attributs) {
     Note "  type $type, attributs $attributs : lettre '$(if ([int]$p.DriveLetter) { $p.DriveLetter })', cachee $($p.IsHidden), sans lettre $($p.NoDefaultDriveLetter), volume $($p.AccessPaths -join ' ')"
     Detache $d
 }
-if ($Installateur) {
-    . "$here\installateur.ps1"
+if ($Manuelle) {
+    . "$here\manuelle.ps1"
     Note "FIN : $script:reussis reussis, $script:echecs en echec"
     exit [int]($script:echecs -gt 0)
 }

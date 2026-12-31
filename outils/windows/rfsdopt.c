@@ -55,7 +55,7 @@ static void say(const wchar_t *english, const wchar_t *french, ...)
     }
 }
 
-static int usage(void)      /* /MOUNT est pour l'installateur, /ALERT pour la tache d'ouverture de session */
+static int usage(void)      /* /MOUNT sert apres l'installation, /ALERT pour la tache d'ouverture de session */
 {
     say(L"Optimizes a ReiserFS volume.\n\n"
         L"rfsdopt X: [/O | /A | /D | /L]\n"

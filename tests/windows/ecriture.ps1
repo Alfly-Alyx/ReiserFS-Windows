@@ -201,7 +201,7 @@ $o = "$(Lance $opt @($x, '/A'))"; Verifie 'plus aucun fichier en morceaux' ($o -
 $o = Lance $opt @($x, '/L'); Verifie 'rfsdopt /L : fait, ou pas de TRIM' ($LASTEXITCODE -in 0, 4) "$LASTEXITCODE $o"; Note "         code $LASTEXITCODE $o"
 $apres = 1..5 | ForEach-Object { (Get-FileHash "${r}morceaux\grand$_").Hash }
 Verifie 'contenu inchange' ("$avant" -eq "$apres")
-$o = Lance 'schtasks.exe' @('/Create', '/F', '/TN', 'ReiserFS for Windows\Optimize', '/XML', "$root\outils\installation\optimisation.xml"); Verifie 'tache de maintenance creee' ($LASTEXITCODE -eq 0) $o
+$o = Lance 'schtasks.exe' @('/Create', '/F', '/TN', 'ReiserFS for Windows\Optimize', '/XML', "$root\outils\taches\optimisation.xml"); Verifie 'tache de maintenance creee' ($LASTEXITCODE -eq 0) $o
 Get-ScheduledTask -TaskPath '\ReiserFS for Windows\' | ForEach-Object { Note "         $($_.TaskName) $($_.Settings.MaintenanceSettings.Period) $($_.Principal.UserId)" }
 $o = Lance 'schtasks.exe' @('/Delete', '/F', '/TN', 'ReiserFS for Windows\Optimize')
 Detache $d
@@ -299,7 +299,7 @@ Fsck $d 'a la fin'
 } else { $d = Attache "$t\ecrit.img" @('gpt'); Detache $d }
 
 # Les vrais chkdsk et defrag de Windows, par les modules communs de VolFormat, dans sa branche main.
-# uraw.dll et defrag.com ne vont que sur cette machine jetable : notre installateur ne les pose jamais.
+# uraw.dll et defrag.com ne vont que sur cette machine jetable : notre guide ne les pose jamais.
 Note '[commun] chkdsk et defrag de Windows'
 $vf = "$t\VolFormat"
 $null = Lance 'git.exe' @('clone', '-q', 'https://github.com/Alfly-Alyx/VolFormat', $vf)
@@ -311,15 +311,11 @@ Copy-Item "$vf\build\Release\x64\uraw.dll", "$vf\build\Release\x64\defrag.com" $
 Copy-Item "$outils\urfsd.dll" $sys32 -Force
 $null = New-Item HKLM:\SOFTWARE\rfsd -Force; Set-ItemProperty HKLM:\SOFTWARE\rfsd Dossier $outils
 $prog = "$env:ProgramFiles\rfsd"; $null = New-Item -ItemType Directory -Force $prog; Copy-Item "$outils\rfsdopt.exe" $prog
-# Les valeurs exactes de l'installateur
-$nsi = [IO.File]::ReadAllText("$root\outils\installation\rfsd.nsi")
-$autres = [regex]::Match($nsi, '!define AUTRES "([^"]*)"').Groups[1].Value
-$marques = [regex]::Match($nsi, '!define MARQUES "([^"]*)"').Groups[1].Value.Replace('${AUTRES}', $autres)
-$cle = 'HKLM:\SOFTWARE\VolFormat\Checkers\ReiserFS'; $null = New-Item $cle -Force
-Set-ItemProperty $cle Library "$sys32\urfsd.dll"; Set-ItemProperty $cle Signatures $marques
-$n = 0
-foreach ($v in [regex]::Matches($nsi, '"\$\{VERIFS\}\\ReiserFS" "(Optimize\w+)" "([^"]*)"')) { Set-ItemProperty $cle $v.Groups[1].Value $v.Groups[2].Value.Replace('$INSTDIR', $prog); $n++ }
-Verifie 'inscription lue dans l''installateur' ($n -eq 5 -and $marques -like '65588:*') "$n $marques"
+# Les commandes exactes du guide d'installation, pour VolFormat
+$system = $sys32; $tools = $prog; $cle = 'HKLM:\SOFTWARE\VolFormat\Checkers\ReiserFS'
+$guide = @([regex]::Matches([IO.File]::ReadAllText("$root\outils\INSTALLATION.md").Replace("`r", ''), '(?s)```powershell\n(.*?)\n```') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -like '*Checkers*OptimizeProgram*' })
+. ([scriptblock]::Create($guide[0]))
+$k = Get-Item $cle; Verifie 'inscription lue dans le guide' ($guide.Count -eq 1 -and @($k.GetValueNames() -like 'Optimize*').Count -eq 5 -and $k.GetValue('Signatures') -like '65588:*') $guide.Count
 
 if ($env:ETAPE -notin 'chiffre', 'arrachage', 'bitlocker', 'plein', 'luks', 'vitesse', 'coupe', 'refus') {
 $r = Rattache $d; $x = $r.Substring(0, 2)
