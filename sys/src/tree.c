@@ -935,6 +935,8 @@ RfsdAllocateBlock (IN OUT PRFSD_TRANSACTION Transaction, OUT PULONG Block)
         return STATUS_DISK_FULL;
     }
 
+again:
+
     From = Vcb->NextFreeBlock < Blocks ? Vcb->NextFreeBlock : 0;
 
     // One more turn, for the beginning of the first bitmap
@@ -954,7 +956,8 @@ RfsdAllocateBlock (IN OUT PRFSD_TRANSACTION Transaction, OUT PULONG Block)
                 Bit += 7;
                 continue;
             }
-            if ((Entry->Buffer[Bit / 8] & Mask) || (Entry->Released && (Entry->Released[Bit / 8] & Mask))) {
+            if ((Entry->Buffer[Bit / 8] & Mask) || (Entry->Released && (Entry->Released[Bit / 8] & Mask)) ||
+                RfsdIsTrimmed(Vcb, Base + Bit)) {
                 continue;
             }
             Entry->Buffer[Bit / 8] |= Mask;
@@ -973,6 +976,11 @@ RfsdAllocateBlock (IN OUT PRFSD_TRANSACTION Transaction, OUT PULONG Block)
                 ExFreePool(Transaction->Entry[Transaction->Count].Released);
             }
         }
+    }
+
+    // The disk is being told that some are free: not worth a refusal
+    if (RfsdTakeTrimsBack(Vcb, TRUE)) {
+        goto again;
     }
     return STATUS_DISK_FULL;
 }
@@ -1001,7 +1009,8 @@ RfsdFindFreeBlocks (IN OUT PRFSD_TRANSACTION Transaction, IN ULONG Count, OUT PU
         for (Bit = 0, Free = 0; Bit < End && Free < Count; Bit++) {
             UCHAR Mask = (UCHAR) (1 << (Bit % 8));
 
-            Free = (Entry->Buffer[Bit / 8] & Mask) || (Entry->Released && (Entry->Released[Bit / 8] & Mask)) ? 0 : Free + 1;
+            Free = (Entry->Buffer[Bit / 8] & Mask) || (Entry->Released && (Entry->Released[Bit / 8] & Mask)) ||
+                   RfsdIsTrimmed(Vcb, Base + Bit) ? 0 : Free + 1;
         }
         if (Transaction->Count > Known) {
             Transaction->Count--;

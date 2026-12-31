@@ -634,6 +634,11 @@ typedef struct _RFSD_VCB {
     BOOLEAN                     NoAhead;                // Writing is about to stop: nothing more waits in the cache
     BOOLEAN                     CanTrim;                // The disk wants to know which blocks are free
     BOOLEAN                     TrimFreed;              // At once, as Windows does by default
+    struct _RFSD_TRIM           *Trims;                 // Free blocks that wait for a TRIM, or for its answer
+    ULONG                       TrimBlocks;             // How many they are
+    ULONG                       TrimPaused;             // None may be sent
+    BOOLEAN                     TrimWorker;             // A thread is sending them
+    KEVENT                      TrimIdle;               // None is on its way to the disk
     BOOLEAN                     IsHardDisk;             // Known to be slow to go from one place to another
 
     // Unlocked BitLocker volume: the blocks where it keeps its keys, as they were at the mount.
@@ -2168,8 +2173,31 @@ RfsdSendVolume (IN PRFSD_VCB Vcb);
 VOID
 RfsdFreeGroup (IN PRFSD_VCB Vcb);
 
+typedef struct _RFSD_TRIM RFSD_TRIM, *PRFSD_TRIM;
+
+VOID
+RfsdInitializeTrims (VOID);
+
+BOOLEAN
+RfsdIsTrimmed (IN PRFSD_VCB Vcb, IN ULONG Block);
+
+BOOLEAN
+RfsdTakeTrimsBack (IN PRFSD_VCB Vcb, IN BOOLEAN Wait);
+
+VOID
+RfsdPauseTrims (IN PRFSD_VCB Vcb);
+
+VOID
+RfsdAllowTrims (IN PRFSD_VCB Vcb);
+
+PRFSD_TRIM
+RfsdNextTrim (IN PRFSD_VCB Vcb);
+
 NTSTATUS
-RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize);
+RfsdSendTrim (IN PRFSD_VCB Vcb, IN PRFSD_TRIM Trim, IN OUT PULONGLONG Told);
+
+NTSTATUS
+RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, OUT PRFSD_TRIM *Trim);
 
 NTSTATUS
 RfsdStartWriting (IN PRFSD_VCB Vcb);
@@ -2399,6 +2427,9 @@ RfsdStartCommits (VOID);
 
 VOID
 RfsdStopCommits (VOID);
+
+BOOLEAN
+RfsdStartTrims (IN PRFSD_VCB Vcb);
 
 LONGLONG
 RfsdSleepTime (VOID);

@@ -204,6 +204,9 @@ RfsdLockVolume (IN PRFSD_IRP_CONTEXT IrpContext)
 #if (_WIN32_WINNT >= 0x0500)
         CcWaitForCurrentLazyWriterActivity();
 #endif
+#if RFSD_JOURNAL_WRITE
+        RfsdPauseTrims(Vcb);
+#endif
         ExAcquireResourceExclusiveLite(
             &Vcb->MainResource,
             TRUE            );
@@ -211,6 +214,9 @@ RfsdLockVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         VcbResourceAcquired = TRUE;
 
         Status = RfsdLockVcb(Vcb, IrpSp->FileObject);        
+#if RFSD_JOURNAL_WRITE
+        RfsdAllowTrims(Vcb);        // A locked volume frees nothing
+#endif
 
     } __finally {
 
@@ -1107,11 +1113,18 @@ RfsdDismountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         Target = Vcb->TargetDeviceObject;
         FsRtlNotifyVolumeEvent(IrpContext->FileObject, FSRTL_VOLUME_DISMOUNT);
 
+#if RFSD_JOURNAL_WRITE
+        RfsdPauseTrims(Vcb);
+#endif
         ExAcquireResourceExclusiveLite(
             &Vcb->MainResource,
             TRUE );
         
         VcbResourceAcquired = TRUE;
+#if RFSD_JOURNAL_WRITE
+        RfsdSuspendWriting(Vcb, TRUE);
+        RfsdAllowTrims(Vcb);
+#endif
 
         if ( IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING)) {
             Status = STATUS_VOLUME_DISMOUNTED;
@@ -1127,9 +1140,6 @@ RfsdDismountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             __leave;
         }
 */
-#if RFSD_JOURNAL_WRITE
-        RfsdSuspendWriting(Vcb, TRUE);
-#endif
         //
         // A tool locks the volume, dismounts it, then writes on the disk through the
         // same handle.  Nobody may mount the volume before it has finished: it is

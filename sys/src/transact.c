@@ -63,6 +63,12 @@
 #pragma alloc_text(PAGE, RfsdSendVolume)
 #pragma alloc_text(PAGE, RfsdPutInPlace)
 #pragma alloc_text(PAGE, RfsdTrimFreeBlocks)
+#pragma alloc_text(PAGE, RfsdIsTrimmed)
+#pragma alloc_text(PAGE, RfsdTakeTrimsBack)
+#pragma alloc_text(PAGE, RfsdPauseTrims)
+#pragma alloc_text(PAGE, RfsdAllowTrims)
+#pragma alloc_text(PAGE, RfsdNextTrim)
+#pragma alloc_text(PAGE, RfsdSendTrim)
 #pragma alloc_text(PAGE, RfsdCommitStep)
 #pragma alloc_text(PAGE, RfsdEndTransaction)
 #pragma alloc_text(PAGE, RfsdCommitTransaction)
@@ -619,6 +625,10 @@ RfsdEmptyGroup (IN PRFSD_VCB Vcb)
     Vcb->GroupReleased = 0;
 }
 
+static FAST_MUTEX TrimMutex;            // See RfsdTrimGroup
+
+static VOID RfsdForgetTrims(IN PRFSD_VCB Vcb, IN BOOLEAN Sent);
+
 VOID
 RfsdFreeGroup (IN PRFSD_VCB Vcb)
 {
@@ -642,6 +652,9 @@ RfsdFreeGroup (IN PRFSD_VCB Vcb)
         Vcb->Gather = NULL;
     }
     Vcb->GatherCount = 0;
+    ExAcquireFastMutex(&TrimMutex);
+    RfsdForgetTrims(Vcb, TRUE);         // Nobody is sending any more: see RfsdPauseTrims
+    ExReleaseFastMutex(&TrimMutex);
     if (Vcb->DiskHeader) {
         ExFreePool(Vcb->DiskHeader);
         Vcb->DiskHeader = NULL;
@@ -658,6 +671,7 @@ RfsdFreeGroup (IN PRFSD_VCB Vcb)
 }
 
 #define RFSD_TRIM_RUNS      256             // Told at once to the disk
+#define RFSD_TRIM_DELAY     (-2 * 10 * 1000 * 1000)     // 2 seconds
 
 /*
  * Tells the disk about the blocks whose bit is set in Bits, from From on.  Returns the bit
@@ -701,46 +715,320 @@ RfsdTrimBits (IN PRFSD_VCB Vcb, IN ULONG Base, IN PUCHAR Bits, IN ULONG From, IN
 }
 
 /*
+ * What is free, but not to be used yet: the disk is being told so, or will be.
+ *
+ * No lock is held while the disk answers.  BitLocker keeps a TRIM until it has finished with its
+ * own files, which are on this volume: whoever kept a lock meanwhile would block it for ever.  So
+ * the blocks are reserved until the answer, and nobody can put anything in them.
+ *
+ * A TRIM is only advice: when room is short or the volume is being locked, those that have not
+ * been sent are forgotten, and the next complete one will do it.
+ *
+ * TrimMutex protects the lists and the fields Trim* of every Vcb.  It is not in the Vcb, so that
+ * the last one to leave does not touch a Vcb that is already freed.  Nothing is taken after it.
+ */
+struct _RFSD_TRIM {
+    PRFSD_TRIM  Next;
+    ULONG       Base;               // The block of the first bit
+    ULONG       Count;              // Bits that are set
+    BOOLEAN     Sent;               // Somebody is telling the disk
+    LONGLONG    Sleep;              // Older than the last sleep: another system may have used the disk
+    PUCHAR      Bits;
+};
+
+VOID
+RfsdInitializeTrims (VOID)
+{
+    ExInitializeFastMutex(&TrimMutex);
+}
+
+static PRFSD_TRIM
+RfsdNewTrim (IN PRFSD_VCB Vcb, IN ULONG Base, IN PUCHAR Bits)
+{
+    PRFSD_TRIM  Trim;
+    ULONG       i;
+
+    PAGED_CODE();
+
+    Trim = ExAllocatePoolWithTag(PagedPool, sizeof(RFSD_TRIM), RFSD_POOL_TAG);
+    if (Trim) {
+        RtlZeroMemory(Trim, sizeof(*Trim));
+        Trim->Base = Base;
+        Trim->Bits = Bits;
+        Trim->Sleep = RfsdSleepTime();
+        for (i = 0; i < Vcb->BlockSize * 8; i++) {
+            Trim->Count += (Bits[i / 8] >> (i % 8)) & 1;
+        }
+    }
+    return Trim;
+}
+
+/* The caller holds TrimMutex. */
+static VOID
+RfsdForgetTrims (IN PRFSD_VCB Vcb, IN BOOLEAN Sent)
+{
+    PRFSD_TRIM  *Link = &Vcb->Trims, Trim;
+
+    while ((Trim = *Link) != NULL) {
+        if (Trim->Sent && !Sent) {
+            Link = &Trim->Next;
+            continue;
+        }
+        *Link = Trim->Next;
+        Vcb->TrimBlocks -= Trim->Count;
+        ExFreePool(Trim->Bits);
+        ExFreePool(Trim);
+    }
+}
+
+/* The caller holds TrimMutex, and does not touch the Vcb any more: it may be freed next. */
+static VOID
+RfsdTrimsAnswered (IN PRFSD_VCB Vcb)
+{
+    PRFSD_TRIM Trim;
+
+    for (Trim = Vcb->Trims; Trim; Trim = Trim->Next) {
+        if (Trim->Sent) {
+            return;
+        }
+    }
+    if (!Vcb->TrimWorker) {
+        KeSetEvent(&Vcb->TrimIdle, IO_NO_INCREMENT, FALSE);
+    }
+}
+
+/* How many blocks can be reserved: files that wait in the cache count on the others. */
+static ULONG
+RfsdTrimRoom (IN PRFSD_VCB Vcb)
+{
+    ULONGLONG Used = (ULONGLONG) Vcb->AheadBlocks + Vcb->TrimBlocks + RFSD_FEW_BLOCKS;
+
+    return Vcb->SuperBlock->s_free_blocks_count > Used ? (ULONG) (Vcb->SuperBlock->s_free_blocks_count - Used) : 0;
+}
+
+/* Reserves the blocks, unless room is short or the volume is being locked. */
+static BOOLEAN
+RfsdReserveTrim (IN PRFSD_VCB Vcb, IN PRFSD_TRIM Trim)
+{
+    BOOLEAN Reserved = FALSE;
+
+    PAGED_CODE();
+
+    ExAcquireFastMutex(&Vcb->AheadMutex);
+    ExAcquireFastMutex(&TrimMutex);
+    if (RfsdTrimRoom(Vcb) < Trim->Count) {
+        RfsdForgetTrims(Vcb, FALSE);
+    }
+    if (Vcb->TrimPaused == 0 && RfsdTrimRoom(Vcb) >= Trim->Count) {
+        Trim->Next = Vcb->Trims;
+        Vcb->Trims = Trim;
+        Vcb->TrimBlocks += Trim->Count;
+        if (Trim->Sent) {
+            KeClearEvent(&Vcb->TrimIdle);
+        }
+        Reserved = TRUE;
+    }
+    ExReleaseFastMutex(&TrimMutex);
+    ExReleaseFastMutex(&Vcb->AheadMutex);
+    return Reserved;
+}
+
+/* Is this free block reserved?  The caller holds Vcb->TreeResource exclusively. */
+BOOLEAN
+RfsdIsTrimmed (IN PRFSD_VCB Vcb, IN ULONG Block)
+{
+    ULONG       Bits = Vcb->BlockSize * 8;
+    PRFSD_TRIM  Trim;
+
+    PAGED_CODE();
+
+    if (!Vcb->Trims) {
+        return FALSE;
+    }
+    ExAcquireFastMutex(&TrimMutex);
+    for (Trim = Vcb->Trims; Trim; Trim = Trim->Next) {
+        if (Trim->Base == Block - Block % Bits && (Trim->Bits[Block % Bits / 8] & (1 << (Block % 8)))) {
+            break;
+        }
+    }
+    ExReleaseFastMutex(&TrimMutex);
+    return Trim != NULL;
+}
+
+/*
+ * Room is short: what has not been sent is given back.  With Wait, a little time is left to the
+ * disk for the rest, but not more, since the caller holds locks.  TRUE if something came back.
+ */
+BOOLEAN
+RfsdTakeTrimsBack (IN PRFSD_VCB Vcb, IN BOOLEAN Wait)
+{
+    LARGE_INTEGER   Delay;
+    ULONG           Before = Vcb->TrimBlocks;
+
+    PAGED_CODE();
+
+    if (Before == 0) {
+        return FALSE;
+    }
+    ExAcquireFastMutex(&TrimMutex);
+    RfsdForgetTrims(Vcb, FALSE);
+    ExReleaseFastMutex(&TrimMutex);
+    if (Wait && Vcb->TrimBlocks == Before) {
+        Delay.QuadPart = RFSD_TRIM_DELAY;
+        KeWaitForSingleObject(&Vcb->TrimIdle, Executive, KernelMode, FALSE, &Delay);
+    }
+    return Vcb->TrimBlocks < Before;
+}
+
+/*
+ * Before another program may write on the disk itself: when this returns, no TRIM is on its way,
+ * and none leaves before RfsdAllowTrims.  The caller holds no lock.
+ */
+VOID
+RfsdPauseTrims (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    ExAcquireFastMutex(&TrimMutex);
+    Vcb->TrimPaused++;
+    RfsdForgetTrims(Vcb, FALSE);
+    ExReleaseFastMutex(&TrimMutex);
+
+    KeWaitForSingleObject(&Vcb->TrimIdle, Executive, KernelMode, FALSE, NULL);
+
+    // The one that set the event has left too
+    ExAcquireFastMutex(&TrimMutex);
+    ExReleaseFastMutex(&TrimMutex);
+}
+
+VOID
+RfsdAllowTrims (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    ExAcquireFastMutex(&TrimMutex);
+    Vcb->TrimPaused--;
+    ExReleaseFastMutex(&TrimMutex);
+}
+
+/* The next one to send, or NULL: the worker then has nothing more to do with the Vcb. */
+PRFSD_TRIM
+RfsdNextTrim (IN PRFSD_VCB Vcb)
+{
+    PRFSD_TRIM Trim;
+
+    PAGED_CODE();
+
+    ExAcquireFastMutex(&TrimMutex);
+    for (Trim = Vcb->Trims; Trim && Trim->Sent; Trim = Trim->Next) {
+        ;
+    }
+    if (Trim) {
+        Trim->Sent = TRUE;
+    } else {
+        Vcb->TrimWorker = FALSE;
+        RfsdTrimsAnswered(Vcb);
+    }
+    ExReleaseFastMutex(&TrimMutex);
+    return Trim;
+}
+
+/* Tells the disk, then gives the blocks back.  The caller holds no lock. */
+NTSTATUS
+RfsdSendTrim (IN PRFSD_VCB Vcb, IN PRFSD_TRIM Trim, IN OUT PULONGLONG Told)
+{
+    ULONG       Bits = Vcb->BlockSize * 8, Bit = 0;
+    PRFSD_TRIM  *Link;
+    NTSTATUS    Status = STATUS_SUCCESS;
+
+    PAGED_CODE();
+
+    while (NT_SUCCESS(Status) && Bit < Bits && ReadNoFence((LONG *) &Vcb->TrimPaused) == 0 &&
+           RfsdSleepTime() - Trim->Sleep < RFSD_SHORT_SLEEP) {
+        Status = RfsdTrimBits(Vcb, Trim->Base, Trim->Bits, Bit, Bits, &Bit, Told);
+    }
+
+    ExAcquireFastMutex(&TrimMutex);
+    for (Link = &Vcb->Trims; *Link != Trim; Link = &(*Link)->Next) {
+        ;
+    }
+    *Link = Trim->Next;
+    Vcb->TrimBlocks -= Trim->Count;
+    ExFreePool(Trim->Bits);
+    ExFreePool(Trim);
+    RfsdTrimsAnswered(Vcb);
+    ExReleaseFastMutex(&TrimMutex);
+    return Status;
+}
+
+/*
  * The group is on the disk: what it has freed is no longer of any use, even for a replay.
- * A failure does not matter: a TRIM is only advice, and the next complete one will do it.
+ * Another thread tells the disk, once the locks are released.
  */
 static VOID
 RfsdTrimGroup (IN PRFSD_VCB Vcb)
 {
     ULONG       First = SUPER_BLOCK_OFFSET / Vcb->BlockSize + 1;
-    ULONG       Bits = Vcb->BlockSize * 8, i, Bit;
-    ULONGLONG   Told = 0;
+    ULONG       i, Byte;
+    PRFSD_TRIM  Trim;
+    BOOLEAN     Start;
 
     PAGED_CODE();
 
     for (i = 0; i < Vcb->GroupCount; i++) {
         PRFSD_TRANSACTION_BLOCK Entry = &Vcb->Group[i];
 
-        if (Entry->Released) {
-            for (Bit = 0; Bit < Vcb->BlockSize; Bit++) {
-                Entry->Released[Bit] &= ~Entry->Buffer[Bit];
-            }
-            for (Bit = 0; Bit < Bits; ) {
-                if (!NT_SUCCESS(RfsdTrimBits(Vcb, Entry->Block == First ? 0 : Entry->Block, Entry->Released, Bit, Bits, &Bit, &Told))) {
-                    return;
-                }
-            }
+        if (!Entry->Released) {
+            continue;
         }
+        for (Byte = 0; Byte < Vcb->BlockSize; Byte++) {
+            Entry->Released[Byte] &= ~Entry->Buffer[Byte];
+        }
+        Trim = RfsdNewTrim(Vcb, Entry->Block == First ? 0 : Entry->Block, Entry->Released);
+        if (Trim && Trim->Count > 0 && RfsdReserveTrim(Vcb, Trim)) {
+            Entry->Released = NULL;
+        } else if (Trim) {
+            ExFreePool(Trim);
+        }
+    }
+
+    ExAcquireFastMutex(&TrimMutex);
+    for (Trim = Vcb->Trims; Trim && Trim->Sent; Trim = Trim->Next) {
+        ;
+    }
+    Start = Trim && !Vcb->TrimWorker;
+    if (Start) {
+        Vcb->TrimWorker = TRUE;
+        KeClearEvent(&Vcb->TrimIdle);
+    }
+    ExReleaseFastMutex(&TrimMutex);
+
+    if (Start && !RfsdStartTrims(Vcb)) {
+        ExAcquireFastMutex(&TrimMutex);
+        RfsdForgetTrims(Vcb, FALSE);
+        Vcb->TrimWorker = FALSE;
+        RfsdTrimsAnswered(Vcb);
+        ExReleaseFastMutex(&TrimMutex);
     }
 }
 
-/* The free blocks of one bitmap, or a part of them.  The caller holds Vcb->TreeResource exclusively. */
+/*
+ * Reserves the free blocks of one bitmap, or a part of them.  The caller holds Vcb->TreeResource
+ * exclusively, and calls RfsdSendTrim after releasing its locks, if there is something to send.
+ */
 NTSTATUS
-RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
+RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, OUT PRFSD_TRIM *Trim)
 {
     ULONG       Blocks = Vcb->SuperBlock->s_blocks_count;
     ULONG       Bits = Vcb->BlockSize * 8;
-    ULONG       Base = Optimize->Block - Optimize->Block % Bits, Count, i;
-    PUCHAR      Buffer;
+    ULONG       Base = Optimize->Block - Optimize->Block % Bits, Count, Room, Runs = 0, i;
+    PUCHAR      Buffer, Free;
+    BOOLEAN     Before = FALSE;
     NTSTATUS    Status;
 
     PAGED_CODE();
 
+    *Trim = NULL;
     if (Optimize->Block >= Blocks) {
         Optimize->Done = TRUE;
         return STATUS_SUCCESS;
@@ -752,21 +1040,46 @@ RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
         return Status;
     }
     Buffer = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
-    if (!Buffer) {
-        return STATUS_INSUFFICIENT_RESOURCES;
+    Free = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
+    if (!Buffer || !Free) {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+    } else if (!RfsdLoadBlock(Vcb, Base ? Base : SUPER_BLOCK_OFFSET / Vcb->BlockSize + 1, Buffer)) {
+        Status = STATUS_IO_DEVICE_ERROR;
     }
-    if (!RfsdLoadBlock(Vcb, Base ? Base : SUPER_BLOCK_OFFSET / Vcb->BlockSize + 1, Buffer)) {
-        ExFreePool(Buffer);
-        return STATUS_IO_DEVICE_ERROR;
-    }
-    for (i = 0; i < Vcb->BlockSize; i++) {
-        Buffer[i] = ~Buffer[i];
-    }
-    Count = min(Bits, Blocks - Base);
-    Status = RfsdTrimBits(Vcb, Base, Buffer, Optimize->Block - Base, Count, &i, &Optimize->Trimmed);
-    ExFreePool(Buffer);
     if (!NT_SUCCESS(Status)) {
-        return Status;
+        goto errorout;
+    }
+
+    // Some room is left to those who write meanwhile
+    RtlZeroMemory(Free, Vcb->BlockSize);
+    Count = min(Bits, Blocks - Base);
+    Room = RfsdTrimRoom(Vcb);
+    for (i = Room ? Optimize->Block - Base : Count; i < Count; i++) {
+        BOOLEAN Is = !(Buffer[i / 8] & (1 << (i % 8)));
+
+        if (Is) {
+            if (Room == 0 || (!Before && Runs == RFSD_TRIM_RUNS)) {
+                break;
+            }
+            Runs += !Before;
+            Room--;
+            Free[i / 8] |= 1 << (i % 8);
+        }
+        Before = Is;
+    }
+    if (Runs > 0) {
+        *Trim = RfsdNewTrim(Vcb, Base, Free);
+        if (!*Trim) {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto errorout;
+        }
+        (*Trim)->Sent = TRUE;
+        if (RfsdReserveTrim(Vcb, *Trim)) {
+            Free = NULL;
+        } else {
+            ExFreePool(*Trim);
+            *Trim = NULL;
+        }
     }
 
     if (i >= Blocks - Base) {
@@ -775,7 +1088,12 @@ RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
     } else {
         Optimize->Block = Base + i;
     }
-    return STATUS_SUCCESS;
+
+errorout:
+
+    if (Buffer) ExFreePool(Buffer);
+    if (Free) ExFreePool(Free);
+    return Status;
 }
 
 /* In the order of the disk. */
@@ -1237,6 +1555,7 @@ RfsdStopWriting (IN PRFSD_VCB Vcb)
 
     PAGED_CODE();
 
+    RfsdTakeTrimsBack(Vcb, FALSE);
     Status = RfsdSetVolumeState(Vcb, REISERFS_VALID_FS);
     if (NT_SUCCESS(Status)) {
         Status = RfsdPutInPlace(Vcb);   // Tools that know nothing of the journal can now read it
