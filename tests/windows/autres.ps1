@@ -41,14 +41,15 @@ foreach ($i in @(1)) { foreach ($fs in 'NTFS', 'FAT32', 'exFAT') {
 Essaie 'et s''ecrit apres ces formatages' { [IO.File]::WriteAllText("${r}fin", 'x') }
 Detache $d
 # Un autre outil a change la taille de la partition sans toucher a ReiserFS, un journal attendant d'etre recopie
-python -I -c "import re,sys,random,struct; s=open(sys.argv[1],encoding='utf-8').read(); i=s.index('def pending'); exec(s[i:i+re.search(r'\n(?=\S)', s[i+9:]).start()+9]); pending(sys.argv[2])" "$root\tests\test_outils.py" (Copy-Item "$t\ecrit.img" "$t\taille.img" -PassThru).FullName
+python -I -c "import sys; f=open(sys.argv[1],'rb'); f.seek(1<<20); open(sys.argv[2],'wb').write(f.read(int(sys.argv[3])))" "$d.sain" "$t\taille.img" $taille   # Avec un fichier : ecrit.img est vide
+python -I -c "import re,sys,random,struct; s=open(sys.argv[1],encoding='utf-8').read(); i=s.index('def pending'); exec(s[i:i+re.search(r'\n(?=\S)', s[i+9:]).start()+9]); pending(sys.argv[2])" "$root\tests\test_outils.py" "$t\taille.img"
 Verifie 'taille changee : journal en attente' ($LASTEXITCODE -eq 0)
 foreach ($c in @(-8, 'reduite'), @(64, 'agrandie')) {
     $f = "$t\taille2.img"; Copy-Item "$t\taille.img" $f -Force; $h = [IO.File]::Open($f, 'Open'); $h.SetLength($h.Length + $c[0] * 1MB); $h.Dispose()
     $d = Attache $f @('gpt'); $taille = (Partition1 $d).Size; $r = "$(Lettre $d):\"; Start-Sleep 2
     $s = [Vol]::Systeme($r); Verifie "partition $($c[1]) : montee" ($s -like '*RFSD*') $s
-    $l = foreach ($i in 1..5) { try { "$([IO.Directory]::GetFileSystemEntries($r).Count) noms"; break } catch { "$($_.Exception.InnerException.Message) 0x$('{0:x}' -f $_.Exception.InnerException.HResult) (systeme : $([Vol]::Systeme($r)))"; Start-Sleep 1 } }
-    Verifie "partition $($c[1]) : se liste" ("$(@($l)[0])" -match '^[1-9]\d* noms') "$($l -join ' | ')"; Note "         $($l -join ' | ')"
+    $l = foreach ($i in 1..5) { try { "$([IO.Directory]::GetFileSystemEntries($r).Count) noms, $([IO.File]::ReadAllText("${r}garde"))"; break } catch { "$($_.Exception.InnerException.Message) 0x$('{0:x}' -f $_.Exception.InnerException.HResult) (systeme : $([Vol]::Systeme($r)))"; Start-Sleep 1 } }
+    Verifie "partition $($c[1]) : se liste" ("$(@($l)[0])" -match '^[1-9]\d* noms, garde$') "$($l -join ' | ')"; Note "         $($l -join ' | ')"
     if ($c[0] -lt 0) {
         Refuse 'partition reduite : lecture seule' { [IO.File]::WriteAllText("${r}nouveau", 'x') }
         $o = Lance "$outils\reiserfsck.exe" @('--fix-fixable', '--yes', '--quiet', $r.Substring(0, 2)); Verifie 'partition reduite : reparation refusee, avec la raison' ($LASTEXITCODE -gt 1 -and $o -match 'not big enough') "$LASTEXITCODE $o"
