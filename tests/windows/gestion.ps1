@@ -58,7 +58,7 @@ Tout 'fin refusee : rien ne change' 450; Demandes 'fin refusee'
 $null = New-ItemProperty $pa MarqueFve -PropertyType DWord -Value 1 -Force; $o = Lance "$outils\rfsdopt.exe" @($x, '/SIZE:440'); $k = $LASTEXITCODE; Verifie 'marque BitLocker apres le montage : rfsdopt refuse' ($k -ne 0) "$k $o"
 $h = [IO.File]::Open("\\.\PhysicalDrive$n", 'Open', 'Read', 'ReadWrite'); $b = New-Object byte[] 4096; $null = $h.Seek((Get-Partition -DiskNumber $n -PartitionNumber $num).Offset, 'Begin'); $null = $h.Read($b, 0, 4096); $h.Dispose(); $m = [Text.Encoding]::ASCII.GetString($b, 3, 8); Verifie 'la marque est bien sur le disque' ($m -eq '-FVE-FS-') $m
 foreach ($q in 'extend size=50', 'shrink desired=50') { Dit (Diskpart 'select volume V', $q); Verifie "marque BitLocker, diskpart $q : partition inchangee" ((Partition) -eq 450) (Partition) }
-$null = New-ItemProperty $pa MarqueFve -PropertyType DWord -Value 2 -Force; $null = Lance "$outils\rfsdopt.exe" @($x, '/SIZE'); $null = Lance "$outils\rfsdopt.exe" @($x, '/SIZE:450'); Remove-ItemProperty $pa MarqueFve
+$null = New-ItemProperty $pa MarqueFve -PropertyType DWord -Value 2 -Force; $null = Diskpart 'select volume V', 'detail volume', 'filesystems'; $null = Lance "$outils\rfsdopt.exe" @($x, '/SIZE:445'); $null = Diskpart 'select volume V', 'filesystems'; $null = Lance "$outils\rfsdopt.exe" @($x, '/SIZE:MAX'); Remove-ItemProperty $pa MarqueFve
 Tout 'marque BitLocker enlevee : rien n a change' 450; Demandes 'marque BitLocker'; Rebranche; Tout 'marque BitLocker enlevee, rebranche' 450
 Dit (Diskpart 'select volume V', 'shrink desired=5000'); Tout 'diskpart, trop retrecir : refuse' 450
 Dit (Diskpart 'select volume V', 'extend size=50'); Tout 'diskpart, de nouveau 500' 500; Demandes 'le reste'
