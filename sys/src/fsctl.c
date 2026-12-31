@@ -598,6 +598,10 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
     case FSCTL_RFSD_OPTIMIZE:
         Status = RfsdOptimize(IrpContext);
         break;
+
+    case FSCTL_RFSD_ALERT:
+        Status = RfsdAskForAlert(IrpContext);
+        break;
 #endif
 
     case FSCTL_GET_REPARSE_POINT:
@@ -859,6 +863,7 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             if (RfsdSb->s_fs_state != 0) {
                 RfsdReportDamage(Vcb);
             }
+            Vcb->DamageKnown = (BOOLEAN) (Vcb->Damaged != 0);
 
 #if RFSD_JOURNAL_WRITE
             // Never on a volume that may belong to something else
@@ -1461,8 +1466,6 @@ NTSTATUS
 RfsdPurgeFile ( IN PRFSD_FCB Fcb,
                 IN BOOLEAN  FlushBeforePurge )
 {
-    IO_STATUS_BLOCK    IoStatus;
-
     PAGED_CODE();
 
     ASSERT(Fcb != NULL);
@@ -1470,9 +1473,10 @@ RfsdPurgeFile ( IN PRFSD_FCB Fcb,
     ASSERT((Fcb->Identifier.Type == RFSDFCB) &&
         (Fcb->Identifier.Size == sizeof(RFSD_FCB)));
 
-    
-    if( !IsFlagOn(Fcb->Vcb->Flags, VCB_READ_ONLY) && FlushBeforePurge &&
-        !IsFlagOn(Fcb->Vcb->Flags, VCB_WRITE_PROTECTED)) {
+    // The disk may be gone: what waited in the cache is then lost, and must not be so in silence
+    if( IsFlagOn(Fcb->Flags, FCB_AHEAD) ||
+        (!IsFlagOn(Fcb->Vcb->Flags, VCB_READ_ONLY) && FlushBeforePurge &&
+         !IsFlagOn(Fcb->Vcb->Flags, VCB_WRITE_PROTECTED))) {
 
         RfsdPrint((DBG_INFO, "RfsdPurgeFile: CcFlushCache on %s.\n", 
                              Fcb->AnsiFileName.Buffer));
@@ -1480,7 +1484,7 @@ RfsdPurgeFile ( IN PRFSD_FCB Fcb,
         ExAcquireSharedStarveExclusive(&Fcb->PagingIoResource, TRUE);
         ExReleaseResourceLite(&Fcb->PagingIoResource);
 
-        CcFlushCache(&Fcb->SectionObject, NULL, 0, &IoStatus);
+        RfsdFlushContents(Fcb);
 
         ClearFlag(Fcb->Flags, FCB_FILE_MODIFIED);
     }

@@ -14,6 +14,7 @@
 #include <winioctl.h>
 #include <sddl.h>
 #include <stdio.h>
+#include <tlhelp32.h>
 #include <wchar.h>
 #include "../../sys/inc/rfsdopt.h"
 #include "../volformat/volopt.h"
@@ -54,7 +55,7 @@ static void say(const wchar_t *english, const wchar_t *french, ...)
     }
 }
 
-static int usage(void)      /* /MOUNT n'est que pour l'installateur */
+static int usage(void)      /* /MOUNT est pour l'installateur, /ALERT pour la tache d'ouverture de session */
 {
     say(L"Optimizes a ReiserFS volume.\n\n"
         L"rfsdopt X: [/O | /A | /D | /L]\n"
@@ -378,6 +379,78 @@ static int mount_all(void)
     return result;
 }
 
+/* L'Explorateur le plus recent : depuis combien de temps il tourne, en millisecondes, ou -1. */
+static LONGLONG explorer_age(void)
+{
+    HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0), process;
+    PROCESSENTRY32W entry = { sizeof(entry) };
+    FILETIME start, now, unused[3];
+    LONGLONG age, least = -1;
+    BOOL more;
+
+    if (list == INVALID_HANDLE_VALUE) return -1;
+    GetSystemTimeAsFileTime(&now);
+    for (more = Process32FirstW(list, &entry); more; more = Process32NextW(list, &entry)) {
+        if (_wcsicmp(entry.szExeFile, L"explorer.exe")) continue;
+        process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+        if (!process) continue;
+        if (GetProcessTimes(process, &start, &unused[0], &unused[1], &unused[2])) {
+            age = ((LONGLONG) ((ULONGLONG) now.dwHighDateTime << 32 | now.dwLowDateTime) -
+                   (LONGLONG) ((ULONGLONG) start.dwHighDateTime << 32 | start.dwLowDateTime)) / 10000;
+            if (age < 0) age = 0;
+            if (least < 0 || age < least) least = age;
+        }
+        CloseHandle(process);
+    }
+    CloseHandle(list);
+    return least;
+}
+
+/*
+ * A l'ouverture d'une session : Windows ne dit rien d'un disque abime deja branche. Le driver le lui fait
+ * redire, pour chaque volume qui a une lettre. L'Explorateur n'ecoute qu'une fois bien lance : 15 secondes.
+ * Rien n'est ecrit sur le disque.
+ */
+static int alert_all(BOOL now)
+{
+    wchar_t root[] = L"X:\\", name[] = L"\\\\.\\X:", system[MAX_PATH + 1];
+    ULONGLONG started = GetTickCount64();
+    DWORD letters, dirty, size;
+    LONGLONG age;
+    HANDLE volume;
+    int i, result = DONE;
+
+    while (!now) {
+        ULONGLONG spent = GetTickCount64() - started;
+        age = explorer_age();
+        /* Celui de cette session, et non celui d'une autre, ouverte depuis longtemps */
+        if (age >= 15000 && (ULONGLONG) age <= spent + 60000) break;
+        if (spent > 180000) return DONE;
+        Sleep(1000);
+    }
+    SetErrorMode(SEM_FAILCRITICALERRORS);
+    letters = GetLogicalDrives();
+    for (i = 0; i < 26; i++) {
+        root[0] = name[4] = (wchar_t) (L'A' + i);
+        if (!(letters >> i & 1) || (GetDriveTypeW(root) != DRIVE_FIXED && GetDriveTypeW(root) != DRIVE_REMOVABLE) ||
+            !GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, system, ARRAYSIZE(system)) || wcscmp(system, L"RFSD")) continue;
+        volume = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (volume == INVALID_HANDLE_VALUE) continue;
+        dirty = 0;
+        if (DeviceIoControl(volume, FSCTL_IS_VOLUME_DIRTY, NULL, 0, &dirty, sizeof(dirty), &size, NULL) && (dirty & VOLUME_IS_DIRTY)) {
+            if (DeviceIoControl(volume, FSCTL_RFSD_ALERT, NULL, 0, NULL, 0, &size, NULL)) {
+                say(L"%c: must be repaired.\n", L"%c: doit être réparé.\n", root[0]);
+            } else {
+                say(L"%c: must be repaired, but Windows cannot be told (error %lu).\n",
+                    L"%c: doit être réparé, mais Windows ne peut pas être averti (erreur %lu).\n", root[0], GetLastError());
+                result = FAILED;
+            }
+        }
+        CloseHandle(volume);
+    }
+    return result;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     wchar_t name[] = L"\\\\.\\X:";
@@ -387,6 +460,8 @@ int wmain(int argc, wchar_t **argv)
     French = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH;
 
     if (argc == 2 && !_wcsicmp(argv[1], L"/MOUNT")) return mount_all();
+    if (argc == 2 && !_wcsicmp(argv[1], L"/ALERT")) return alert_all(FALSE);
+    if (argc == 2 && !_wcsicmp(argv[1], L"/ALERTNOW")) return alert_all(TRUE);
 
     for (i = 1; i < argc; i++) {
         const wchar_t *a = argv[i];

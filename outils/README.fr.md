@@ -22,12 +22,12 @@ outils\windows\out\reiserfsck.exe --check image.img
 
 ## `chkdsk` et `format`
 
-**`chkdsk X:` ne marche pas sur un volume ReiserFS.** Constaté sous Windows Server 2022 : `chkdsk` ne demande pas son nom au pilote, voit « RAW » et n'appelle pas `urfsd.dll`, quel que soit le type de la partition. En attendant le module commun prévu dans VolFormat, lancer la commande de vérification :
+**`chkdsk X:` a besoin de VolFormat 1.1 ou plus récent**, que l'installateur ajoute. Seul, le `chkdsk` de Windows voit « RAW » et n'appelle pas `urfsd.dll`, quel que soit le type de la partition. Sans VolFormat, lancer la commande de vérification :
 
 - `reiserfsck --check X:` contrôle sans rien écrire ;
 - `reiserfsck --fix-fixable X:` répare les erreurs simples.
 
-`urfsd.dll` fait la même chose avec sa fonction `ChkdskEx`, qui suit l'interface de ce module commun (`volformat/volchk.h`, publié par VolFormat mais pas encore déclaré définitif). Avec `chkdsk /x`, un volume utilisé est démonté avant la réparation. Essayé sous Windows Server 2022 à travers une version d'essai du module : `chkdsk` signale une erreur et `chkdsk /F /X` la répare. Elle contrôle d'abord, en lecture seule, que le volume est bien du ReiserFS et qu'il ne porte pas la marque d'un autre système. Sinon elle rend la main sans rien écrire. `--rebuild-tree` reste à lancer à la main.
+`urfsd.dll` fait la même chose avec sa fonction `ChkdskEx`, qui suit l'interface de ce module commun (`volformat/volchk.h`, publié par VolFormat). Avec `chkdsk /x`, un volume utilisé est démonté avant la réparation. Essayé sous Windows Server 2022 : `chkdsk` signale une erreur et `chkdsk /F /X` la répare. Elle contrôle d'abord, en lecture seule, que le volume est bien du ReiserFS et qu'il ne porte pas la marque d'un autre système. Sinon elle rend la main sans rien écrire. `--rebuild-tree` reste à lancer à la main.
 
 `format`, lui, charge bien `urfsd.dll`, qui doit être dans `System32` :
 
@@ -63,7 +63,54 @@ reg add HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters /v WritingSupport
 
 Une valeur déjà présente est gardée lors d'une mise à jour. Le pilote seul, sans cet installateur, reste en lecture seule. Certains volumes aussi : volume marqué abîmé par `reiserfsck`, format 3.5, noms qui ne sont pas classés par `r5`, journal non pris en charge, disque protégé en écriture.
 
-Quand le pilote vient de démarrer, l'installateur lance `rfsdopt /MOUNT` : un volume ReiserFS déjà branché, que Windows avait ouvert comme « RAW », est démonté pour que le pilote le prenne. Un volume utilisé à ce moment demande un redémarrage. Cette commande n'a pas encore été essayée sous Windows.
+Quand le pilote vient de démarrer, l'installateur lance `rfsdopt /MOUNT` : un volume ReiserFS déjà branché, que Windows avait ouvert comme « RAW », est démonté pour que le pilote le prenne. Un volume utilisé à ce moment demande un redémarrage.
+
+Un volume trouvé abîmé passe aussi en lecture seule jusqu'à sa réparation, et Windows en est averti. `reiserfsck --check X:` montre ce qui ne va pas, `reiserfsck --fix-fixable X:` répare les erreurs simples, puis le volume s'écrit de nouveau sans redémarrer. Si `reiserfsck` demande `--rebuild-tree`, copier d'abord le disque : des fichiers peuvent être perdus.
+
+## Disques internes et disques USB
+
+Le driver suit le réglage que Windows garde pour chaque disque (Gestion des disques, propriétés du disque, Stratégies) :
+
+- **Suppression rapide**, le réglage par défaut des disques USB depuis Windows 10 1809 : rien n'attend dans la mémoire de Windows. Ce qu'un programme écrit va aussitôt sur le disque, et un fichier y est entier quand il est fermé. Les nouveaux noms, les renommages et les suppressions sont sur le disque quand l'opération finit. Attendre la fin de la copie avant de débrancher.
+- **Meilleures performances**, ou un disque dans l'ordinateur : Windows garde d'abord en mémoire le contenu des fichiers et l'écrit un peu plus tard, comme avec NTFS. Les noms et les tailles sont groupés et écrits environ une fois par seconde. Après une coupure de courant, les derniers fichiers peuvent manquer, être plus courts ou finir par des zéros, mais ne montrent jamais ce qu'un autre fichier contenait à cet endroit. Quand un programme demande que son fichier soit écrit tout de suite, c'est fait avant qu'il reçoive la réponse. Utiliser « Retirer le périphérique en toute sécurité » pour un disque USB.
+
+Dans les deux cas, le journal garde le volume cohérent si le disque est débranché. Une carte mémoire est toujours traitée comme retirable, de même qu'un disque qui ne le dit pas. Pour choisir pour tous les disques ReiserFS, mettre `SyncOnClose` (REG_DWORD) à 1 (toujours) ou 0 (jamais) dans `HKLM\SYSTEM\CurrentControlSet\Services\rfsd\Parameters`, puis rebrancher le disque. Le cache d'écriture du disque lui-même reste réglé par Windows : le driver n'y touche pas, et demande au disque de le vider à chaque validation du journal.
+
+## Disques qui appartiennent maintenant à autre chose
+
+Un disque qui a contenu du ReiserFS peut en garder l'ancien superbloc après avoir été donné à un RAID Linux (md), à LVM, à LUKS, à bcache, à BitLocker ou à un autre système de fichiers. Y écrire détruirait ce qu'il contient maintenant. Le driver ne monte pas un tel disque, et `reiserfsck` et `chkdsk` le refusent : rien n'est écrit. Pour le rendre à ReiserFS, le formater avec `mkreiserfs`.
+
+Un disque formaté en ReiserFS sous Linux après avoir quitté un RAID peut garder la marque de ce RAID à sa fin (formats 0.90 et 1.0). Il est accepté quand les dates et la taille prouvent que ReiserFS est venu en dernier. Quand elles ne le prouvent pas, il est refusé : s'il est vraiment sain, effacer la marque sous Linux avec `mdadm --zero-superblock`.
+
+## Partitions agrandies ou réduites
+
+La taille d'un volume ReiserFS ne peut pas être changée sous Windows. Ne pas changer non plus celle de sa partition.
+
+- Partition **agrandie** par un autre programme : le volume marche toujours et garde son ancienne taille. La place ajoutée ne sert pas. Sous Linux, `resize_reiserfs` peut ensuite agrandir le volume.
+- Partition devenue **plus petite** que le volume : les fichiers qui étaient dans la partie perdue ne se lisent plus. Le driver monte ce volume en lecture seule, et `reiserfsck` et `chkdsk` le refusent sans rien écrire. Rendre aussitôt à la partition son ancienne taille, avant toute autre écriture sur le disque.
+
+## Disques chiffrés
+
+Le driver ne chiffre rien lui-même. Une fois un volume déverrouillé par VeraCrypt ou BitLocker, il s'utilise comme un autre : formatage, lecture, écriture, vérification, réparation et optimisation. Tant qu'il est verrouillé, rien n'est monté et rien n'est écrit. Essayé sous Windows Server 2022 avec VeraCrypt 1.26.31, avec un coffre dans un fichier et avec une partition chiffrée, et avec BitLocker sur des volumes de 400 Mo et de 20 Go. Les volumes chiffrés avec LUKS sont ouverts par le driver lui-même, voir plus bas.
+
+**VeraCrypt** décide de ce que l'optimisation peut faire. Il ne laisse pas passer le TRIM pour un coffre dans un fichier. `rfsdopt` retrouve le disque où est ce fichier : sur un disque dur il défragmente, sur un SSD il ne fait rien. Pour une partition chiffrée, le TRIM n'atteint le disque que s'il est permis dans les options de VeraCrypt ; sinon, VeraCrypt répond quand même que c'est fait. Si le disque reste introuvable, le programme prend `Global\VolFormatOptimize-NoDisk` à la place du nom avec le numéro du disque : une autre partition du même disque peut alors être optimisée en même temps, ce qui est plus lent.
+
+**BitLocker** garde pour lui quatre petites zones du volume. Ce qui y est écrit est refusé ou perdu. `mkreiserfs` et `reiserfsck` marquent ces zones comme occupées, pour qu'aucun fichier n'y aille, et refusent le volume s'ils ne les trouvent pas. Un volume ReiserFS où elles ne sont pas marquées, par exemple fait avant l'activation de BitLocker, est monté en lecture seule. Il n'est pas abîmé : `chkdsk X: /F` ou `reiserfsck --fix-fixable X:` les marque, et l'écriture devient possible. Si une de ces zones tombe sur le journal ou sur une autre partie fixe de ReiserFS, le volume reste en lecture seule ou ne peut pas être formaté. Le driver cherche de nouveau ces zones à chaque montage, et n'écrit que si chacune est réservée ou dans un fichier de `System Volume Information`. Les programmes ne peuvent pas changer les fichiers `FVE2.*` que BitLocker peut y mettre, et l'optimisation ne déplace rien de ce dossier. Formater avec `format` ou VolFormat peut retirer BitLocker, comme avec NTFS : vérifier le cadenas ensuite.
+
+**LUKS** est le chiffrement habituel de Linux. Faire un clic droit sur Ce PC et choisir « Déverrouiller avec ReiserFS » : les volumes LUKS trouvés sont listés, même sans lettre. La même entrée est sur chaque disque. Sous Windows 11, elle est dans « Afficher plus d'options ». Windows demande les droits d'administrateur, puis le mot de passe, et le volume déchiffré reçoit sa propre lettre. La même entrée le verrouille de nouveau.
+
+Le driver n'ouvre jamais un volume LUKS de lui-même. Si l'intérieur n'est pas du ReiserFS, il est refermé aussitôt, sa clé est effacée, rien n'est écrit, et le format vu est indiqué.
+
+- Ouverts : LUKS1 et LUKS2, en AES-XTS ou AES-CBC-ESSIV, secteurs de 512 à 4096 octets, mots de passe protégés par PBKDF2 (SHA-1, SHA-256, SHA-512) ou Argon2.
+- Refusés, avec la raison : les autres chiffrements (Serpent, Twofish), RIPEMD-160 et Whirlpool, un en-tête gardé sur un autre disque, le contrôle d'intégrité, un changement de chiffrement pas terminé, un en-tête abîmé.
+- LVM, dans les deux sens : des volumes logiques ReiserFS dans un volume LUKS, et des volumes LUKS dans des volumes logiques. Un mot de passe ouvre tous les volumes logiques ReiserFS d'un volume LUKS, chacun avec sa lettre, et la même entrée les verrouille ensemble. Seuls les volumes logiques simples sont ouverts : sur un seul disque, en 64 morceaux au plus. Le RAID, la répartition par bandes, un cache, l'allocation à la demande, les instantanés et un volume réparti sur plusieurs disques ne sont jamais ouverts : rien n'y est donc jamais écrit. Un volume logique qui a un instantané est en lecture seule, car y écrire fausserait l'instantané. LVM sans LUKS n'est pas ouvert.
+- Seul un mot de passe peut être tapé, de 256 caractères au plus. Les fichiers de clé, les jetons et le TPM ne sont pas pris en charge.
+- Un disque chiffré en entier, sans partition, n'est pas listé.
+- Argon2 demande la mémoire choisie à la création du volume, souvent 1 Go, pendant quelques secondes.
+- Les fichiers écrits sous Windows ont été relus identiques par un noyau Linux, avec les trois sortes de volumes essayées (LUKS2, LUKS1 en CBC, LUKS2 à secteurs de 4096 octets).
+- Le volume se ferme quand le disque est arraché ou retiré, et avant la veille ou la veille prolongée : il faut retaper le mot de passe. Le TRIM n'est pas transmis au disque.
+- Le mot de passe est effacé dès que la clé est trouvée. La clé reste dans la mémoire du driver tant que le volume est ouvert, comme avec les autres programmes de chiffrement. Si Windows plante à ce moment et qu'il est réglé pour écrire un vidage complet ou du noyau, la clé peut être dans ce fichier. Garder un tel vidage comme un secret, ou désactiver les vidages.
+- L'entrée sur Ce PC est ajoutée pour les utilisateurs connectés pendant l'installation. Les autres comptes se servent de l'entrée sur les disques, ou relancent l'installateur.
 
 ## Optimisation
 
@@ -81,7 +128,7 @@ C'est le pilote qui fait chaque changement, par petites étapes qui passent par 
 | 5 | lecture seule, verrouillé, ou écriture éteinte dans le pilote |
 | 6 | échec |
 
-Une seule optimisation à la fois par disque : le programme tient `Global\VolFormatOptimize-Disk<n>`, le même nom que VolFormat. L'installateur ajoute la tâche `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), avec les mêmes réglages que la tâche `ScheduledDefrag` de Windows : maintenance automatique, tous les 7 jours, pas sur batterie. Il ne remplace jamais `defrag.exe`. Pour le `defrag.com` commun de VolFormat, il écrit les valeurs `Optimize...` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS` (`volformat/volopt.h`, un brouillon pas encore déclaré définitif). Essayé sous Windows Server 2022, sauf le TRIM et le lancement automatique.
+Une seule optimisation à la fois par disque : le programme tient `Global\VolFormatOptimize-Disk<n>`, le même nom que VolFormat. L'installateur ajoute la tâche `ReiserFS for Windows\Optimize` (`installation/optimisation.xml`), avec les mêmes réglages que la tâche `ScheduledDefrag` de Windows : maintenance automatique, tous les 7 jours, pas sur batterie. Il ne remplace jamais `defrag.exe`. Pour le `defrag.com` commun de VolFormat, il écrit les valeurs `Optimize...` dans `HKLM\SOFTWARE\VolFormat\Checkers\ReiserFS` (`volformat/volopt.h`). Essayé sous Windows Server 2022, sauf le TRIM et le lancement automatique.
 
 ## Tests
 
