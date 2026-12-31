@@ -9,9 +9,9 @@ on:
         description: Branche a essayer
         default: integration/0.28
       etape:
-        description: "etat : lire les reglages de la machine ; essai : compiler, charger et lire ; ecriture : la meme chose, ecriture allumee ; abime : volumes abimes et reparation ; autres : disques RAID, LVM ou LUKS ; chiffre : volume VeraCrypt deverrouille ; arrachage : disque chiffre arrache, compare a NTFS ; bitlocker : volume BitLocker deverrouille ; plein : volume BitLocker rempli, verrouille et relu plusieurs fois ; luks : volumes LUKS faits sous Linux, ouverts sous Windows, relus sous Linux ; vitesse : a cote de NTFS, FAT32 et exFAT ; coupe : le disque part pendant l'ecriture, regle comme interne puis comme USB ; refus : un disque qui refuse des ecritures ; taille : agrandir et retrecir un volume et sa partition ; manuelle : installer le pilote a la main avec les commandes du guide, s'en servir et le retirer"
+        description: "etat : lire les reglages de la machine ; essai : compiler, charger et lire ; ecriture : la meme chose, ecriture allumee ; abime : volumes abimes et reparation ; autres : disques RAID, LVM ou LUKS ; chiffre : volume VeraCrypt deverrouille ; arrachage : disque chiffre arrache, compare a NTFS ; bitlocker : volume BitLocker deverrouille ; plein : volume BitLocker rempli, verrouille et relu plusieurs fois ; luks : volumes LUKS faits sous Linux, ouverts sous Windows, relus sous Linux ; vitesse : a cote de NTFS, FAT32 et exFAT ; coupe : le disque part pendant l'ecriture, regle comme interne puis comme USB ; refus : un disque qui refuse des ecritures ; taille : agrandir et retrecir un volume et sa partition ; memoire : ce que le pilote garde apres beaucoup de tours, puis son dechargement ; manuelle : installer le pilote a la main avec les commandes du guide, s'en servir et le retirer"
         type: choice
-        options: [etat, essai, ecriture, abime, autres, chiffre, arrachage, bitlocker, plein, luks, vitesse, coupe, refus, taille, manuelle]
+        options: [etat, essai, ecriture, abime, autres, chiffre, arrachage, bitlocker, plein, luks, vitesse, coupe, refus, taille, memoire, manuelle]
         default: etat
       machine:
         description: Version de Windows Server
