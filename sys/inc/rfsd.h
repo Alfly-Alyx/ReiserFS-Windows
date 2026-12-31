@@ -1436,6 +1436,11 @@ RfsdIsOfBitLocker(
         IN PUNICODE_STRING  Name OPTIONAL
         );
 
+BOOLEAN
+RfsdIsUnderBitLocker(
+        IN PRFSD_VCB Vcb
+        );
+
 // FALSE: BitLocker keeps places of the volume that ReiserFS does not know
 BOOLEAN
 RfsdFveAreasReserved(
