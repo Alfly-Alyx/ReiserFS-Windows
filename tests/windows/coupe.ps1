@@ -39,10 +39,13 @@ public static class Coupe {
   }
   public static void Demarre(string d, bool toutSur) { tout = toutSur; Finis = 0; Erreur = ""; surs.Clear(); partis.Clear(); documents.Clear();
     fil = new Thread(() => { try { for (int i = 0; i < 1000000; i++) { Un(d, i); Finis = i + 1; if (i >= 700) lock (surs) { surs.Remove(i - 700); partis.Remove(i - 700); } if (i >= 700) File.Delete(d + "a" + (i - 700)); } } catch (Exception e) { Erreur = e.Message; } }); fil.Start(); }
+  static HashSet<int> surs0, partis0; static int documents0;
+  // Ce qui est deja promis maintenant : une image du disque prise ensuite doit le contenir
+  public static void Fige() { lock (surs) { surs0 = new HashSet<int>(surs); partis0 = new HashSet<int>(partis); documents0 = documents.Count; } }
   public static bool Arrete() { return fil.Join(60000); }
   static bool Egal(byte[] a, byte[] b) { if (a.Length != b.Length) return false; for (int k = 0; k < a.Length; k++) if (a[k] != b[k]) return false; return true; }
   // "" si tout ce qui devait etre sur le disque y est, et si rien d'ancien ne se voit
-  public static string Relit(string d, out string compte) {
+  public static string Relit(string d, bool image, out string compte) { var surs = image ? surs0 : Coupe.surs; var partis = image ? partis0 : Coupe.partis; int promis = image ? documents0 : documents.Count;
     int entiers = 0, courts = 0, zeros = 0, absents = 0; compte = "";
     for (int i = Math.Max(0, Finis - 700); i <= Finis; i++) { if (i % 7 == 5) continue; string nom = d + "a" + i; var y = Attendu(i); bool sur = surs.Contains(i);
       if (!File.Exists(nom)) { if (sur) return "a" + i + " manque"; absents++; continue; }
@@ -51,8 +54,8 @@ public static class Coupe {
       for (int k = 0; k < x.Length; k++) { if (x[k] == Vieux) return "a" + i + " montre un ancien contenu, octet " + k; if (x[k] == 0) z++; else if (x[k] != y[k]) return "a" + i + " : octet " + k + " d'un autre fichier"; }
       if (z > 0) zeros++; else if (x.Length < y.Length) courts++; else entiers++; }
     foreach (int i in partis) if (File.Exists(d + "s" + i) || File.Exists(d + "t" + i)) return "l'ancien nom de " + i + " est revenu";
-    if (File.Exists(d + "document")) { var x = File.ReadAllBytes(d + "document"); int v = documents.FindLastIndex(i => Egal(x, Attendu(i))); if (v < 0) return "le document enregistre n'est aucune de ses versions"; if (tout && v < documents.Count - 2) return "le document est une vieille version"; compte = "document : version " + (v + 1) + " sur " + documents.Count + " ; "; }
-    else if (documents.Count > 300 || tout && documents.Count > 1) return "le document manque";
+    if (File.Exists(d + "document")) { var x = File.ReadAllBytes(d + "document"); int v = documents.FindLastIndex(i => Egal(x, Attendu(i))); if (v < 0) return "le document enregistre n'est aucune de ses versions"; if (tout && v < promis - 2) return "le document est une vieille version"; compte = "document : version " + (v + 1) + " sur " + documents.Count + " ; "; }
+    else if (promis > 300 || tout && promis > 1) return "le document manque";
     compte += entiers + " entiers, " + courts + " plus courts, " + zeros + " finis par des zeros, " + absents + " absents"; return ""; }
   // Remplit le disque par le cache ; rend ce que le programme croit avoir ecrit
   public static long Plein(string n) { long t = 0; var b = Contenu(5); try { using (var f = new FileStream(n, FileMode.Create, FileAccess.Write, FileShare.None, 1)) for (; ; ) { f.Write(b, 0, b.Length); t += b.Length; } } catch (IOException e) { Erreur = e.Message; } return t; }
@@ -64,6 +67,10 @@ public static class Coupe {
 }
 '@
 $cle = 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters'
+# Detacher le disque laisse peut-etre a Windows le temps de vider sa memoire. Une copie instantanee du lecteur qui porte
+# le fichier du disque donne ce qu'une coupure de courant aurait laisse, sans que rien ne soit prevenu.
+function Photo { $c = Invoke-CimMethod -ClassName Win32_ShadowCopy -MethodName Create -Arguments @{ Volume = "$($d.Substring(0, 2))\"; Context = 'ClientAccessible' }
+    if ($c.ReturnValue) { throw "copie instantanee : $($c.ReturnValue)" }; Get-CimInstance Win32_ShadowCopy | Where-Object ID -eq $c.ShadowID }
 $d = Attache "$t\ecrit.img" @('gpt')
 foreach ($mode in 'interne', 'USB') {
     $null = New-ItemProperty $cle SyncOnClose -PropertyType DWord -Value ([int]($mode -eq 'USB')) -Force
@@ -83,10 +90,22 @@ foreach ($mode in 'interne', 'USB') {
     foreach ($ms in 700, 1600, 3000, 5000, 8000, 12000) {
         $n++; $null = New-Item -ItemType Directory "${r}c$n"; [Coupe]::Vide($v)
         [Coupe]::Demarre("${r}c$n\", $mode -eq 'USB'); Start-Sleep -Milliseconds $ms
+        [Coupe]::Fige(); $photo = try { Photo } catch { "$_" }
+        Verifie "$mode, courant coupe $n : image prise pendant l'ecriture" ($photo.DeviceObject -and [Coupe]::Erreur -eq '') "$photo $([Coupe]::Erreur)"
         Detache $d; Verifie "$mode, coupure $n : le programme s'arrete" ([Coupe]::Arrete())
+        if ($photo.DeviceObject) {
+            $null = Lance 'cmd.exe' @('/c', "copy /y /b $($photo.DeviceObject)$($d.Substring(2)) $t\photo.vhd"); Remove-CimInstance $photo
+            Fsck "$t\photo.vhd" "$mode, courant coupe $n"
+            $r = Rattache "$t\photo.vhd"; $k = ''
+            $c = try { [Coupe]::Relit("${r}c$n\", $true, [ref]$k) } catch { "$_" }
+            Verifie "$mode, courant coupe $n : contenu" ($c -eq '') $c; Note "         $k"
+            $c = Pareil "${r}hasard\" $m; Verifie "$mode, courant coupe $n : les autres fichiers" ($c -eq '') $c
+            Essaie "$mode, courant coupe $n : s'ecrit de nouveau" { [IO.File]::WriteAllText("${r}apres", 'x') }
+            Detache "$t\photo.vhd"
+        }
         Fsck $d "$mode, coupure $n"
         $r = Rattache $d; $k = ''
-        $c = try { [Coupe]::Relit("${r}c$n\", [ref]$k) } catch { "$_" }
+        $c = try { [Coupe]::Relit("${r}c$n\", $false, [ref]$k) } catch { "$_" }
         Verifie "$mode, coupure $n apres $ms ms, $([Coupe]::Finis) fichiers" ($c -eq '' -and [Coupe]::Finis -gt 0) $c; Note "         $k"
         $c = Pareil "${r}hasard\" $m; Verifie "$mode, coupure $n : les autres fichiers" ($c -eq '') $c
         $null = Lance 'cmd.exe' @('/c', "rd /s /q ${r}c$n")
