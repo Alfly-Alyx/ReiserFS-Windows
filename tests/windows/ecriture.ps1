@@ -109,6 +109,7 @@ Refuse 'deplacer un dossier dans lui-meme' { [IO.Directory]::Move("${r}autre", "
 
 Note '[ecriture] deux noms du meme fichier'
 $o = Lance 'cmd.exe' @('/c', "mklink /H ${r}second ${r}UN.txt")
+Verifie 'un dossier plein de dossiers a un seul lien, comme sous NTFS' ([Vol]::Identite("${r}") -like '1 lie*') ([Vol]::Identite("${r}"))
 Verifie 'mklink /H' ([Vol]::Identite("${r}second") -like '2 liens*') "$o $([Vol]::Identite("${r}second"))"
 Essaie 'ce qui est ecrit par un nom se lit par l''autre' { [IO.File]::WriteAllText("${r}second", 'par le second'); if ([IO.File]::ReadAllText("${r}UN.txt") -ne 'par le second') { throw [IO.File]::ReadAllText("${r}UN.txt") } }
 Essaie 'supprimer un nom garde l''autre' { [IO.File]::Delete("${r}UN.txt"); if ([IO.File]::ReadAllText("${r}second") -ne 'par le second') { throw 'contenu' } }
@@ -166,9 +167,32 @@ $avant = (Get-ChildItem "${r}cible" -Recurse).Count
 $o = Lance 'cmd.exe' @('/c', "ren ${r}liens\relatif renomme && ren ${r}liens\jonction jrenommee"); Verifie 'renommer un lien et une jonction' ((Get-Item "${r}liens\renomme").LinkType -and [IO.File]::ReadAllText("${r}liens\jrenommee\f") -eq 'par le lien') $o
 $o = Lance 'cmd.exe' @('/c', "del ${r}liens\renomme && rd ${r}liens\drelatif && rd ${r}liens\jrenommee")
 Verifie 'supprimer des liens garde les cibles' (-not (Test-Path "${r}liens\drelatif") -and -not (Test-Path "${r}liens\jrenommee") -and (Get-ChildItem "${r}cible" -Recurse).Count -eq $avant) $o
+# Supprimer puis refaire aussitot, sous le meme nom : rien de l'ancien ne doit rester en memoire
+$faux = @(); $null = New-Item -ItemType Directory "${r}refaits"
+foreach ($i in 1..60) {
+    $n = "${r}refaits\l$($i % 3)"; $c = "..\cible-$('{0:d3}' -f $i)$('x' * ($i % 5 * 40))"
+    try { [IO.File]::Delete($n) } catch { $faux += "effacer $i : $_" }
+    $null = Lance 'cmd.exe' @('/c', "mklink $n $c"); $lu = "$((Get-Item -LiteralPath $n -Force -ErrorAction SilentlyContinue).Target)"
+    if ($lu -notlike "*$($c.Substring(3))") { $faux += "$i : $lu au lieu de $c" }
+}
+Verifie 'lien supprime puis refait aussitot : sa nouvelle cible' ($faux.Count -eq 0) ($faux -join ' ; ')
+$faux = @()
+foreach ($i in 1..60) {
+    $n = "${r}refaits\f"; [IO.File]::Delete($n); $x = "$i ".PadRight(@(20, 3000, 9000, 70000)[$i % 4], [char](65 + $i % 26))
+    [IO.File]::WriteAllText($n, $x); if ([IO.File]::ReadAllText($n) -cne $x) { $faux += "$i" }
+}
+Verifie 'fichier supprime puis refait aussitot : son nouveau contenu' ($faux.Count -eq 0) "$faux"
+Essaie 'un nom devient fichier, lien, dossier, puis lien' {
+    $n = "${r}refaits\n"; [IO.File]::WriteAllText($n, 'fichier'); [IO.File]::Delete($n)
+    $null = Lance 'cmd.exe' @('/c', "mklink $n ..\cible\f"); if ((Get-Item -LiteralPath $n -Force).LinkType -ne 'SymbolicLink') { throw 'pas un lien' }
+    [IO.File]::Delete($n); $null = [IO.Directory]::CreateDirectory($n); $g = Get-Item -LiteralPath $n -Force; if ($g.LinkType -or -not $g.PSIsContainer) { throw "pas un dossier : $($g.LinkType) $($g.Attributes)" }
+    [IO.Directory]::Delete($n); $null = Lance 'cmd.exe' @('/c', "mklink $n ..\cible\plus-tard"); if ("$((Get-Item -LiteralPath $n -Force).Target)" -notlike '*plus-tard') { throw 'ancienne cible' }
+}
+$null = Lance 'cmd.exe' @('/c', "rd /s /q ${r}refaits")
 $o = Lance 'cmd.exe' @('/c', "rd /s /q ${r}liens")
 Verifie 'rd /s sur un dossier plein de liens garde les cibles' (-not (Test-Path "${r}liens") -and (Get-ChildItem "${r}cible" -Recurse).Count -eq $avant) $o
 $null = New-Item -ItemType Directory "${r}restent"; $o = Lance 'cmd.exe' @('/c', "mklink /J ${r}restent\j ${r}cible && mklink ${r}restent\s ..\cible\f")
+$o = python -I "$here\liens.py" ecrit "${r}longs" 2>&1 | Out-String; Verifie 'liens vers des chemins de 1 a 3976 octets' ($LASTEXITCODE -eq 0) $o; Note $o
 
 Note '[ecriture] operations au hasard, comparees a NTFS'
 foreach ($g in 1, 2, 3) {
@@ -222,6 +246,21 @@ $o = Lance $opt @($rx, '/L'); Verifie 'TRIM de l''espace libre' ($LASTEXITCODE -
 $o = Lance $opt @($rx, '/O'); Note "         /O : code $LASTEXITCODE $o"
 $o = Lance $opt @('/AUTO'); Verifie 'rfsdopt /AUTO' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"; Note "         $o"
 Essaie 'ecrire et supprimer avec TRIM' { 1..60 | ForEach-Object { [IO.File]::WriteAllBytes("$rx\t$_", (New-Object byte[] 50000)) }; 1..60 | ForEach-Object { if ($_ % 3) { [IO.File]::Delete("$rx\t$_") } } }
+# Des TRIM en route pendant que d'autres fichiers reprennent les blocs, puis un verrouillage aussitot
+$fond = Start-Process cmd.exe -ArgumentList '/c', "for /L %i in (1,1,40) do $opt $rx /L" -PassThru -WindowStyle Hidden
+Essaie 'reprendre les blocs pendant les TRIM' {
+    foreach ($tour in 1..12) {
+        1..80 | ForEach-Object { $b = New-Object byte[] (3000 + 700 * $_); for ($i = 0; $i -lt $b.Length; $i += 512) { $b[$i] = ($_ + $tour) % 251 }; [IO.File]::WriteAllBytes("$rx\r$_", $b) }
+        1..80 | ForEach-Object { if ($_ % 4) { [IO.File]::Delete("$rx\r$_") } }
+    }
+    foreach ($k in 4, 40, 80) { $b = [IO.File]::ReadAllBytes("$rx\r$k"); for ($i = 0; $i -lt $b.Length; $i += 512) { if ($b[$i] -ne ($k + 12) % 251) { throw "r$k change a l'octet $i" } } }
+}
+Verifie 'optimisation en meme temps : finie' ($fond.WaitForExit(120000)) "toujours en cours"
+foreach ($tour in 1..5) {
+    1..80 | ForEach-Object { [IO.File]::WriteAllBytes("$rx\r$_", (New-Object byte[] 30000)) }; 1..80 | ForEach-Object { [IO.File]::Delete("$rx\r$_") }
+    $o = Lance 'fsutil.exe' @('volume', 'dismount', $rx); if ($LASTEXITCODE) { Verifie "demontage $tour juste apres des suppressions" $false "$LASTEXITCODE $o" }
+}
+Verifie 'cinq demontages juste apres des suppressions' (Test-Path "$rx\hasard1") ''
 $c = Pareil "$rx\hasard1\" "$t\miroir1\"; Verifie 'contenu inchange apres TRIM' ($c -eq '') $c
 Detache $vx
 $null = Mount-DiskImage $vx -StorageType VHDX -Access ReadWrite; $rx = "$(Lettre $vx):"
@@ -290,6 +329,7 @@ foreach ($g in 1..4) {
     Fsck $d "apres l'arrachage $g"
     $r = Rattache $d
 }
+$o = python -I "$here\liens.py" relit "${r}longs" 2>&1 | Out-String; Verifie 'les memes, apres plusieurs montages' ($LASTEXITCODE -eq 0) $o; Note $o
 Verifie 'les liens crees sont toujours la' ([IO.File]::ReadAllText("${r}restent\j\f") -eq 'par le lien' -and [IO.File]::ReadAllText("${r}restent\s") -eq 'par le lien')
 $o = Lance 'cmd.exe' @('/c', "rd /s /q ${r}hasard1 ${r}hasard2 ${r}hasard3 ${r}ps"); Verifie 'tout supprimer' (-not (Test-Path "${r}hasard3")) $o
 Note '[ecriture] cliche instantane'

@@ -175,6 +175,9 @@ RfsdPnpQueryRemove (
         CcWaitForCurrentLazyWriterActivity();
 #endif
 
+#if RFSD_JOURNAL_WRITE
+        RfsdPauseTrims(Vcb);
+#endif
         ExAcquireResourceExclusiveLite(
             &Vcb->MainResource, TRUE );
         VcbAcquired = TRUE;
@@ -187,6 +190,9 @@ RfsdPnpQueryRemove (
                             Vcb, IrpContext->FileObject));
         Status = RfsdLockVcb(Vcb, IrpContext->FileObject);
 
+        #if RFSD_JOURNAL_WRITE
+        RfsdAllowTrims(Vcb);        // A locked volume frees nothing
+#endif
         RfsdPrint((DBG_PNP, "RfsdPnpQueryRemove: RfsdPurgeVolume ...\n"));
         RfsdPurgeVolume(Vcb, TRUE);
 

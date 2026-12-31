@@ -304,7 +304,7 @@ RfsdChooseTarget (IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimi
     Count = min(Count, LONG_PIECE(Vcb));
 
     if ((Optimize->TooLong != 0 && Count >= Optimize->TooLong) ||
-        Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + Vcb->AheadBlocks + Count + SPARE_BLOCKS) {
+        Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + Vcb->TrimBlocks + Vcb->AheadBlocks + Count + SPARE_BLOCKS) {
         Optimize->Skipped++;
         return STATUS_SUCCESS;
     }
@@ -335,6 +335,9 @@ RfsdCopyBlocks (IN PRFSD_VCB Vcb, IN PULONG From, IN PULONG To, IN ULONG Count)
     Buffer = ExAllocatePoolWithTag(PagedPool, max((SIZE_T) Count * Size, PAGE_SIZE), RFSD_POOL_TAG);
     if (!Buffer) {
         return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    if (Vcb->GatherCount > 0) {             // Small contents still wait in memory
+        Status = RfsdSyncVolume(Vcb);
     }
     for (i = 0; NT_SUCCESS(Status) && i < Count; i += n) {
         for (n = 1; n < Part && i + n < Count && From[i + n] == From[i] + n; n++);

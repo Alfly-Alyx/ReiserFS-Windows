@@ -31,7 +31,7 @@ public static class Luks {
   public static string Brut(int disque, int partition, long debut, long taille) { using (var h = CreateFileW(@"\\?\GLOBALROOT\Device\Harddisk" + disque + @"\Partition" + partition, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
     if (h.IsInvalid) return "erreur " + Marshal.GetLastWin32Error(); using (var s = SHA256.Create()) { var b = new byte[1 << 20]; int n; long p, lue = taille;
       SetFilePointerEx(h, debut, out p, 0); while (taille > 0 && ReadFile(h, b, (int)Math.Min(b.Length, taille), out n, IntPtr.Zero) && n > 0) { s.TransformBlock(b, 0, n, b, 0); taille -= n; } if (p != debut || taille == lue) return "rien lu " + Guid.NewGuid(); s.TransformFinalBlock(b, 0, 0); return BitConverter.ToString(s.Hash); } } }
-  static void Tous(string d, string nom, List<string> l) { foreach (var e in new DirectoryInfo(d).GetFileSystemInfos()) if (e is DirectoryInfo) Tous(e.FullName, nom + e.Name + "/", l); else using (var s = SHA256.Create()) using (var f = File.OpenRead(e.FullName))
+  static void Tous(string d, string nom, List<string> l) { foreach (var e in new DirectoryInfo(d).GetFileSystemInfos()) if ((e.Attributes & FileAttributes.ReparsePoint) != 0) continue; else if (e is DirectoryInfo) Tous(e.FullName, nom + e.Name + "/", l); else using (var s = SHA256.Create()) using (var f = File.OpenRead(e.FullName))
     l.Add(BitConverter.ToString(s.ComputeHash(f)).Replace("-", "").ToLower() + "  " + nom + e.Name); }
   public static string[] Sommes(string d) { var l = new List<string>(); Tous(d, "", l); l.Sort(StringComparer.Ordinal); return l.ToArray(); }
 }
@@ -94,6 +94,7 @@ foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
     if (Test-Path "$src\sommes-$($c.P).txt") { Verifie "$($c.Nom) : contenu de Linux" (Pareils @([IO.File]::ReadAllLines("$src\sommes-$($c.P).txt")) @([Luks]::Sommes($r))) }
     $m = "$t\luks$($c.P)"; $null = New-Item -ItemType Directory $m, "${r}h" -Force
     Essaie "$($c.Nom) : operations au hasard" { Note "         $([Miroir]::Hasard("${r}h\", "$m\", 20 + $c.P, 250))" }
+    $o = python -I "$here\liens.py" ecrit "${r}longs" 2>&1 | Out-String; Verifie "$($c.Nom) : liens de toutes les longueurs" ($LASTEXITCODE -eq 0) $o; python -I "$here\liens.py" liste "$src\liens.txt"
     $null = [Luks]::Ferme($nom, $false); $r = OuvreLuks $c.P $c.Mdp $false; $s = Pareil "${r}h\" "$m\"; Verifie "$($c.Nom) : relu apres un nouveau deverrouillage" ($s -eq '') $s
     # Arrache pendant une ecriture : ce que Windows a dit ecrit doit rester
     [Miroir]::Demarre("${r}", $true); Start-Sleep 3; Dismount-DiskImage $disque | Out-Null; $null = [Miroir]::Arrete(); $finis = [Miroir]::Finis
@@ -102,6 +103,7 @@ foreach ($c in $cas | Where-Object Droits -eq 'ecriture') {
     $p = [Miroir]::Perdus($r, $finis); Verifie "$($c.Nom) : les derniers des $finis fichiers finis sont la" ($finis -gt 5 -and $p -like '0 absents et 0 faux*') $p
     $s = Pareil "${r}h\" "$m\"; Verifie "$($c.Nom) : le reste est intact" ($s -eq '') $s
     $x = $r.Substring(0, 2); $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$($c.Nom) : reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
+    $o = python -I "$here\liens.py" relit "${r}longs" 2>&1 | Out-String; Verifie "$($c.Nom) : ces liens apres l'arrachage" ($LASTEXITCODE -eq 0) $o
     # Ce que Linux doit retrouver
     [IO.File]::WriteAllLines("$src\windows-$($c.P).txt", [Luks]::Sommes($r), (New-Object Text.UTF8Encoding $false))
     $k = [Luks]::Ferme($nom, $false); Verifie "$($c.Nom) : verrouille" ($k -eq 0) "$k $([Luks]::Erreur)"

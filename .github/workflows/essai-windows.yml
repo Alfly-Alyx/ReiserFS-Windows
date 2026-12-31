@@ -1,0 +1,138 @@
+# Essai du pilote dans une machine Windows Server de GitHub, jetee apres usage.
+# Declenchement a la main seulement.
+name: Essai Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      branche:
+        description: Branche a essayer
+        default: integration/0.28
+      etape:
+        description: "etat : lire les reglages de la machine ; essai : compiler, charger et lire ; ecriture : la meme chose, ecriture allumee ; abime : volumes abimes et reparation ; autres : disques RAID, LVM ou LUKS ; chiffre : volume VeraCrypt deverrouille ; arrachage : disque chiffre arrache, compare a NTFS ; bitlocker : volume BitLocker deverrouille ; plein : volume BitLocker rempli, verrouille et relu plusieurs fois ; luks : volumes LUKS faits sous Linux, ouverts sous Windows, relus sous Linux ; vitesse : a cote de NTFS, FAT32 et exFAT ; coupe : le disque part pendant l'ecriture, regle comme interne puis comme USB ; refus : un disque qui refuse des ecritures ; manuelle : installer le pilote a la main avec les commandes du guide, s'en servir et le retirer"
+        type: choice
+        options: [etat, essai, ecriture, abime, autres, chiffre, arrachage, bitlocker, plein, luks, vitesse, coupe, refus, manuelle]
+        default: etat
+      machine:
+        description: Version de Windows Server
+        type: choice
+        options: [windows-2022, windows-2025]
+        default: windows-2022
+
+permissions:
+  contents: read
+  statuses: write     # surveille.ps1 note ou en est l'essai : le journal est perdu si la machine meurt
+  checks: write       # apres-arret.ps1 envoie le code de l'ecran bleu
+
+concurrency: essai-windows
+
+jobs:
+  # Windows Server 2025 n'a pas de quoi compiler un driver sur GitHub : il est compile a cote et passe par le cache
+  # interne d'Actions, que personne ne peut telecharger. Le cache est efface a la main apres l'essai.
+  pilote:
+    if: inputs.machine != 'windows-2022' && inputs.etape != 'etat'
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.branche }}
+          persist-credentials: false
+      - shell: powershell
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          & "$vs\MSBuild\Current\Bin\amd64\MSBuild.exe" sys\src\rfsd.vcxproj /nologo /v:m /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off "/p:OutDir=C:\rfsd-essai\pilote\" "/p:IntDir=C:\rfsd-obj\"
+          exit $LASTEXITCODE
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: C:\rfsd-essai\pilote
+          key: pilote-${{ github.run_id }}-${{ github.run_attempt }}
+  # Les volumes LUKS viennent de cryptsetup, sous Linux, et passent par le meme cache interne.
+  luks-avant:
+    if: inputs.etape == 'luks'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.branche }}
+          persist-credentials: false
+      - run: bash tests/linux/luks.sh avant luks-essai
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: luks-essai
+          key: luks-avant-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+  luks-apres:
+    needs: windows
+    if: ${{ !cancelled() && inputs.etape == 'luks' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.branche }}
+          persist-credentials: false
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: luks-essai
+          key: luks-apres-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - run: bash tests/linux/luks.sh apres luks-essai
+  windows:
+    needs: [pilote, luks-avant]
+    if: ${{ !cancelled() && needs.pilote.result != 'failure' && needs.luks-avant.result != 'failure' }}
+    runs-on: ${{ inputs.machine }}
+    timeout-minutes: 15
+    steps:
+      - name: Reglages de la machine
+        shell: powershell
+        run: |
+          Add-Type -TypeDefinition @'
+          using System.Runtime.InteropServices;
+          public static class CI {
+            [StructLayout(LayoutKind.Sequential)] public struct I { public uint Length, Options; }
+            [DllImport("ntdll")] public static extern int NtQuerySystemInformation(int c, ref I i, int n, out int r);
+            public static uint Options() { var i = new I(); i.Length = 8; int r; return NtQuerySystemInformation(103, ref i, 8, out r) < 0 ? 0 : i.Options; }
+          }
+          '@
+          $o = [CI]::Options()
+          "Windows : $([Environment]::OSVersion.Version)"
+          "integrite du code : 0x{0:X} (signature de test : {1}, integrite de la memoire : {2})" -f $o, [bool]($o -band 2), [bool]($o -band 0x400)
+          try { "Secure Boot : $(Confirm-SecureBootUEFI)" } catch { "Secure Boot : $($_.Exception.Message)" }
+          bcdedit /enum '{current}'
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Directory | ForEach-Object { "$($_.Name) : noyau $(Test-Path "$($_.FullName)\km\ntifs.h")" }
+          "signature_test=$([bool]($o -band 2))" >> $env:GITHUB_ENV
+          exit 0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: inputs.etape != 'etat'
+        with:
+          ref: ${{ inputs.branche }}
+          persist-credentials: false
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: needs.pilote.result == 'success'
+        with:
+          path: C:\rfsd-essai\pilote
+          key: pilote-${{ github.run_id }}-${{ github.run_attempt }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: needs.luks-avant.result == 'success'
+        with:
+          path: luks-essai
+          key: luks-avant-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - name: Essai
+        if: inputs.etape != 'etat'
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ETAPE: ${{ inputs.etape }}
+        run: ./tests/windows/surveille.ps1 -Ecriture:$${{ inputs.etape == 'ecriture' || inputs.etape == 'abime' || inputs.etape == 'autres' || inputs.etape == 'chiffre' || inputs.etape == 'arrachage' || inputs.etape == 'bitlocker' || inputs.etape == 'plein' || inputs.etape == 'luks' || inputs.etape == 'vitesse' || inputs.etape == 'coupe' || inputs.etape == 'refus' }} -Manuelle:$${{ inputs.etape == 'manuelle' }}     # tout est ecrit dans le journal : aucun fichier n'est garde
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: ${{ !cancelled() && inputs.etape == 'luks' }}
+        with:
+          path: luks-essai
+          key: luks-apres-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true

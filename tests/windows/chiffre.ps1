@@ -100,7 +100,7 @@ if ($env:ETAPE -eq 'arrachage') { foreach ($fs in 'ReiserFS', 'NTFS') { if ($fs 
     $null = Ferme; $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite -NoDriveLetter; Start-Sleep 5
     $p = Partition1 $d; $dev = "\Device\Harddisk$($p.DiskNumber)\Partition$($p.PartitionNumber)"
     $c = Ouvre $dev; $e = [Etat]::Volume($x); $c = [Miroir]::Perdus($m, $n); Note "         $n fichiers annonces ecrits : $c ; signale abime : $e"
-    if ($force) { Verifie "$cas : rien de perdu" ($n -gt 0 -and $c -like '0 absents et 0 faux*') $c }
+    if ($force -and $cas -like '*ReiserFS*') { Verifie "$cas : rien de perdu" ($n -gt 0 -and $c -like '0 absents et 0 faux*') $c }
     if ($fs -eq 'ReiserFS') { $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$cas : reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o" }
     $null = Ferme
 } } }

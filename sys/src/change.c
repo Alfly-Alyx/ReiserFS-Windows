@@ -30,7 +30,7 @@
  *   Fcb->MainResource       contents of a file, as seen by programs
  *   Fcb->PagingIoResource   sizes and blocks of a file; never held during a flush or a purge
  *   Vcb->TreeResource       the blocks of the tree: shared to read, exclusive for a transaction
- *   Vcb->AheadMutex         the files that are ahead; nothing else is taken while it is held
+ *   Vcb->AheadMutex         the files that are ahead; only TrimMutex is taken while it is held
  */
 
 /* INCLUDES *****************************************************************/
@@ -75,7 +75,7 @@ static NTSTATUS RfsdNameToDisk(IN PUNICODE_STRING Name, OUT POEM_STRING Disk);
 static BOOLEAN RfsdIsNewNameValid(IN PUNICODE_STRING Name);
 static VOID RfsdReloadInodes(IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key);
 static VOID RfsdSetSizes(IN PRFSD_FCB Fcb, IN LONGLONG Size);
-static NTSTATUS RfsdWriteParts(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, OUT PULONG Written);
+static NTSTATUS RfsdWriteParts(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, IN BOOLEAN Later, OUT PULONG Written);
 static ULONG RfsdBlocksFor(IN PRFSD_VCB Vcb, IN LONGLONG Size);
 static VOID RfsdPromise(IN PRFSD_FCB Fcb, IN ULONG Blocks);
 static BOOLEAN RfsdGoAhead(IN PRFSD_FCB Fcb, IN LONGLONG Size);
@@ -111,6 +111,7 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdSyncChanges)
 #pragma alloc_text(PAGE, RfsdSyncPlaces)
 #pragma alloc_text(PAGE, RfsdSyncNames)
+#pragma alloc_text(PAGE, RfsdSendChanges)
 #pragma alloc_text(PAGE, RfsdCanBeUnplugged)
 #pragma alloc_text(PAGE, RfsdDiskSays)
 #pragma alloc_text(PAGE, RfsdGetSetting)
@@ -179,7 +180,8 @@ RfsdEndChange (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
 {
     PAGED_CODE();
 
-    if (Vcb->GroupCount > 0 && Vcb->JournalReady) {
+    Vcb->MayGather = FALSE;
+    if ((Vcb->GroupCount > 0 || Vcb->GatherCount > 0) && Vcb->JournalReady) {
         if (!CommitThread) {
             NTSTATUS SyncStatus = RfsdSyncVolume(Vcb);
 
@@ -326,11 +328,43 @@ RfsdSleepTime (VOID)
     return (LONGLONG) (KeQueryInterruptTime() - Awake);
 }
 
+/* Tells the disk what is free, without any lock. */
+static IO_WORKITEM_ROUTINE_EX RfsdTrimLater;
+
+_Use_decl_annotations_
+static VOID NTAPI
+RfsdTrimLater (PVOID IoObject, PVOID Context, PIO_WORKITEM WorkItem)
+{
+    PRFSD_VCB   Vcb = Context;
+    PRFSD_TRIM  Trim;
+    ULONGLONG   Told = 0;
+
+    UNREFERENCED_PARAMETER(IoObject);
+
+    while ((Trim = RfsdNextTrim(Vcb)) != NULL) {
+        RfsdSendTrim(Vcb, Trim, &Told);
+    }
+    IoFreeWorkItem(WorkItem);           // The Vcb may be freed by now
+}
+
+BOOLEAN
+RfsdStartTrims (IN PRFSD_VCB Vcb)
+{
+    PIO_WORKITEM WorkItem = IoAllocateWorkItem(RfsdGlobal->DeviceObject);
+
+    if (!WorkItem) {
+        return FALSE;
+    }
+    IoQueueWorkItemEx(WorkItem, RfsdTrimLater, DelayedWorkQueue, Vcb);
+    return TRUE;
+}
+
 VOID
 RfsdStartCommits (VOID)
 {
     HANDLE Thread;
 
+    RfsdInitializeTrims();
     KeInitializeEvent(&CommitStop, NotificationEvent, FALSE);
     KeInitializeEvent(&CommitWake, NotificationEvent, FALSE);
 
@@ -678,7 +712,7 @@ RfsdCommitThread (PVOID Context)
         if (ExAcquireResourceSharedLite(&RfsdGlobal->Resource, FALSE)) {
             for (Entry = RfsdGlobal->VcbList.Flink; Entry != &RfsdGlobal->VcbList; Entry = Entry->Flink) {
                 Vcb = CONTAINING_RECORD(Entry, RFSD_VCB, Next);
-                if (Vcb->GroupCount > 0 && !Vcb->GroupFailed && !NT_SUCCESS(RfsdSyncChanges(Vcb)) && !Vcb->GroupFailed) {
+                if ((Vcb->GroupCount > 0 || Vcb->GatherCount > 0) && !Vcb->GroupFailed && !NT_SUCCESS(RfsdSyncChanges(Vcb)) && !Vcb->GroupFailed) {
                     Again = TRUE;                   // Not enough memory
                 }
                 // One quiet second later, the journal is emptied too
@@ -727,14 +761,27 @@ RfsdSyncChanges (IN PRFSD_VCB Vcb)
 {
     PAGED_CODE();
 
-    if (Vcb->GroupCount == 0 && !Vcb->DataWritten) {
+    if (Vcb->GroupCount == 0 && Vcb->GatherCount == 0 && !Vcb->DataWritten) {
         return Vcb->GroupFailed ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
     }
     RfsdBeginChange(Vcb);
     return RfsdEndChange(Vcb, RfsdSyncVolume(Vcb));
 }
 
-/* The same, and the journal is empty: the disk can be read without looking there. */
+/* Everything done so far has been sent to the disk, which may still have the end in its cache. */
+NTSTATUS
+RfsdSendChanges (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    if (Vcb->GroupCount == 0 && Vcb->GatherCount == 0) {
+        return Vcb->GroupFailed ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
+    }
+    RfsdBeginChange(Vcb);
+    return RfsdEndChange(Vcb, RfsdSendVolume(Vcb));
+}
+
+/* The same as RfsdSyncChanges, and the journal is empty: the disk can be read without looking there. */
 NTSTATUS
 RfsdSyncPlaces (IN PRFSD_VCB Vcb)
 {
@@ -765,7 +812,7 @@ RfsdSyncNames (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
     PAGED_CODE();
 
     if (NT_SUCCESS(Status) && Vcb->SyncOnClose) {
-        SyncStatus = RfsdSyncChanges(Vcb);
+        SyncStatus = RfsdSendChanges(Vcb);
         if (!NT_SUCCESS(SyncStatus) && Vcb->GroupFailed) {      // Otherwise it is only late
             return SyncStatus;
         }
@@ -947,6 +994,7 @@ RfsdGoAhead (IN PRFSD_FCB Fcb, IN LONGLONG Size)
     PRFSD_VCB   Vcb = Fcb->Vcb;
     LONGLONG    Safe;
     ULONG       Blocks;
+    ULONGLONG   Needed;
     BOOLEAN     Enough;
 
     PAGED_CODE();
@@ -962,8 +1010,9 @@ RfsdGoAhead (IN PRFSD_FCB Fcb, IN LONGLONG Size)
     }
     Blocks = RfsdBlocksFor(Vcb, Size) - RfsdBlocksFor(Vcb, min(Safe, Size)) + 1;     // One for a tail that moves to a block
 
-    Enough = Blocks <= Fcb->AheadBlocks ||
-             (ULONGLONG) (Vcb->AheadBlocks - Fcb->AheadBlocks) + Blocks + Blocks / 256 + AHEAD_MARGIN <= Vcb->SuperBlock->s_free_blocks_count;
+    Needed = (ULONGLONG) (Vcb->AheadBlocks - Fcb->AheadBlocks) + Blocks + Blocks / 256 + AHEAD_MARGIN;
+    Enough = Blocks <= Fcb->AheadBlocks || Needed + Vcb->TrimBlocks <= Vcb->SuperBlock->s_free_blocks_count ||
+             (RfsdTakeTrimsBack(Vcb, FALSE) && Needed + Vcb->TrimBlocks <= Vcb->SuperBlock->s_free_blocks_count);
     if (Enough) {
         if (Blocks > Fcb->AheadBlocks) {
             RfsdPromise(Fcb, Blocks);
@@ -1085,7 +1134,7 @@ RfsdMakeRoom (IN PRFSD_VCB Vcb, IN ULONG Blocks)
     PAGED_CODE();
 
     if (Vcb->AheadBlocks == 0 ||
-        Vcb->SuperBlock->s_free_blocks_count >= (ULONGLONG) Vcb->AheadBlocks + Blocks + Blocks / 256 + ROOM_MARGIN) {
+        Vcb->SuperBlock->s_free_blocks_count >= (ULONGLONG) Vcb->AheadBlocks + Vcb->TrimBlocks + Blocks + Blocks / 256 + ROOM_MARGIN) {
         return;
     }
     ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
@@ -1164,8 +1213,9 @@ RfsdWriteAhead (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN PLARGE_INTEGER 
     return Status;
 }
 
+/* Later: small contents may wait for the commit.  Whoever needs them on the disk asks for one. */
 static NTSTATUS
-RfsdWriteParts (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, OUT PULONG Written)
+RfsdWriteParts (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, IN BOOLEAN Later, OUT PULONG Written)
 {
     PRFSD_VCB   Vcb = Fcb->Vcb;
     NTSTATUS    Status = STATUS_SUCCESS;
@@ -1178,6 +1228,7 @@ RfsdWriteParts (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG
         Part = min(Length - *Written, WRITE_PART - (ULONG) ((Offset + *Written) % WRITE_PART));
 
         RfsdBeginChange(Vcb);
+        Vcb->MayGather = Later;
         Status = RfsdEndChange(Vcb, RfsdWriteToFile(Vcb, &Fcb->RfsdMcb->Key, Offset + *Written, Buffer + *Written, Part, Time));
         if (NT_SUCCESS(Status)) {
             *Written += Part;
@@ -1262,7 +1313,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
                 ULONG Time = IsFlagOn(Fcb->Flags, FCB_AHEAD) ? Fcb->AheadTime : 0;
 
                 Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, (ULONG) min((LONGLONG) Length, OldSize - Offset.QuadPart),
-                                        Time ? Time : RfsdNow(), &Written);
+                                        Time ? Time : RfsdNow(), CommitThread != NULL, &Written);
                 if (Written > 0) {
                     RfsdCatchUp(Fcb, Offset.QuadPart, Offset.QuadPart + Written);
                 }
@@ -1355,7 +1406,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
         ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
         PagingIoAcquired = TRUE;
 
-        Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, Length, RfsdNow(), &Written);
+        Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, Length, RfsdNow(), FALSE, &Written);
 
         // Even after a failure, part of it may be written
         RfsdReloadInode(Fcb);
@@ -2439,6 +2490,7 @@ RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext)
     PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
     PRFSD_VCB           Vcb = (PRFSD_VCB) IrpSp->FileObject->FsContext;
     PRFSD_OPTIMIZE      Optimize = Irp->AssociatedIrp.SystemBuffer;
+    PRFSD_TRIM          Trim = NULL;
     NTSTATUS            Status;
 
     PAGED_CODE();
@@ -2465,11 +2517,20 @@ RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext)
     } else {
         RfsdBeginChange(Vcb);
         Optimize->BlockSize = Vcb->BlockSize;
-        Status = RfsdEndChange(Vcb, Optimize->Action == RFSD_OPTIMIZE_TRIM ? RfsdTrimFreeBlocks(Vcb, Optimize) : RfsdOptimizeFiles(Vcb, Optimize));
+        Status = RfsdEndChange(Vcb, Optimize->Action == RFSD_OPTIMIZE_TRIM ? RfsdTrimFreeBlocks(Vcb, Optimize, &Trim) : RfsdOptimizeFiles(Vcb, Optimize));
     }
 
     ExReleaseResourceLite(&Vcb->MainResource);
     FsRtlExitFileSystem();
+
+    // The handle of the program keeps the Vcb
+    if (Trim) {
+        NTSTATUS TrimStatus = RfsdSendTrim(Vcb, Trim, &Optimize->Trimmed);
+
+        if (NT_SUCCESS(Status)) {
+            Status = TrimStatus;
+        }
+    }
 
     if (NT_SUCCESS(Status)) {
         Irp->IoStatus.Information = sizeof(*Optimize);

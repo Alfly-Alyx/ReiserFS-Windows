@@ -180,6 +180,7 @@ long k_logged(void);
 long k_place(void);
 const unsigned char *k_changed(unsigned long);
 extern int Grouped;
+extern unsigned long Gathered;
 extern unsigned long FewBlocks;
 
 enum { SECTOR = 512, FILES = 60, WRITES = 150, CUTS = 3000, CHECKS = 40, FIRST_TIME = 2000000000 };
@@ -485,7 +486,7 @@ static int run(int argc, char **argv)
     if (argc == 4 && !strcmp(argv[1], "-image")) return check_image(argv[2], argv[3]);
     if (argc >= 4 && !strcmp(argv[1], "-coupures")) return check_cuts(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
     if (argc >= 6) RandomState += strtoul(argv[5], NULL, 10) * 2654435761UL;       /* autre tirage */
-    Grouped = getenv("RFSD_GROUPE") != NULL;
+    Grouped = getenv("RFSD_GROUPE") ? atoi(getenv("RFSD_GROUPE")) : 0;
     if (argc >= 4 && !strcmp(argv[1], "-arbre")) return check_changes(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "-zones")) return check_zones(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "-nombreux")) return check_many(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);

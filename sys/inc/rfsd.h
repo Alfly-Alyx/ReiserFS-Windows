@@ -620,6 +620,12 @@ typedef struct _RFSD_VCB {
     BOOLEAN                     LoggedIdle;             // Nothing was added for a while
     BOOLEAN                     GroupFailed;            // The disk refused them: nothing more is written
     BOOLEAN                     DataWritten;            // Contents of files since the last flush of the disk
+    BOOLEAN                     CommitSent;             // The disk may still have the last commit block in its cache
+    BOOLEAN                     FreedSent;              // The same, and that commit frees blocks
+    BOOLEAN                     MayGather;              // The contents being written may wait for the commit
+    PUCHAR                      Gather;                 // Small contents that wait, one block after another
+    PULONG                      GatherBlock;            // Where each one goes
+    ULONG                       GatherCount;
     BOOLEAN                     DiskKnown;              // The next three are set
     LONGLONG                    DiskSleep;              // RfsdSleepTime when the disk was last known to be ours
     struct _RFSD_JOURNAL_HEADER *DiskHeader;            // As we left them on the disk
@@ -628,6 +634,11 @@ typedef struct _RFSD_VCB {
     BOOLEAN                     NoAhead;                // Writing is about to stop: nothing more waits in the cache
     BOOLEAN                     CanTrim;                // The disk wants to know which blocks are free
     BOOLEAN                     TrimFreed;              // At once, as Windows does by default
+    struct _RFSD_TRIM           *Trims;                 // Free blocks that wait for a TRIM, or for its answer
+    ULONG                       TrimBlocks;             // How many they are
+    ULONG                       TrimPaused;             // None may be sent
+    BOOLEAN                     TrimWorker;             // A thread is sending them
+    KEVENT                      TrimIdle;               // None is on its way to the disk
     BOOLEAN                     IsHardDisk;             // Known to be slow to go from one place to another
 
     // Unlocked BitLocker volume: the blocks where it keeps its keys, as they were at the mount.
@@ -2156,11 +2167,37 @@ RfsdGroupBlock (IN PRFSD_VCB Vcb, IN ULONG Block);
 NTSTATUS
 RfsdSyncVolume (IN PRFSD_VCB Vcb);
 
+NTSTATUS
+RfsdSendVolume (IN PRFSD_VCB Vcb);
+
 VOID
 RfsdFreeGroup (IN PRFSD_VCB Vcb);
 
+typedef struct _RFSD_TRIM RFSD_TRIM, *PRFSD_TRIM;
+
+VOID
+RfsdInitializeTrims (VOID);
+
+BOOLEAN
+RfsdIsTrimmed (IN PRFSD_VCB Vcb, IN ULONG Block);
+
+BOOLEAN
+RfsdTakeTrimsBack (IN PRFSD_VCB Vcb, IN BOOLEAN Wait);
+
+VOID
+RfsdPauseTrims (IN PRFSD_VCB Vcb);
+
+VOID
+RfsdAllowTrims (IN PRFSD_VCB Vcb);
+
+PRFSD_TRIM
+RfsdNextTrim (IN PRFSD_VCB Vcb);
+
 NTSTATUS
-RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize);
+RfsdSendTrim (IN PRFSD_VCB Vcb, IN PRFSD_TRIM Trim, IN OUT PULONGLONG Told);
+
+NTSTATUS
+RfsdTrimFreeBlocks (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, OUT PRFSD_TRIM *Trim);
 
 NTSTATUS
 RfsdStartWriting (IN PRFSD_VCB Vcb);
@@ -2391,6 +2428,9 @@ RfsdStartCommits (VOID);
 VOID
 RfsdStopCommits (VOID);
 
+BOOLEAN
+RfsdStartTrims (IN PRFSD_VCB Vcb);
+
 LONGLONG
 RfsdSleepTime (VOID);
 
@@ -2409,6 +2449,9 @@ RfsdAskForAlert (IN PRFSD_IRP_CONTEXT IrpContext);
 
 NTSTATUS
 RfsdSyncChanges (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdSendChanges (IN PRFSD_VCB Vcb);
 
 NTSTATUS
 RfsdSyncPlaces (IN PRFSD_VCB Vcb);

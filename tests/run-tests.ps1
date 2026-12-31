@@ -52,6 +52,12 @@ if ($Image) {
         & "$Out\lecture.exe" -arbre $Image "$Out\attendu" $Fsck $n
         if ($LASTEXITCODE) { $failed += "arbre groupe $n" }
     }
+    '[arbre, validations sans attendre le disque]'
+    $env:RFSD_GROUPE = 2
+    foreach ($n in 0..2) {
+        & "$Out\lecture.exe" -arbre $Image "$Out\attendu" $Fsck $n
+        if ($LASTEXITCODE) { $failed += "arbre sans attendre $n" }
+    }
     Remove-Item env:RFSD_GROUPE
     if ($Vide) {
         '[nombreux]'

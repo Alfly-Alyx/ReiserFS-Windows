@@ -17,7 +17,9 @@ public static class Perte {
 $cle = 'HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters'
 $null = @("create vdisk file=$t\hote.vhdx maximum=600 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign letter=H') | diskpart.exe
 function Bourre { $f = [IO.File]::Create('H:\bourre'); $n = (New-Object IO.DriveInfo 'H').AvailableFreeSpace; try { $f.SetLength($n - ($n % 65536)) } catch { Note "         $_" }; $f.Dispose(); Note "         reste sur l'hote : $((New-Object IO.DriveInfo 'H').AvailableFreeSpace)" }
-function Evenements { @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $script:depuis } -ErrorAction SilentlyContinue | Where-Object { $_.Id -in 50, 26, 140, 57, 137 }) }
+function Evenements { @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $script:depuis } -ErrorAction SilentlyContinue | Where-Object { $_.Id -in 50, 26, 140, 141, 57, 137 }) }
+# Un disque qui refuse ne doit pas etre assailli : ce qu'il recoit en cinq secondes, une fois la copie finie
+function Assaut($n) { $l = { $s = [uint64]0; Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk | Where-Object { $_.Name -match "^$n( |$)" } | ForEach-Object { $s += $_.DiskWritesPersec }; $s }; $a = & $l; Start-Sleep 5; (& $l) - $a }
 function Dit($e) { "$($e.ProviderName) $($e.Id) : $(@($e.Properties | ForEach-Object { if ($_.Value -is [string]) { $_.Value } }) -join ' | ')$(if ($e.Id -eq 50) { ' ; etat ' + (@($e.Properties | ForEach-Object { if ($_.Value -is [byte[]]) { [BitConverter]::ToString($_.Value) } }) -join ' ') })" }
 foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, journal', 'USB, journal') {
     $mode, $quoi = $cas -split ', '; Note "[refus] $cas"
@@ -40,6 +42,7 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, 
     $refus = @([Perte]::Dit.GetEnumerator() | Where-Object Value); $v = @([Perte]::Dit.GetEnumerator() | Where-Object { -not $_.Value })
     Note "         $([Perte]::Dit.Count) fichiers, $($refus.Count) erreurs dites au programme : $(@($refus | Select-Object -First 12 | ForEach-Object Key) -join ' ')"
     @($refus | ForEach-Object Value | Sort-Object -Unique) | Select-Object -First 4 | ForEach-Object { Note "           $_" }
+    $a = Assaut (Get-DiskImage $d).Number; Note "         ecritures recues dans les 5 s suivantes : $a"; if ($mode -ne 'NTFS') { Verifie "$cas : pas d'essais en boucle" ($a -lt 50) $a }
     if ($quoi -eq 'journal') { Verifie "$cas : FlushFileBuffers rend l'erreur" ([Perte]::Vide("${r}p1") -ne ''); Refuse "$cas : plus rien ne s'ecrit" { [IO.File]::WriteAllText("${r}encore", 'x') } }
     $e = Evenements; $dit = @($e | ForEach-Object { Dit $_ })
     $dit | Group-Object | Select-Object -First 25 | ForEach-Object { Note "           $($_.Count) x $($_.Name)" }
@@ -61,6 +64,60 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, 
         $x = $r.Substring(0, 2); $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie "$cas : reiserfsck apres un nouveau branchement" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
         Essaie "$cas : le volume s'ecrit de nouveau" { [IO.File]::WriteAllText("${r}apres", 'x') }
     } else { Note "         NTFS : $($muets.Count) sans evenement a leur nom : $($muets -join ' ')" }
+    Detache $d
+}
+# Une simple copie, sans FlushFileBuffers, puis aussitot la fin du volume : Windows n'a pas encore ecrit de lui-meme
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class Fin {
+  [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint c, uint f, IntPtr t);
+  [DllImport("kernel32", SetLastError = true)] static extern bool FlushFileBuffers(SafeFileHandle h);
+  [DllImport("kernel32", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int ni, byte[] o, int no, out int r, IntPtr v);
+  static string Rendu(bool b) { return b ? "0" : Marshal.GetLastWin32Error().ToString(); }
+  public static string Fait(string volume, string quoi) { int r;
+    using (var h = CreateFileW(@"\\.\" + volume, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+      if (h.IsInvalid) return "ouverture " + Marshal.GetLastWin32Error();
+      if (quoi == "vidage") return Rendu(FlushFileBuffers(h));
+      if (quoi == "demontage") return Rendu(DeviceIoControl(h, 0x90020, null, 0, null, 0, out r, IntPtr.Zero));
+      string s = ""; for (int k = 0; k < 20; k++) { s = Rendu(DeviceIoControl(h, 0x90018, null, 0, null, 0, out r, IntPtr.Zero)); if (s == "0") break; System.Threading.Thread.Sleep(100); }
+      return s; } }
+}
+'@
+foreach ($cas in 'NTFS, vidage', 'interne, vidage', 'NTFS, verrouillage', 'interne, verrouillage', 'NTFS, demontage', 'interne, demontage', 'NTFS, hors ligne', 'interne, hors ligne', 'NTFS, retrait', 'interne, retrait', 'NTFS, lecture seule', 'interne, lecture seule', 'USB, lecture seule') {
+    $mode, $quoi = $cas -split ', '; Note "[refus] simple copie, puis aussitot : $cas"
+    Remove-Item H:\bourre, H:\petit.vhd* -ErrorAction SilentlyContinue
+    if ($mode -eq 'NTFS') { $d = 'H:\petit.vhdx'; $type = 'VHDX'; $null = @("create vdisk file=$d maximum=200 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign') | diskpart.exe }
+    else {
+        $null = New-ItemProperty $cle SyncOnClose -PropertyType DWord -Value ([int]($mode -eq 'USB')) -Force; $d = 'H:\petit.vhd'; $type = 'VHD'
+        python -I "$here\disque.py" "$t\ecrit.img" "$t\fixe.vhd" gpt; $null = python -I "$here\dynamique.py" "$t\fixe.vhd" $d '0-40'; $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite
+    }
+    $r = "$(Lettre $d):\"; $x = $r.Substring(0, 2); $numero = (Get-DiskImage $d).Number; if ($quoi -ne 'lecture seule') { Bourre }
+    [IO.File]::WriteAllText("${r}amorce", 'x'); $depuis = Get-Date; [Perte]::Dit.Clear(); Start-Sleep 2
+    foreach ($i in 1..8) { [Perte]::Ecrit($r, "g$i"); [Perte]::Ecrit($r, "p$i"); if ($i -eq 4 -and $quoi -eq 'lecture seule') { Set-Disk $numero -IsReadOnly $true } }
+    $rendu = switch ($quoi) { 'hors ligne' { try { Set-Disk $numero -IsOffline $true -ErrorAction Stop; '0' } catch { "$_" } } 'lecture seule' { Start-Sleep 15; "ecritures recues dans les 5 s suivantes : $(Assaut $numero)" } 'retrait' { Dismount-DiskImage $d | Out-Null; '0' } default { [Fin]::Fait($x, $quoi) } }
+    Start-Sleep 2; $dit = @(Evenements | ForEach-Object { Dit $_ }); $pendant = @($dit | Where-Object { $_ -match '^(rfsd|Ntfs|Microsoft-Windows-Ntfs) ' }).Count
+    $refus = @([Perte]::Dit.GetEnumerator() | Where-Object Value)
+    Note "         rendu : $rendu ; $($refus.Count) erreurs dites au programme ; $pendant evenements a cet instant"
+    @($refus | ForEach-Object Value | Sort-Object -Unique) | Select-Object -First 3 | ForEach-Object { Note "           $_" }
+    if ($quoi -eq 'lecture seule') { Set-Disk $numero -IsReadOnly $false -ErrorAction SilentlyContinue }
+    if ($quoi -eq 'hors ligne') { Set-Disk $numero -IsOffline $false -ErrorAction SilentlyContinue }
+    Dismount-DiskImage $d -ErrorAction SilentlyContinue | Out-Null; Start-Sleep 3
+    $dit = @(Evenements | ForEach-Object { Dit $_ }); $dit | Group-Object | Select-Object -First 12 | ForEach-Object { Note "           $($_.Count) x $($_.Name)" }
+    Remove-Item H:\bourre -ErrorAction SilentlyContinue; $null = Mount-DiskImage $d -StorageType $type -Access ReadWrite; $r = "$(Lettre $d):\"
+    $faux = [Perte]::Faux($r); $muets = @($faux | Where-Object { $n = $_; -not ($dit | Where-Object { $_ -match "[\\/]$n( |$)" }) })
+    $volume = @($dit | Where-Object { $_ -match 'rfsd 50 : .*\\Device\\HarddiskVolume\d+( |$)' }).Count
+    Note "         $($faux.Count) fichiers abimes que le programme croit bons : $($faux -join ' ') ; sans evenement a leur nom : $($muets -join ' ') ; au nom du volume : $volume"
+    $deux = @($faux | Where-Object { $n = $_; @($dit | Where-Object { $_ -match "[\\/]$n( |$)" }).Count -gt 1 }); Note "         annonces plus d'une fois, tous evenements compris : $deux"
+    if ($mode -ne 'NTFS') {
+        if ($quoi -eq 'lecture seule') { Verifie "$cas : pas d'essais en boucle" ([int]($rendu -replace '.* : ') -lt 50) $rendu }
+        Verifie "$cas : le disque a bien refuse des ecritures" ($refus.Count + $faux.Count -gt 0)
+        Verifie "$cas : perte dite des cet instant" ($faux.Count -eq 0 -or $pendant -gt 0) "$dit"
+        Verifie "$cas : aucune perte en silence" ($muets.Count -eq 0 -or $volume -gt 0) "$muets"
+        if ($quoi -eq 'vidage') { Verifie "$cas : l'erreur est rendue" ($rendu -ne '0') $rendu }
+        # Windows peut dire de son cote (141) un fichier que le driver dit aussi (50) : note plus haut
+        $deux = @($dit | Where-Object { $_ -match '^rfsd 50 ' } | Group-Object | Where-Object Count -gt 1 | ForEach-Object Name); Verifie "$cas : le driver dit chaque perte une seule fois" ($deux.Count -eq 0) "$deux"
+        $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $r.Substring(0, 2)); Verifie "$cas : reiserfsck apres un nouveau branchement" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
+    }
     Detache $d
 }
 Remove-ItemProperty $cle SyncOnClose
