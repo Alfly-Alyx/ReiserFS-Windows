@@ -18,6 +18,7 @@
 #include <wchar.h>
 #include "../../sys/inc/rfsdopt.h"
 #include "../volformat/volopt.h"
+#include "resize.h"
 
 enum {  /* Codes de sortie */
     DONE = 0,
@@ -26,7 +27,9 @@ enum {  /* Codes de sortie */
     BUSY = 3,               /* Une autre optimisation du meme disque est en cours */
     NOT_FOR_THIS_DISK = 4,  /* /L sans TRIM, ou /D sur un disque qui n'est pas connu comme disque dur */
     NOT_WRITABLE = 5,       /* Lecture seule, verrouille, ou ecriture eteinte dans le driver */
-    FAILED = 6
+    FAILED = 6,
+    BAD_SIZE = 7,
+    DAMAGED = 8
 };
 
 #define ANALYZE     RFSD_OPTIMIZE_ANALYZE
@@ -57,26 +60,32 @@ static void say(const wchar_t *english, const wchar_t *french, ...)
 
 static int usage(void)      /* /MOUNT sert apres l'installation, /ALERT pour la tache d'ouverture de session */
 {
-    say(L"Optimizes a ReiserFS volume.\n\n"
+    say(L"Optimizes a ReiserFS volume, or changes its size.\n\n"
         L"rfsdopt X: [/O | /A | /D | /L]\n"
-        L"rfsdopt /AUTO\n\n"
+        L"rfsdopt /AUTO\n"
+        L"rfsdopt X: /SIZE[:MB | :MAX]\n\n"
         L"  /O     what suits the disk: TRIM or defragmentation (default)\n"
         L"  /A     analysis only, changes nothing\n"
         L"  /D     defragmentation, for a hard disk only\n"
         L"  /L     TRIM of the free space\n"
-        L"  /AUTO  every ReiserFS volume of the fixed disks, as /O; those that are busy or read-only are left\n\n"
+        L"  /AUTO  every ReiserFS volume of the fixed disks, as /O; those that are busy or read-only are left\n"
+        L"  /SIZE  alone: the size of the volume, the smallest and the largest possible; changes nothing\n"
+        L"         with a number of MB, or MAX: changes the volume and its partition, and keeps all the files\n\n"
         L"Exit code: 0 done, 1 arguments, 2 not ReiserFS, 3 disk being optimized, 4 not for this disk,\n"
-        L"5 volume not writable, 6 failure.\n",
-        L"Optimise un volume ReiserFS.\n\n"
+        L"5 volume not writable, 6 failure, 7 size not possible, 8 damaged volume, repair it first.\n",
+        L"Optimise un volume ReiserFS, ou change sa taille.\n\n"
         L"rfsdopt X: [/O | /A | /D | /L]\n"
-        L"rfsdopt /AUTO\n\n"
+        L"rfsdopt /AUTO\n"
+        L"rfsdopt X: /SIZE[:MB | :MAX]\n\n"
         L"  /O     ce qui convient au disque : TRIM ou défragmentation (par défaut)\n"
         L"  /A     analyse seulement, ne modifie rien\n"
         L"  /D     défragmentation, pour un disque dur seulement\n"
         L"  /L     TRIM de l'espace libre\n"
-        L"  /AUTO  tous les volumes ReiserFS des disques fixes, comme /O ; ceux qui sont occupés ou en lecture seule sont laissés\n\n"
+        L"  /AUTO  tous les volumes ReiserFS des disques fixes, comme /O ; ceux qui sont occupés ou en lecture seule sont laissés\n"
+        L"  /SIZE  seul : la taille du volume, la plus petite et la plus grande possibles ; ne change rien\n"
+        L"         avec un nombre de Mo, ou MAX : change le volume et sa partition, en gardant tous les fichiers\n\n"
         L"Code de sortie : 0 fait, 1 arguments, 2 pas ReiserFS, 3 disque déjà en cours d'optimisation, 4 pas pour ce disque,\n"
-        L"5 volume non modifiable, 6 échec.\n");
+        L"5 volume non modifiable, 6 échec, 7 taille impossible, 8 volume abîmé, à réparer d'abord.\n");
     return BAD_ARGUMENTS;
 }
 
@@ -288,6 +297,86 @@ static int optimize(const wchar_t *name, ULONG action, ULONG flags)
     return result;
 }
 
+static BOOL WINAPI resize_progress(void *context, ULONGLONG moved)
+{
+    ULONGLONG *last = context;
+
+    if (GetTickCount64() - *last >= 5000) {
+        say(L"%llu blocks moved...\n", L"%llu blocs déplacés...\n", moved);
+        *last = GetTickCount64();
+    }
+    return TRUE;
+}
+
+/* `megabytes` : 0, seulement dire les tailles ; MAXULONGLONG, le plus grand possible */
+static int resize(const wchar_t *name, ULONGLONG megabytes)
+{
+    wchar_t root[MAX_PATH], system[MAX_PATH + 1] = L"";
+    RESIZE_SIZES sizes = { sizeof(sizes) };
+    ULONGLONG last = GetTickCount64();
+    HANDLE volume, locks[MAX_DISKS + 1];
+    DWORD count = 0, error;
+    DISKS disks;
+    int result = DONE;
+
+    swprintf_s(root, ARRAYSIZE(root), L"%s\\", name);
+    if (!GetVolumeInformationW(root, NULL, 0, NULL, NULL, NULL, system, ARRAYSIZE(system)) || wcscmp(system, L"RFSD")) {
+        say(L"%s is not a volume of this ReiserFS driver.\n", L"%s n'est pas un volume de ce driver ReiserFS.\n", name + 4);
+        return NOT_REISERFS;
+    }
+    error = ResizeQuery(name, &sizes);
+    if (!error) {
+        say(L"Volume: %llu MB.  Smallest: %llu MB.  Largest: %llu MB.\n", L"Volume : %llu Mo. Le plus petit : %llu Mo. Le plus grand : %llu Mo.\n",
+            sizes.Volume >> 20, sizes.Smallest >> 20, sizes.Largest >> 20);
+        if (sizes.Kind == RESIZE_NO_PARTITION) {
+            say(L"The volume is in an encrypted container: only the volume can change, not what contains it.\n",
+                L"Le volume est dans un conteneur chiffré : seul le volume peut changer, pas ce qui le contient.\n");
+        } else if (sizes.Kind == RESIZE_UNKNOWN) {
+            say(L"Its size cannot be changed: BitLocker, dynamic disk or logical partition.\n",
+                L"Sa taille ne peut pas être changée : BitLocker, disque dynamique ou partition logique.\n");
+        }
+    }
+    if (!error && megabytes) {
+        volume = CreateFileW(name, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (volume == INVALID_HANDLE_VALUE) return FAILED;
+        find_disks(name, volume, &disks);
+        CloseHandle(volume);
+        result = lock_disks(&disks, locks, &count);
+        if (result == BUSY) say(L"This disk is being optimized.\n", L"Ce disque est en cours d'optimisation.\n");
+        if (result == DONE) {
+            error = megabytes != MAXULONGLONG && megabytes > MAXULONGLONG >> 20 ? ERROR_DISK_FULL :
+                    ResizeSet(name, megabytes == MAXULONGLONG ? 0 : megabytes << 20, resize_progress, &last);
+            if (!error && !ResizeQuery(name, &sizes)) {
+                say(L"Done: the volume now has %llu MB, its partition %llu MB.\n", L"Fait : le volume a maintenant %llu Mo, sa partition %llu Mo.\n",
+                    sizes.Volume >> 20, sizes.Partition >> 20);
+            }
+        }
+        while (count > 0) {
+            ReleaseMutex(locks[--count]);
+            CloseHandle(locks[count]);
+        }
+    }
+    if (error == ERROR_WRITE_PROTECT) {
+        say(L"The volume is read-only or locked, or writing is off in the driver.\n",
+            L"Le volume est en lecture seule ou verrouillé, ou l'écriture est éteinte dans le driver.\n");
+        return NOT_WRITABLE;
+    }
+    if (error == ERROR_FILE_CORRUPT) {
+        say(L"The volume is damaged: repair it first.\n", L"Le volume est abîmé : réparez-le d'abord.\n");
+        return DAMAGED;
+    }
+    if (error == ERROR_DISK_FULL) {
+        say(L"This size is not possible.  Nothing has changed.\n", L"Cette taille n'est pas possible. Rien n'a changé.\n");
+        return BAD_SIZE;
+    }
+    if (error == ERROR_NOT_SUPPORTED) return NOT_FOR_THIS_DISK;
+    if (error) {
+        say(L"Failure, Windows error %lu.  The files are intact.\n", L"Échec, erreur Windows %lu. Les fichiers sont intacts.\n", error);
+        return FAILED;
+    }
+    return result;
+}
+
 /* Un volume chiffre ouvert sans passer par le gestionnaire de montage n'a qu'une lettre. */
 static BOOL only_letter(const wchar_t *root)
 {
@@ -455,7 +544,8 @@ int wmain(int argc, wchar_t **argv)
 {
     wchar_t name[] = L"\\\\.\\X:";
     ULONG action = 0, flags = 0;
-    int i, chosen = 0, drive = 0, automatic = 0;
+    ULONGLONG size = 0;
+    int i, chosen = 0, drive = 0, automatic = 0, sized = 0;
 
     French = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_FRENCH;
 
@@ -470,6 +560,12 @@ int wmain(int argc, wchar_t **argv)
             drive = 1;
         } else if (!_wcsicmp(a, L"/AUTO")) {
             automatic = 1;
+        } else if (!_wcsnicmp(a, L"/SIZE", 5) && (!a[5] || a[5] == L':') && !sized) {
+            wchar_t *end = L"";
+            sized = 1;
+            if (a[5] && !_wcsicmp(a + 6, L"MAX")) size = MAXULONGLONG;
+            else if (a[5]) size = a[6] >= L'1' && a[6] <= L'9' ? _wcstoui64(a + 6, &end, 10) : 0;
+            if (*end || (a[5] && !size)) return usage();
         } else if (!_wcsicmp(a, L"/ANYDISK")) {     /* Pour les essais : /D sur un disque virtuel */
             flags = RFSD_OPTIMIZE_ANY_DISK;
         } else if (!_wcsicmp(a, L"/O") || !_wcsicmp(a, L"/A") || !_wcsicmp(a, L"/D") || !_wcsicmp(a, L"/L")) {
@@ -479,6 +575,7 @@ int wmain(int argc, wchar_t **argv)
             return usage();
         }
     }
+    if (sized) return drive && !automatic && !chosen && !flags ? resize(name, size) : usage();
     if (chosen > 1 || automatic == drive || (automatic && (chosen || flags)) || (flags && action != DEFRAG)) return usage();
     return automatic ? optimize_all() : optimize(name, action, flags);
 }

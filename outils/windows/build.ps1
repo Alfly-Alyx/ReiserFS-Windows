@@ -35,14 +35,14 @@ $inc = "/I$msvc\include", "/I$kit\Include\$ver\ucrt", "/I$kit\Include\$ver\um", 
 & "$bin\cl.exe" /nologo /c /O2 /MT /GS /guard:cf /W3 /wd4996 /utf-8 @inc "/I$racine\argon2" (Get-ChildItem "$racine\argon2\*.c", "$racine\argon2\blake2\*.c").FullName "/Fo$Out\argon2\" | Where-Object { $_ -match 'error|warning' }
 if ($LASTEXITCODE) { throw 'Compilation impossible : argon2' }
 & "$bin\cl.exe" /nologo /LD /O2 /MT /GS /guard:cf /W4 /wd4201 /utf-8 @inc `
-    "$PSScriptRoot\urfsd.c" "$PSScriptRoot\luks.c" "$PSScriptRoot\lvm.c" "$PSScriptRoot\unlock.c" "$racine\volformat\volume.c" "/Fo$Out\" "/Fe$Out\urfsd.dll" /link (Get-ChildItem "$Out\argon2\*.obj").FullName `
-    /guard:cf /export:FormatVolume /export:LuksOpen /export:LuksClose /export:UnlockW "/MANIFEST:EMBED,ID=2" "/MANIFESTUAC:NO" `
+    "$PSScriptRoot\urfsd.c" "$PSScriptRoot\luks.c" "$PSScriptRoot\lvm.c" "$PSScriptRoot\unlock.c" "$PSScriptRoot\resize.c" "$racine\volformat\volume.c" "/Fo$Out\" "/Fe$Out\urfsd.dll" /link (Get-ChildItem "$Out\argon2\*.obj").FullName `
+    /guard:cf /export:FormatVolume /export:LuksOpen /export:LuksClose /export:UnlockW /export:ResizeQuery /export:ResizeSet "/MANIFEST:EMBED,ID=2" "/MANIFESTUAC:NO" `
     "/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'" `
     "/LIBPATH:$msvc\lib\x64" "/LIBPATH:$kit\Lib\$ver\ucrt\x64" "/LIBPATH:$kit\Lib\$ver\um\x64" kernel32.lib advapi32.lib ntdll.lib bcrypt.lib user32.lib shell32.lib credui.lib cfgmgr32.lib | Where-Object { $_ -match 'error|warning' }
 if ($LASTEXITCODE) { throw 'Compilation impossible : urfsd.dll' }
-# Optimisation : tout le travail est fait par le driver
+# Optimisation et changement de taille : le travail est fait par le driver
 & "$bin\cl.exe" /nologo /O2 /MT /GS /guard:cf /W4 /wd4201 /utf-8 "/I$msvc\include" "/I$kit\Include\$ver\ucrt" "/I$kit\Include\$ver\um" "/I$kit\Include\$ver\shared" `
-    "$PSScriptRoot\rfsdopt.c" "/Fo$Out\" "/Fe$Out\rfsdopt.exe" /link /guard:cf /subsystem:console `
+    "$PSScriptRoot\rfsdopt.c" "$PSScriptRoot\resize.c" "/Fo$Out\" "/Fe$Out\rfsdopt.exe" /link /guard:cf /subsystem:console `
     "/LIBPATH:$msvc\lib\x64" "/LIBPATH:$kit\Lib\$ver\ucrt\x64" "/LIBPATH:$kit\Lib\$ver\um\x64" kernel32.lib advapi32.lib | Where-Object { $_ -match 'error|warning' }
 if ($LASTEXITCODE) { throw 'Compilation impossible : rfsdopt.exe' }
 Get-Item "$Out\*.exe", "$Out\*.dll" | Select-Object Name, Length
