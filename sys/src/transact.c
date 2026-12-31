@@ -62,6 +62,7 @@
 #endif
 
 #define RFSD_COMMIT_PART    (64 * 1024)     // Written at once
+#define RFSD_NEEDS_CHECK    1               // FS_ERROR of reiserfsprogs: "set by the kernel when fsck is wanted"
 #define RFSD_SHORT_SLEEP    10000000        // One second: no other system can start and stop
 #ifndef RFSD_FEW_BLOCKS                     // The tests choose it
 #define RFSD_FEW_BLOCKS     4096            // More than one transaction can take
@@ -979,7 +980,12 @@ RfsdSetVolumeState (IN PRFSD_VCB Vcb, IN USHORT State)
         Status = RfsdGetBlockToChange(&Transaction, SUPER_BLOCK_OFFSET / Vcb->BlockSize, &Buffer);
     }
     if (NT_SUCCESS(Status)) {
-        ((PRFSD_SUPER_BLOCK) (Buffer + SUPER_BLOCK_OFFSET % Vcb->BlockSize))->s_umount_state = State;
+        PRFSD_SUPER_BLOCK Sb = (PRFSD_SUPER_BLOCK) (Buffer + SUPER_BLOCK_OFFSET % Vcb->BlockSize);
+
+        Sb->s_umount_state = State;
+        if (Vcb->Damaged) {
+            Sb->s_fs_state |= RFSD_NEEDS_CHECK;     // reiserfsck removes it once it has repaired
+        }
         Status = RfsdCommitTransaction(&Transaction);
     }
     RfsdEndTransaction(&Transaction);

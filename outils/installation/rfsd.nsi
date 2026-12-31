@@ -34,6 +34,7 @@ Unicode true
 !define SERVICE "SYSTEM\CurrentControlSet\Services\${NOM}"
 !define JOURNAL "SYSTEM\CurrentControlSet\Services\EventLog\System\rfsd"
 !define TACHE "ReiserFS for Windows\Optimize"
+!define ALERTE "ReiserFS for Windows\Damage alert"
 ; Menu du clic droit, volumes LUKS. Sur les disques, pour tout le monde. Sur "Ce PC", Windows reserve sa cle machine a
 ; TrustedInstaller : on ne force rien, l'entree va dans la cle de chaque utilisateur qui a une session ouverte.
 !define MENU_DISQUE "Software\Classes\Drive\shell\ReiserFS.Unlock"
@@ -74,6 +75,8 @@ LangString RETIRE ${LANG_ENGLISH} "${AFFICHE} is removed. The driver stays in me
 LangString RETIRE ${LANG_FRENCH} "${AFFICHE} est désinstallé. Le driver reste en mémoire jusqu'au redémarrage de Windows."
 LangString TACHE_ECHEC ${LANG_ENGLISH} "The automatic optimization task could not be created (code $0). The rest is installed."
 LangString TACHE_ECHEC ${LANG_FRENCH} "La tâche d'optimisation automatique n'a pas pu être créée (code $0). Le reste est installé."
+LangString ALERTE_ECHEC ${LANG_ENGLISH} "The task that reports damaged disks at logon could not be created (code $0). The rest is installed."
+LangString ALERTE_ECHEC ${LANG_FRENCH} "La tâche qui signale les disques abîmés à l'ouverture de session n'a pas pu être créée (code $0). Le reste est installé."
 LangString VF_PRESENT ${LANG_ENGLISH} "VolFormat is already installed."
 LangString VF_PRESENT ${LANG_FRENCH} "VolFormat est déjà installé."
 LangString VF_COURS ${LANG_ENGLISH} "Downloading VolFormat..."
@@ -250,6 +253,14 @@ Section
         DetailPrint "$(TACHE_ECHEC)"
     ${EndIf}
 
+    ; Un disque abime deja branche a l'ouverture d'une session : Windows n'en dit rien si on ne le lui demande pas.
+    File "/oname=$PLUGINSDIR\alerte.xml" "alerte.xml"
+    nsExec::Exec '"$WINDIR\System32\schtasks.exe" /Create /F /TN "${ALERTE}" /XML "$PLUGINSDIR\alerte.xml"'
+    Pop $0
+    ${If} $0 != 0
+        DetailPrint "$(ALERTE_ECHEC)"
+    ${EndIf}
+
     ; Le texte des evenements du driver dans le journal Systeme est celui de Windows.
     WriteRegExpandStr HKLM "${JOURNAL}" "EventMessageFile" "%SystemRoot%\System32\IoLogMsg.dll"
     WriteRegDWORD HKLM "${JOURNAL}" "TypesSupported" 7
@@ -356,6 +367,10 @@ Section "Uninstall"
     nsExec::Exec '"$WINDIR\System32\schtasks.exe" /End /TN "${TACHE}"'
     Pop $0
     nsExec::Exec '"$WINDIR\System32\schtasks.exe" /Delete /F /TN "${TACHE}"'
+    Pop $0
+    nsExec::Exec '"$WINDIR\System32\schtasks.exe" /End /TN "${ALERTE}"'
+    Pop $0
+    nsExec::Exec '"$WINDIR\System32\schtasks.exe" /Delete /F /TN "${ALERTE}"'
     Pop $0
     ; Le dossier de la tache, s'il est vide : schtasks le laisse.
     nsExec::Exec '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$s = New-Object -ComObject Schedule.Service; $$s.Connect(); $$s.GetFolder($\'\$\').DeleteFolder($\'ReiserFS for Windows$\', 0)"'

@@ -15,6 +15,10 @@
 #define FSCTL_RFSD_OPTIMIZE \
     CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 3000, METHOD_BUFFERED, FILE_READ_DATA | FILE_WRITE_DATA)
 
+// Windows shows its message again if the volume is damaged.  No data.  See rfsdopt /ALERT.
+#define FSCTL_RFSD_ALERT \
+    CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 3001, METHOD_BUFFERED, FILE_READ_DATA)
+
 #define RFSD_OPTIMIZE_ANALYZE   1       // Changes nothing
 #define RFSD_OPTIMIZE_DEFRAG    2       // Refused if the disk is not known to be a hard disk
 #define RFSD_OPTIMIZE_TRIM      3       // Refused if the disk does not support it

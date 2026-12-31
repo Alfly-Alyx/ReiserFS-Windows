@@ -36,6 +36,8 @@
 /* INCLUDES *****************************************************************/
 
 #include "rfsd.h"
+#include <initguid.h>
+#include <ioevent.h>
 #include <ntddstor.h>
 
 #if RFSD_JOURNAL_WRITE
@@ -59,6 +61,9 @@ static PVOID    CommitThread;   // Without it, every change is committed at once
 
 static KSTART_ROUTINE RfsdCommitThread;
 static VOID RfsdLogDamage(IN PRFSD_VCB Vcb);
+static VOID RfsdTellFailure(IN PRFSD_VCB Vcb);
+static PDEVICE_OBJECT RfsdFindPdo(IN PDEVICE_OBJECT TargetDevice);
+static NTSTATUS RfsdAlertDamage(IN PRFSD_VCB Vcb);
 static VOID RfsdTellDamage(IN PRFSD_VCB Vcb);
 static BOOLEAN RfsdCanBeUnplugged(IN PRFSD_VCB Vcb);
 static BOOLEAN RfsdDiskSays(IN PRFSD_VCB Vcb, IN STORAGE_PROPERTY_ID Property);
@@ -96,6 +101,12 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdCommitThread)
 #pragma alloc_text(PAGE, RfsdReportDamage)
 #pragma alloc_text(PAGE, RfsdLogDamage)
+#pragma alloc_text(PAGE, RfsdTellFailure)
+#pragma alloc_text(PAGE, RfsdTellLoss)
+#pragma alloc_text(PAGE, RfsdFlushContents)
+#pragma alloc_text(PAGE, RfsdFindPdo)
+#pragma alloc_text(PAGE, RfsdAlertDamage)
+#pragma alloc_text(PAGE, RfsdAskForAlert)
 #pragma alloc_text(PAGE, RfsdTellDamage)
 #pragma alloc_text(PAGE, RfsdSyncChanges)
 #pragma alloc_text(PAGE, RfsdSyncPlaces)
@@ -187,6 +198,7 @@ RfsdEndChange (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
     }
     if (Vcb->GroupFailed) {
         InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_CAN_WRITE);   // until the next mount
+        RfsdTellFailure(Vcb);
     }
     ExReleaseResourceLite(&Vcb->TreeResource);
     return Status;
@@ -409,6 +421,196 @@ RfsdLogDamage (IN PRFSD_VCB Vcb)
 }
 
 /*
+ * What a program believes written is lost, and nobody is left to be told by a status: the
+ * message "Delayed Write Failed" and event 50, as Windows does when its own cache cannot be
+ * written.  Without Fcb, the last names, sizes and deletions of the volume are lost.
+ */
+VOID
+RfsdTellLoss (IN PRFSD_VCB Vcb, IN PRFSD_FCB Fcb OPTIONAL)
+{
+    struct {
+        OBJECT_NAME_INFORMATION Info;
+        WCHAR                   Text[64];       // \Device\HarddiskVolume5
+    } Volume;
+    PIO_ERROR_LOG_PACKET    Packet;
+    UNICODE_STRING          Name;
+    ULONG                   Size, Length;
+
+    PAGED_CODE();
+
+    if (!NT_SUCCESS(ObQueryNameString(Vcb->RealDevice, &Volume.Info, sizeof(Volume), &Size))) {
+        return;
+    }
+    Length = Volume.Info.Name.Length + (Fcb && Fcb->LongName.Buffer ? Fcb->LongName.Length : 0);
+    if (Length > 0x7FF0) {
+        Length = Volume.Info.Name.Length;
+    }
+    Name.Buffer = ExAllocatePoolWithTag(PagedPool, Length, RFSD_POOL_TAG);
+    if (!Name.Buffer) {
+        return;
+    }
+    Name.Length = 0;
+    Name.MaximumLength = (USHORT) Length;
+    RtlAppendUnicodeStringToString(&Name, &Volume.Info.Name);
+    if (Length > Volume.Info.Name.Length) {
+        RtlAppendUnicodeStringToString(&Name, &Fcb->LongName);
+    }
+
+    IoRaiseInformationalHardError(STATUS_LOST_WRITEBEHIND_DATA, &Name, NULL);
+
+    // A long name is cut
+    Size = min(Name.Length, (ULONG) (ERROR_LOG_MAXIMUM_SIZE - sizeof(IO_ERROR_LOG_PACKET) - sizeof(WCHAR)) & ~1UL);
+    Packet = IoAllocateErrorLogEntry(RfsdGlobal->DriverObject, (UCHAR) (sizeof(IO_ERROR_LOG_PACKET) + Size + sizeof(WCHAR)));
+    if (Packet) {
+        RtlZeroMemory(Packet, sizeof(IO_ERROR_LOG_PACKET) + Size + sizeof(WCHAR));
+        C_ASSERT(((ULONG) IO_LOST_DELAYED_WRITE & 0xFFFF) == 50);
+        Packet->ErrorCode = IO_LOST_DELAYED_WRITE;
+        Packet->FinalStatus = STATUS_LOST_WRITEBEHIND_DATA;
+        Packet->NumberOfStrings = 1;
+        Packet->StringOffset = sizeof(IO_ERROR_LOG_PACKET);
+        RtlCopyMemory(Packet + 1, Name.Buffer, Size);
+        IoWriteErrorLogEntry(Packet);
+    }
+    ExFreePool(Name.Buffer);
+}
+
+/* The journal could not be written.  Said once: nothing more is written until the next mount. */
+static VOID
+RfsdTellFailure (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    if (!InterlockedExchange(&Vcb->LossTold, TRUE)) {
+        RfsdTellLoss(Vcb, NULL);
+    }
+}
+
+/* For a flush whose result no program waits for.  Same locks as RfsdFlushFile. */
+VOID
+RfsdFlushContents (IN PRFSD_FCB Fcb)
+{
+    IO_STATUS_BLOCK IoStatus;
+
+    PAGED_CODE();
+
+    CcFlushCache(&Fcb->SectionObject, NULL, 0, &IoStatus);
+    if (!NT_SUCCESS(IoStatus.Status) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+        RfsdTellLoss(Fcb->Vcb, Fcb);
+    }
+}
+
+/* The plug and play object of the volume, referenced, or NULL: a LUKS volume has none. */
+static PDEVICE_OBJECT
+RfsdFindPdo (IN PDEVICE_OBJECT TargetDevice)
+{
+    KEVENT              Event;
+    IO_STATUS_BLOCK     Io;
+    PIRP                Irp;
+    PIO_STACK_LOCATION  IrpSp;
+    PDEVICE_RELATIONS   Relations;
+    PDEVICE_OBJECT      Pdo = NULL;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Io.Status = STATUS_NOT_SUPPORTED;
+    Io.Information = 0;
+
+    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_PNP, TargetDevice, NULL, 0, NULL, &Event, &Io);
+    if (!Irp) {
+        return NULL;
+    }
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    IrpSp = IoGetNextIrpStackLocation(Irp);
+    IrpSp->MinorFunction = IRP_MN_QUERY_DEVICE_RELATIONS;
+    IrpSp->Parameters.QueryDeviceRelations.Type = TargetDeviceRelation;
+
+    Status = IoCallDriver(TargetDevice, Irp);
+    if (Status == STATUS_PENDING) {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = Io.Status;
+    }
+    if (NT_SUCCESS(Status) && Io.Information) {
+        Relations = (PDEVICE_RELATIONS) Io.Information;
+        if (Relations->Count > 0) {
+            Pdo = Relations->Objects[0];
+        }
+        ExFreePool(Relations);
+    }
+    return Pdo;
+}
+
+/*
+ * Windows only asks whether a volume is damaged when its disk arrives.  So it is told that the
+ * medium went away and came back: it asks again, and offers the repair.  The volume stays
+ * mounted.  The caller holds no lock, but something that keeps the Vcb: a reference or a handle.
+ */
+static NTSTATUS
+RfsdAlertDamage (IN PRFSD_VCB Vcb)
+{
+    TARGET_DEVICE_CUSTOM_NOTIFICATION   Notification;
+    PDEVICE_OBJECT                      Target = NULL, Pdo;
+    NTSTATUS                            Status;
+
+    PAGED_CODE();
+
+    FsRtlEnterFileSystem();
+    ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
+    if (Vcb->Damaged && !Vcb->GroupFailed && IsMounted(Vcb) && !FlagOn(Vcb->Flags, VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING)) {
+        Target = Vcb->TargetDeviceObject;
+        ObReferenceObject(Target);
+    }
+    ExReleaseResourceLite(&Vcb->MainResource);
+    FsRtlExitFileSystem();
+    if (!Target) {
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+
+    // Vpb->RealDevice is not always the right object, and Windows stops with another one
+    Pdo = RfsdFindPdo(Target);
+    ObDereferenceObject(Target);
+    if (!Pdo) {
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    RtlZeroMemory(&Notification, sizeof(Notification));
+    Notification.Version = 1;
+    Notification.Size = sizeof(Notification);
+    Notification.NameBufferOffset = -1;
+    Notification.Event = GUID_IO_MEDIA_REMOVAL;
+    Status = IoReportTargetDeviceChangeAsynchronous(Pdo, &Notification, NULL, NULL);
+    if (NT_SUCCESS(Status)) {
+        Notification.Event = GUID_IO_MEDIA_ARRIVAL;
+        Status = IoReportTargetDeviceChangeAsynchronous(Pdo, &Notification, NULL, NULL);
+    }
+    ObDereferenceObject(Pdo);
+    return NT_SUCCESS(Status) ? STATUS_SUCCESS : Status;
+}
+
+/* FSCTL_RFSD_ALERT, sent once for each logon by rfsdopt /ALERT. */
+NTSTATUS
+RfsdAskForAlert (IN PRFSD_IRP_CONTEXT IrpContext)
+{
+    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(IrpContext->Irp);
+    PRFSD_VCB           Vcb = (PRFSD_VCB) IrpSp->FileObject->FsContext;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    IrpContext->Irp->IoStatus.Information = 0;
+
+    if (!Vcb || Vcb->Identifier.Type != RFSDVCB || !IrpSp->FileObject->FsContext2) {
+        Status = STATUS_INVALID_PARAMETER;
+    } else {
+        Status = RfsdAlertDamage(Vcb);
+    }
+
+    RfsdCompleteIrpContext(IrpContext, Status);
+    return Status;
+}
+
+/*
  * Programs that registered for the events of the volume can offer to repair it.  They may
  * open it at once, so no lock is held.  The caller has added one to Vcb->ReferenceCount.
  */
@@ -419,6 +621,10 @@ RfsdTellDamage (IN PRFSD_VCB Vcb)
 
     FsRtlNotifyVolumeEvent(Vcb->StreamObj, FSRTL_VOLUME_NEEDS_CHKDSK);
     RfsdLogDamage(Vcb);
+
+    if (!Vcb->DamageKnown) {
+        RfsdAlertDamage(Vcb);
+    }
 
     FsRtlEnterFileSystem();
     ExAcquireResourceExclusiveLite(&RfsdGlobal->Resource, TRUE);
@@ -666,6 +872,9 @@ RfsdSuspendWriting (IN PRFSD_VCB Vcb, IN BOOLEAN ForGood)
         RfsdBeginChange(Vcb);
         if (Vcb->JournalReady) {
             RfsdStopWriting(Vcb);
+        }
+        if (Vcb->GroupFailed) {
+            RfsdTellFailure(Vcb);
         }
         ExReleaseResourceLite(&Vcb->TreeResource);
     }
@@ -1315,7 +1524,7 @@ Again:
         // Closed, but its cache is still there.  Dropping it can close it for good.
         Other->ReferenceCount++;
         ExAcquireResourceExclusiveLite(&Other->MainResource, TRUE);
-        CcFlushCache(&Other->SectionObject, NULL, 0, NULL);
+        RfsdFlushContents(Other);
         Purged = CcPurgeCacheSection(&Other->SectionObject, NULL, 0, FALSE);
         ExReleaseResourceLite(&Other->MainResource);
         Other->ReferenceCount--;
@@ -1480,7 +1689,7 @@ RfsdFindReplaced (
         // Its other names, if any, keep the contents
         Fcb->ReferenceCount++;
         ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
-        CcFlushCache(&Fcb->SectionObject, NULL, 0, NULL);
+        RfsdFlushContents(Fcb);
         CcPurgeCacheSection(&Fcb->SectionObject, NULL, 0, FALSE);
         ExReleaseResourceLite(&Fcb->MainResource);
         Fcb->ReferenceCount--;
@@ -1719,7 +1928,7 @@ RfsdDeleteOnCleanup (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_FCB Fcb, IN PFILE
 
     // The other names keep the contents
     if (Fcb->Inode->i_links_count > 1 && Fcb->SectionObject.DataSectionObject) {
-        CcFlushCache(&Fcb->SectionObject, NULL, 0, NULL);
+        RfsdFlushContents(Fcb);
     }
 
     ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);

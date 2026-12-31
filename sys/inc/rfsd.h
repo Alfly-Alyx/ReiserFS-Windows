@@ -638,6 +638,8 @@ typedef struct _RFSD_VCB {
 
     LONG                        Damaged;                // Read-only until it is repaired and mounted again
     BOOLEAN                     DamageHandled;          // Writing has stopped, and Windows knows why
+    LONG                        LossTold;               // The user knows that the last changes are lost
+    BOOLEAN                     DamageKnown;            // Already when it was mounted: Windows asks by itself
 
     // Files whose cache holds more than the disk (see change.c)
     FAST_MUTEX                  AheadMutex;             // For what follows, and for the same fields of the Fcb
@@ -2393,6 +2395,16 @@ RfsdSleepTime (VOID);
 
 VOID
 RfsdReportDamage (IN PRFSD_VCB Vcb);
+
+VOID
+RfsdTellLoss (IN PRFSD_VCB Vcb, IN PRFSD_FCB Fcb OPTIONAL);
+
+VOID
+RfsdFlushContents (IN PRFSD_FCB Fcb);
+
+__drv_mustHoldCriticalRegion
+NTSTATUS
+RfsdAskForAlert (IN PRFSD_IRP_CONTEXT IrpContext);
 
 NTSTATUS
 RfsdSyncChanges (IN PRFSD_VCB Vcb);
