@@ -336,6 +336,7 @@ RfsdCopyBlocks (IN PRFSD_VCB Vcb, IN PULONG From, IN PULONG To, IN ULONG Count)
     if (!Buffer) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
+    Status = RfsdSyncVolume(Vcb);           // Small contents may still wait in memory
     for (i = 0; NT_SUCCESS(Status) && i < Count; i += n) {
         for (n = 1; n < Part && i + n < Count && From[i + n] == From[i] + n; n++);
         Status = RfsdReadDisk(Vcb, (ULONGLONG) From[i] * Size, n * Size, Buffer + (SIZE_T) i * Size, FALSE);

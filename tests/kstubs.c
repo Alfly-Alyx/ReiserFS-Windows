@@ -94,6 +94,9 @@ int Grouped = 0;
 /* La valeur du pilote, sauf sur l'image de -arbre : trop petite, elle n'aurait jamais de groupe */
 unsigned long FewBlocks = 4096;
 
+/* Le plus de blocs de contenu qui ont attendu ensemble */
+unsigned long Gathered = 0;
+
 long k_sync(void) { return RfsdSyncVolume(&TestVcb); }
 /* Les blocs que seul le journal contient encore, gardes en memoire ; k_place les met a leur place */
 long k_logged(void) { return (long) TestVcb.LoggedCount; }
@@ -206,7 +209,13 @@ unsigned long k_mtime(unsigned long DirId, unsigned long ObjectId)
 long k_write(unsigned long DirId, unsigned long ObjectId, unsigned __int64 Offset, void *Data, unsigned long Length, unsigned long Time)
 {
     RFSD_KEY_IN_MEMORY Key = { DirId, ObjectId };
-    return done(RfsdWriteToFile(&TestVcb, &Key, Offset, Data, Length, Time));
+    long Status;
+    /* Groupees : trois ecritures sur quatre attendent en memoire, comme celles du cache sur un disque interne */
+    TestVcb.MayGather = Grouped && (Offset / 7 + Length + Time) % 4 != 0;
+    Status = RfsdWriteToFile(&TestVcb, &Key, Offset, Data, Length, Time);
+    TestVcb.MayGather = FALSE;
+    if (TestVcb.GatherCount > Gathered) Gathered = TestVcb.GatherCount;
+    return done(Status);
 }
 
 /* Un objet est designe par les deux premiers nombres de sa cle. */

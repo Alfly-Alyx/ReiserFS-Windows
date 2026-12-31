@@ -24,9 +24,13 @@
  * Unplugged before 2, the volume is as the group before left it; after 2, the replay
  * finishes the work.  Until 3, reads look in the memory where the copies are kept.  A block
  * that the journal holds never receives the contents of a file before 4: the replay would
- * destroy them.  File contents are not logged: they are written at once, before step 1,
- * and are therefore on the disk before step 2.  A block that the group frees is not used
- * again before its commit, or the contents that the disk still refers to would be lost.
+ * destroy them.  File contents are not logged: they are written before step 1, and are
+ * therefore on the disk before step 2.  A block that the group frees is not used again
+ * before its commit, or the contents that the disk still refers to would be lost.
+ *
+ * On a disk that stays in the computer, the small contents that the cache of Windows writes
+ * wait in memory too, until the commit or until there are enough of them: thousands of small
+ * files then take a few long writes.  Every read of a block looks there as well.
  *
  * The caller holds Vcb->TreeResource exclusively, or shared if it only reads.
  */
@@ -62,6 +66,8 @@
 #endif
 
 #define RFSD_COMMIT_PART    (64 * 1024)     // Written at once
+#define RFSD_GATHER         (1024 * 1024)   // Contents that wait together
+#define RFSD_GATHER_PART    (64 * 1024)     // Longer ones do not wait
 #define RFSD_NEEDS_CHECK    1               // FS_ERROR of reiserfsprogs: "set by the kernel when fsck is wanted"
 #define RFSD_SHORT_SLEEP    10000000        // One second: no other system can start and stop
 #ifndef RFSD_FEW_BLOCKS                     // The tests choose it
@@ -159,6 +165,56 @@ RfsdWriteAnywhere (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Bu
     return RfsdWriteDisk(Vcb, (ULONGLONG) Block * Vcb->BlockSize, Count * Vcb->BlockSize, Buffer);
 }
 
+static PUCHAR
+RfsdFindGathered (IN PRFSD_VCB Vcb, IN ULONG Block)
+{
+    ULONG i;
+
+    PAGED_CODE();
+
+    for (i = 0; i < Vcb->GatherCount; i++) {
+        if (Vcb->GatherBlock[i] == Block) {
+            return Vcb->Gather + (SIZE_T) i * Vcb->BlockSize;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * Writes the contents that wait.  Windows believes that they are on the disk, and the changes that
+ * refer to them are in the group: if the disk refuses them, none of these may be committed.
+ */
+static NTSTATUS
+RfsdWriteGathered (IN PRFSD_VCB Vcb)
+{
+    ULONG       i, Run;
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    if (Vcb->GatherCount == 0) {
+        return STATUS_SUCCESS;
+    }
+    if (!Vcb->JournalReady) {
+        return STATUS_MEDIA_WRITE_PROTECTED;
+    }
+    Status = RfsdCheckDisk(Vcb);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    for (i = 0; NT_SUCCESS(Status) && i < Vcb->GatherCount; i += Run) {
+        for (Run = 1; i + Run < Vcb->GatherCount && Vcb->GatherBlock[i + Run] == Vcb->GatherBlock[i] + Run; Run++);
+        Status = RfsdWriteAnywhere(Vcb, Vcb->GatherBlock[i], Run, Vcb->Gather + (SIZE_T) i * Vcb->BlockSize);
+    }
+    if (NT_SUCCESS(Status)) {
+        Vcb->GatherCount = 0;
+    } else if (Status != STATUS_INSUFFICIENT_RESOURCES) {       // Otherwise nothing is lost, and this can be called again
+        Vcb->JournalReady = FALSE;
+        Vcb->GroupFailed = TRUE;
+    }
+    return Status;
+}
+
 /* Contents of files, and the tail that moves to a block. */
 NTSTATUS
 RfsdWriteBlocks (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buffer)
@@ -172,6 +228,37 @@ RfsdWriteBlocks (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buff
     for (i = 0; i < Vcb->LoggedCount; i++) {
         if (Vcb->Logged[i].Block >= Block && Vcb->Logged[i].Block - Block < Count) {
             Status = RfsdPutInPlace(Vcb);
+            if (!NT_SUCCESS(Status)) {
+                return Status;
+            }
+            break;
+        }
+    }
+
+    if (Vcb->Gather && Vcb->MayGather && Count * Vcb->BlockSize <= RFSD_GATHER_PART) {
+        for (i = 0; i < Count; i++) {
+            PUCHAR Place = RfsdFindGathered(Vcb, Block + i);
+
+            if (!Place) {
+                if (Vcb->GatherCount >= RFSD_GATHER / Vcb->BlockSize) {
+                    Status = RfsdWriteGathered(Vcb);
+                    if (!NT_SUCCESS(Status)) {
+                        return Status;
+                    }
+                }
+                Vcb->GatherBlock[Vcb->GatherCount] = Block + i;
+                Place = Vcb->Gather + (SIZE_T) Vcb->GatherCount++ * Vcb->BlockSize;
+            }
+            RtlCopyMemory(Place, (PUCHAR) Buffer + (SIZE_T) i * Vcb->BlockSize, Vcb->BlockSize);
+        }
+        Vcb->DataWritten = TRUE;
+        return STATUS_SUCCESS;
+    }
+
+    // What waits for the same place is older
+    for (i = 0; i < Vcb->GatherCount; i++) {
+        if (Vcb->GatherBlock[i] >= Block && Vcb->GatherBlock[i] - Block < Count) {
+            Status = RfsdWriteGathered(Vcb);
             if (!NT_SUCCESS(Status)) {
                 return Status;
             }
@@ -483,7 +570,7 @@ RfsdGroupBlock (IN PRFSD_VCB Vcb, IN ULONG Block)
     if (!Entry) {
         Entry = RfsdFindLogged(Vcb, Block);
     }
-    return Entry ? Entry->Buffer : NULL;
+    return Entry ? Entry->Buffer : RfsdFindGathered(Vcb, Block);
 }
 
 static VOID
@@ -520,6 +607,11 @@ RfsdFreeGroup (IN PRFSD_VCB Vcb)
         Vcb->Logged = NULL;
     }
     Vcb->LoggedLength = 0;
+    if (Vcb->Gather) {
+        ExFreePool(Vcb->Gather);
+        Vcb->Gather = NULL;
+    }
+    Vcb->GatherCount = 0;
     if (Vcb->DiskHeader) {
         ExFreePool(Vcb->DiskHeader);
         Vcb->DiskHeader = NULL;
@@ -772,6 +864,12 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb)
         return Status;
     }
 
+    // What the group refers to.  Step 1 waits for the disk.
+    Status = RfsdWriteGathered(Vcb);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+
     // No more room, in the journal or in memory
     if (Vcb->LoggedLength + Count + 2 > Size || Vcb->LoggedCount + Count > RFSD_TRANSACTION_MAX) {
         Status = RfsdPutInPlace(Vcb);
@@ -883,7 +981,8 @@ RfsdSyncVolume (IN PRFSD_VCB Vcb)
     if (Vcb->GroupCount > 0) {
         return RfsdCommitGroup(Vcb);
     }
-    if (Vcb->DataWritten) {
+    Status = RfsdWriteGathered(Vcb);
+    if (NT_SUCCESS(Status) && Vcb->DataWritten) {
         Status = RfsdFlushDisk(Vcb);
         if (NT_SUCCESS(Status)) {
             Vcb->DataWritten = FALSE;
@@ -1026,6 +1125,10 @@ RfsdStartWriting (IN PRFSD_VCB Vcb)
         if (!Vcb->Logged) {
             return STATUS_INSUFFICIENT_RESOURCES;
         }
+    }
+    if (!Vcb->Gather && !Vcb->SyncOnClose) {            // Without it, nothing waits
+        Vcb->Gather = ExAllocatePoolWithTag(PagedPool, RFSD_GATHER + RFSD_GATHER / Vcb->BlockSize * sizeof(ULONG), RFSD_POOL_TAG);
+        Vcb->GatherBlock = (PULONG) (Vcb->Gather + RFSD_GATHER);
     }
     if (!Vcb->DiskHeader) {
         Vcb->DiskHeader = ExAllocatePoolWithTag(PagedPool, sizeof(RFSD_JOURNAL_HEADER), RFSD_POOL_TAG);

@@ -355,7 +355,7 @@ RfsdLoadBlock (
 
 #if RFSD_JOURNAL_WRITE
     // Changed, but not on the disk yet
-    if (Vcb->GroupCount > 0 || Vcb->LoggedCount > 0) {
+    if (Vcb->GroupCount > 0 || Vcb->LoggedCount > 0 || Vcb->GatherCount > 0) {
         PUCHAR Changed = RfsdGroupBlock(Vcb, dwBlk);
 
         if (Changed) {

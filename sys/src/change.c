@@ -75,7 +75,7 @@ static NTSTATUS RfsdNameToDisk(IN PUNICODE_STRING Name, OUT POEM_STRING Disk);
 static BOOLEAN RfsdIsNewNameValid(IN PUNICODE_STRING Name);
 static VOID RfsdReloadInodes(IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key);
 static VOID RfsdSetSizes(IN PRFSD_FCB Fcb, IN LONGLONG Size);
-static NTSTATUS RfsdWriteParts(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, OUT PULONG Written);
+static NTSTATUS RfsdWriteParts(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, IN BOOLEAN Later, OUT PULONG Written);
 static ULONG RfsdBlocksFor(IN PRFSD_VCB Vcb, IN LONGLONG Size);
 static VOID RfsdPromise(IN PRFSD_FCB Fcb, IN ULONG Blocks);
 static BOOLEAN RfsdGoAhead(IN PRFSD_FCB Fcb, IN LONGLONG Size);
@@ -179,7 +179,8 @@ RfsdEndChange (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
 {
     PAGED_CODE();
 
-    if (Vcb->GroupCount > 0 && Vcb->JournalReady) {
+    Vcb->MayGather = FALSE;
+    if ((Vcb->GroupCount > 0 || Vcb->GatherCount > 0) && Vcb->JournalReady) {
         if (!CommitThread) {
             NTSTATUS SyncStatus = RfsdSyncVolume(Vcb);
 
@@ -678,7 +679,7 @@ RfsdCommitThread (PVOID Context)
         if (ExAcquireResourceSharedLite(&RfsdGlobal->Resource, FALSE)) {
             for (Entry = RfsdGlobal->VcbList.Flink; Entry != &RfsdGlobal->VcbList; Entry = Entry->Flink) {
                 Vcb = CONTAINING_RECORD(Entry, RFSD_VCB, Next);
-                if (Vcb->GroupCount > 0 && !Vcb->GroupFailed && !NT_SUCCESS(RfsdSyncChanges(Vcb)) && !Vcb->GroupFailed) {
+                if ((Vcb->GroupCount > 0 || Vcb->GatherCount > 0) && !Vcb->GroupFailed && !NT_SUCCESS(RfsdSyncChanges(Vcb)) && !Vcb->GroupFailed) {
                     Again = TRUE;                   // Not enough memory
                 }
                 // One quiet second later, the journal is emptied too
@@ -727,7 +728,7 @@ RfsdSyncChanges (IN PRFSD_VCB Vcb)
 {
     PAGED_CODE();
 
-    if (Vcb->GroupCount == 0 && !Vcb->DataWritten) {
+    if (Vcb->GroupCount == 0 && Vcb->GatherCount == 0 && !Vcb->DataWritten) {
         return Vcb->GroupFailed ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
     }
     RfsdBeginChange(Vcb);
@@ -1164,8 +1165,9 @@ RfsdWriteAhead (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN PLARGE_INTEGER 
     return Status;
 }
 
+/* Later: small contents may wait for the commit.  Whoever needs them on the disk asks for one. */
 static NTSTATUS
-RfsdWriteParts (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, OUT PULONG Written)
+RfsdWriteParts (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, IN BOOLEAN Later, OUT PULONG Written)
 {
     PRFSD_VCB   Vcb = Fcb->Vcb;
     NTSTATUS    Status = STATUS_SUCCESS;
@@ -1178,6 +1180,7 @@ RfsdWriteParts (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG
         Part = min(Length - *Written, WRITE_PART - (ULONG) ((Offset + *Written) % WRITE_PART));
 
         RfsdBeginChange(Vcb);
+        Vcb->MayGather = Later;
         Status = RfsdEndChange(Vcb, RfsdWriteToFile(Vcb, &Fcb->RfsdMcb->Key, Offset + *Written, Buffer + *Written, Part, Time));
         if (NT_SUCCESS(Status)) {
             *Written += Part;
@@ -1262,7 +1265,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
                 ULONG Time = IsFlagOn(Fcb->Flags, FCB_AHEAD) ? Fcb->AheadTime : 0;
 
                 Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, (ULONG) min((LONGLONG) Length, OldSize - Offset.QuadPart),
-                                        Time ? Time : RfsdNow(), &Written);
+                                        Time ? Time : RfsdNow(), CommitThread != NULL, &Written);
                 if (Written > 0) {
                     RfsdCatchUp(Fcb, Offset.QuadPart, Offset.QuadPart + Written);
                 }
@@ -1355,7 +1358,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
         ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
         PagingIoAcquired = TRUE;
 
-        Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, Length, RfsdNow(), &Written);
+        Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, Length, RfsdNow(), FALSE, &Written);
 
         // Even after a failure, part of it may be written
         RfsdReloadInode(Fcb);
