@@ -67,6 +67,19 @@ foreach ($fs in 'FAT32', 'exFAT', 'ReiserFS') {
     [Vit]::Remonte($v)
     foreach ($c in $false, $true) { foreach ($i in 1..3) { Note "         OUVERT $fs $(if ($c) { 'avec contenu' } else { 'vide' }) : $([Vit]::Ouvert($r, $dis, $c))" } }
 }
+Note '[ce que le disque recoit, USB : 20 fichiers de 16 Kio crees, puis effaces]'
+foreach ($fs in 'FAT32', 'NTFS', 'ReiserFS') {
+    if ($fs -eq 'ReiserFS') { $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x) } else { $o = Lance 'format.com' @($x, "/FS:$fs", '/Q', '/Y') }
+    [Vit]::Remonte($v); $null = New-Item -ItemType Directory "${r}trace"; Start-Sleep 3
+    foreach ($quoi in 'cree', 'efface') {
+        $null = logman.exe start 'NT Kernel Logger' -p 'Windows Kernel Trace' '(disk)' -o "$t\$quoi.etl" -ets; Start-Sleep 1
+        if ($quoi -eq 'cree') { foreach ($i in 1..20) { [IO.File]::WriteAllBytes("${r}trace\f$i", (New-Object byte[] 16384)) } } else { foreach ($i in 1..20) { [IO.File]::Delete("${r}trace\f$i") } }
+        $null = logman.exe stop 'NT Kernel Logger' -ets; $null = tracerpt.exe "$t\$quoi.etl" -o "$t\$quoi.csv" -of CSV -y
+        $l = @(Get-Content "$t\$quoi.csv" | Where-Object { $_ -match '^\s*DiskIo' }); if ($fs -eq 'FAT32' -and $quoi -eq 'cree') { $l | Select-Object -First 12 | ForEach-Object { Note "         TRACE brut $_" } }
+        # Le disque est le premier champ propre a ces evenements
+        Note "         TRACE $fs $quoi, disque $($q.Number) : $(@($l | ForEach-Object { $c = $_ -split ',' | ForEach-Object Trim; "$($c[1]) disque $(try { [Convert]::ToInt32($c[19], 16) } catch { $c[19] })" } | Group-Object | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ' ; ')"
+    }
+}
 $fin = (Get-Date).AddSeconds(420)
 for ($tour = 1; $tour -le 3 -and (Get-Date) -lt $fin; $tour++) {
     foreach ($mode in 'interne', 'USB') {

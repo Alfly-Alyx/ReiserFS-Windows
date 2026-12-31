@@ -12,6 +12,8 @@ $null = Set-AuthenticodeSignature $Pilote $c -HashAlgorithm SHA256
 & "$root\outils\windows\build.ps1" -Out $outils | Out-String
 & "$root\outils\installation\build.ps1" -Sys $Pilote -Outils $outils -Sortie $setup -Nsis $nsis | Out-String
 
+foreach ($n in 1033, 1036) { & "$root\outils\installation\build.ps1" -Sys $Pilote -Outils $outils -Sortie "$t\setup-$n.exe" -Nsis $nsis -Langue $n | Out-String }
+
 function Attend($fichier, $a) { $p = Start-Process $fichier -ArgumentList $a -PassThru; if (-not $p.WaitForExit(240000)) { $p.Kill(); return -99 }; $p.ExitCode }
 function Valeur($cle, $nom) { $k = Get-Item $cle -ErrorAction SilentlyContinue; if ($k) { $k.GetValue($nom) } }
 function Service { Get-CimInstance Win32_SystemDriver -Filter "Name='rfsd'" }
@@ -57,6 +59,13 @@ $ouvert = Get-Date
 $journal = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\System\rfsd'
 Verifie 'depart : VolFormat absent' (-not (Test-Path "$desinst\VolFormat"))
 
+. "$here\choix.ps1"
+Choix 'francais, annule' 1036 $true 'Annule'
+Verifie 'annule : rien n''est installe' (-not (Test-Path "$sys32\drivers\rfsd.sys") -and -not (Test-Path "$desinst\rfsd") -and -not (Test-Path "$desinst\VolFormat"))
+Choix 'anglais, case decochee' 1033 $false 'Installe'
+Installe 'case decochee'
+Verifie 'case decochee : ni VolFormat, ni entree de formatage' (-not (Test-Path "$desinst\VolFormat") -and -not (Test-Path "$formats\ReiserFS"))
+
 Note '[installateur] sans acces a GitHub, donc sans VolFormat'
 $hosts = "$sys32\drivers\etc\hosts"; $avant = [IO.File]::ReadAllBytes($hosts)
 [IO.File]::AppendAllText($hosts, "`r`n127.0.0.1 github.com`r`n"); Clear-DnsClientCache
@@ -71,21 +80,27 @@ $ico = Image (New-Object Drawing.Icon("$root\setup\reiserfs.ico", 32, 32))
 foreach ($f in $setup, "$prog\Uninstall.exe") { Verifie "icone de $(Split-Path $f -Leaf)" ((Image ([Drawing.Icon]::ExtractAssociatedIcon($f))) -eq $ico) }
 Verifie 'icone des applications' ((Valeur "$desinst\rfsd" 'DisplayIcon') -eq "$prog\Uninstall.exe")
 
-Note '[installateur] relance, avec acces a GitHub : VolFormat vraiment telecharge'
+Note '[installateur] avec acces a GitHub : VolFormat vraiment telecharge'
+$code = Attend $setup '/S /NOVOLFORMAT'; Verifie '/NOVOLFORMAT : code 0, sans VolFormat' ($code -eq 0 -and -not (Test-Path "$desinst\VolFormat") -and -not (Test-Path "$formats\ReiserFS")) $code
+Choix 'francais, case cochee' 1036 $true 'Installe'
+Installe 'case cochee'
+$vf = Valeur "$desinst\VolFormat" 'DisplayVersion'; Verifie 'case cochee : VolFormat 1.1 telecharge et installe' ($vf -eq '1.1') $vf
+Note '[installateur] relance'
 $code = Attend $setup '/S'
 Verifie 'relance : code 0' ($code -eq 0) $code
 Installe 'relance'
-$vf = Valeur "$desinst\VolFormat" 'DisplayVersion'; Verifie 'VolFormat 1.1 telecharge et installe' ($vf -eq '1.1') $vf
+$vf = Valeur "$desinst\VolFormat" 'DisplayVersion'; Verifie 'relance : VolFormat 1.1 garde' ($vf -eq '1.1') $vf
 Verifie 'entree ReiserFS dans VolFormat' ((Valeur "$formats\ReiserFS" 'Library') -eq "$sys32\urfsd.dll" -and (Valeur "$formats\ReiserFS" 'BlockSizes') -eq '4096' -and (Valeur "$formats\ReiserFS" 'LabelMax') -eq 16)
 
 # Quelle version de VolFormat reste, selon celle qui est deja la
-function Avec($ici, $attendu, $quoi) {
+function Avec($ici, $attendu, $quoi, $a = '/S') {
     Set-ItemProperty "$desinst\VolFormat" DisplayVersion $ici; $f = "$sys32\uraw.dll"; $h = (Get-Item $f).LastWriteTimeUtc; (Get-Item $f).LastWriteTimeUtc = [DateTime]'2001-01-01'
-    $code = Attend $setup '/S'; $vf = Valeur "$desinst\VolFormat" 'DisplayVersion'; $neuf = (Get-Item $f).LastWriteTimeUtc.Year -ne 2001; (Get-Item $f).LastWriteTimeUtc = $h
+    $code = Attend $setup $a; $vf = Valeur "$desinst\VolFormat" 'DisplayVersion'; $neuf = (Get-Item $f).LastWriteTimeUtc.Year -ne 2001; (Get-Item $f).LastWriteTimeUtc = $h
     Verifie "VolFormat $ici, $quoi : $attendu ensuite, code 0" ($code -eq 0 -and $vf -eq $attendu) "$code $vf, uraw.dll remplacee : $neuf"; Note "         uraw.dll remplacee : $neuf"
     Verifie "VolFormat $ici, $quoi : entree ReiserFS" ((Valeur "$formats\ReiserFS" 'Library') -eq "$sys32\urfsd.dll" -and (Valeur "$formats\ReiserFS" 'Description-fr'))
 }
 Avec '1.1' '1.1' 'deja la'
+Avec '1.0.1' '1.0.1' 'case decochee' '/S /NOVOLFORMAT'
 Avec '1.0.1' '1.1' 'plus ancien'
 Avec '1.2' '1.2' 'plus recent'
 [IO.File]::AppendAllText($hosts, "`r`n127.0.0.1 github.com`r`n"); Clear-DnsClientCache
