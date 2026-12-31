@@ -1,6 +1,6 @@
 ; Installateur de rfsd : driver, outils de verification et de formatage, VolFormat s'il est absent ou ancien.
 ; Se compile avec build.ps1, qui donne SYS, OUTILS et SORTIE.
-; rfsd-setup.exe /S installe sans fenetre. Codes de sortie :
+; rfsd-setup.exe /S installe sans fenetre, VolFormat compris ; /NOVOLFORMAT laisse VolFormat de cote. Codes de sortie :
 ;   0  tout est en place, le driver tourne
 ;   3  rien d'installe : fichiers non ecrits, Windows non pris en charge, ou desinstallation a finir par un redemarrage
 ;   4  installe, mais Windows a refuse de demarrer le driver
@@ -9,7 +9,8 @@
 ; Un driver de systeme de fichiers ne se decharge pas : une mise a jour finit au redemarrage, sans gener les volumes ouverts.
 ; VolFormat est facultatif : son absence ne change pas le code de sortie.
 Unicode true
-!include "MUI2.nsh"
+!include "nsDialogs.nsh"
+!include "FileFunc.nsh"
 !include "x64.nsh"
 !include "WinVer.nsh"
 !include "LogicLib.nsh"
@@ -41,19 +42,45 @@ Unicode true
 !define MENU_PC "CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\shell\ReiserFS.Unlock"
 
 Name "${AFFICHE}"
+Caption "${AFFICHE} ${VERSION}"
 OutFile "${SORTIE}"
 RequestExecutionLevel admin
 ShowInstDetails show
 ShowUninstDetails show
 
-!define MUI_ICON "..\..\setup\reiserfs.ico"
-!define MUI_UNICON "..\..\setup\reiserfs.ico"
-!insertmacro MUI_PAGE_LICENSE "..\..\COPYING.TXT"
-!insertmacro MUI_PAGE_INSTFILES
-!insertmacro MUI_UNPAGE_CONFIRM
-!insertmacro MUI_UNPAGE_INSTFILES
-!insertmacro MUI_LANGUAGE "English"
-!insertmacro MUI_LANGUAGE "French"
+; La meme fenetre que les installateurs des autres drivers, sans rien partager avec eux
+Icon "..\..\setup\reiserfs.ico"
+UninstallIcon "..\..\setup\reiserfs.ico"
+LicenseData "..\..\COPYING.TXT"
+Page license
+Page custom Choix ChoixFait
+Page instfiles
+UninstPage uninstConfirm
+UninstPage instfiles
+LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
+LoadLanguageFile "${NSISDIR}\Contrib\Language files\French.nlf"
+
+Var VeutVolFormat       ; 1 : la case est cochee
+Var Case
+Var Souligne
+Var Icone
+
+LangString CHOISIR ${LANG_ENGLISH} "Choose what you want to install."
+LangString CHOISIR ${LANG_FRENCH} "Choisissez ce que vous voulez installer."
+LangString PILOTE ${LANG_ENGLISH} "Driver"
+LangString PILOTE ${LANG_FRENCH} "Pilote"
+LangString PILOTE_DOC ${LANG_ENGLISH} "Driver documentation (GitHub)"
+LangString PILOTE_DOC ${LANG_FRENCH} "Documentation du pilote (GitHub)"
+LangString PILOTE_LIEN ${LANG_ENGLISH} "https://github.com/Alfly-Alyx/ReiserFS-Windows/blob/main/README.md"
+LangString PILOTE_LIEN ${LANG_FRENCH} "https://github.com/Alfly-Alyx/ReiserFS-Windows/blob/main/README.fr.md"
+LangString VF_CASE ${LANG_ENGLISH} "VolFormat (formatting utility)"
+LangString VF_CASE ${LANG_FRENCH} "VolFormat (utilitaire de formatage)"
+LangString VF_TEXTE ${LANG_ENGLISH} "VolFormat is a formatting utility. Right-click a drive in the Explorer (on Windows 11, “Show more options”), then “Format (other file systems)...”. Formats: ReiserFS, NTFS, exFAT, FAT32 (also above 32 GB) and, depending on the size of the volume or the edition of Windows, FAT, UDF and ReFS.$\r$\nIt also lets chkdsk of Windows check and repair the volumes of other compatible drivers. It is downloaded from GitHub."
+LangString VF_TEXTE ${LANG_FRENCH} "VolFormat est un utilitaire de formatage. Clic droit sur un lecteur dans l’Explorateur (sous Windows 11, « Afficher plus d’options »), puis « Formater (autres systèmes de fichiers)... ». Formats : ReiserFS, NTFS, exFAT, FAT32 (même au-delà de 32 Go) et, selon la taille du volume ou l’édition de Windows, FAT, UDF et ReFS.$\r$\nIl permet aussi au chkdsk de Windows de vérifier et réparer les volumes d’autres pilotes compatibles. Il est téléchargé depuis GitHub."
+LangString VF_DOC ${LANG_ENGLISH} "VolFormat documentation (GitHub)"
+LangString VF_DOC ${LANG_FRENCH} "Documentation de VolFormat (GitHub)"
+LangString VF_LIEN ${LANG_ENGLISH} "https://github.com/Alfly-Alyx/VolFormat/blob/main/README.md"
+LangString VF_LIEN ${LANG_FRENCH} "https://github.com/Alfly-Alyx/VolFormat/blob/main/README.fr.md"
 
 LangString WINDOWS ${LANG_ENGLISH} "${AFFICHE} needs Windows 10 version 2004 or later, 64-bit (x64)."
 LangString WINDOWS ${LANG_FRENCH} "${AFFICHE} demande Windows 10 version 2004 ou plus récent, en 64 bits (x64)."
@@ -94,6 +121,16 @@ Function ${un}.onInit
     SetRegView 64
     StrCpy $INSTDIR "$PROGRAMFILES64\${NOM}"
 !if "${un}" == ""
+!ifdef LANGUE           ; pour les essais : la fenetre dans une autre langue que celle de Windows
+    StrCpy $LANGUAGE ${LANGUE}
+!endif
+    StrCpy $VeutVolFormat 1
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/NOVOLFORMAT" $1
+    ${IfNot} ${Errors}
+        StrCpy $VeutVolFormat 0
+    ${EndIf}
     ${IfNot} ${IsNativeAMD64}
     ${OrIfNot} ${AtLeastWin10}
     ${OrIfNot} ${AtLeastBuild} 19041
@@ -121,6 +158,68 @@ FunctionEnd
 !macroend
 !insertmacro Preparer ""
 !insertmacro Preparer "un"
+
+; Un lien souligne, en bleu, qui ouvre une page dans le navigateur
+!macro Lien HAUT TEXTE OUVRE
+    ${NSD_CreateLink} 12u ${HAUT} 250u 10u "${TEXTE}"
+    Pop $0
+    SendMessage $0 ${WM_SETFONT} $Souligne 0
+    SetCtlColors $0 0x0066CC transparent
+    ${NSD_OnClick} $0 ${OUVRE}
+!macroend
+
+Function Choix
+    nsDialogs::Create 1018
+    Pop $0
+    ${If} $0 == "error"
+        Abort
+    ${EndIf}
+    CreateFont $Souligne "$(^Font)" "$(^FontSize)" 400 /UNDERLINE
+    ${NSD_CreateIcon} 0 0 20u 20u ""
+    Pop $0
+    ${NSD_SetIconFromInstaller} $0 $Icone
+    ${NSD_CreateLabel} 25u 4u 240u 12u "$(CHOISIR)"
+    Pop $0
+
+    ${NSD_CreateCheckbox} 0 20u 100% 11u "$(PILOTE)"
+    Pop $0
+    ${NSD_Check} $0
+    EnableWindow $0 0
+    !insertmacro Lien 31u "$(PILOTE_DOC)" OuvrePilote
+
+    ${NSD_CreateCheckbox} 0 43u 100% 11u "$(VF_CASE)"
+    Pop $Case
+    ${If} $VeutVolFormat == 1
+        ${NSD_Check} $Case
+    ${EndIf}
+    ${NSD_CreateLabel} 12u 55u 254u 64u "$(VF_TEXTE)"
+    Pop $0
+    !insertmacro Lien 120u "$(VF_DOC)" OuvreVolFormat
+
+    GetDlgItem $0 $HWNDPARENT 1
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^InstallBtn)"
+    nsDialogs::Show
+    ${NSD_FreeIcon} $Icone
+FunctionEnd
+
+Function ChoixFait
+    ${NSD_GetState} $Case $0
+    ${If} $0 == ${BST_CHECKED}
+        StrCpy $VeutVolFormat 1
+    ${Else}
+        StrCpy $VeutVolFormat 0
+    ${EndIf}
+FunctionEnd
+
+Function OuvrePilote
+    Pop $0
+    ExecShell "open" "$(PILOTE_LIEN)"
+FunctionEnd
+
+Function OuvreVolFormat
+    Pop $0
+    ExecShell "open" "$(VF_LIEN)"
+FunctionEnd
 
 ; Un fichier utilise ne peut pas etre remplace, mais il peut etre renomme : il part au redemarrage.
 !macro Ecarter FICHIER
@@ -210,7 +309,7 @@ Section
     WriteRegStr HKLM "Software\${NOM}" "Dossier" "$INSTDIR"
     WriteRegStr HKLM "${DESINST}" "DisplayName" "${AFFICHE}"
     WriteRegStr HKLM "${DESINST}" "DisplayVersion" "${VERSION}"
-    WriteRegStr HKLM "${DESINST}" "DisplayIcon" "$INSTDIR\Uninstall.exe"      ; son icone est MUI_UNICON
+    WriteRegStr HKLM "${DESINST}" "DisplayIcon" "$INSTDIR\Uninstall.exe"      ; son icone est UninstallIcon
     WriteRegStr HKLM "${DESINST}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKLM "${DESINST}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
     WriteRegStr HKLM "${DESINST}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
@@ -242,7 +341,9 @@ Section
         WriteRegStr HKLM "${FORMATS}\ReiserFS" "Description-fr" "Pour les systèmes Linux qui utilisent encore ReiserFS (version 3). Les noyaux Linux récents ne le lisent plus. Windows a besoin de ReiserFS for Windows. Nom de 16 caractères au plus."
     ${Else}
         !insertmacro RetirerFormat
-        DetailPrint "$(VF_ECHEC)"
+        ${If} $VeutVolFormat == 1
+            DetailPrint "$(VF_ECHEC)"
+        ${EndIf}
     ${EndIf}
 
     ; Comme la tache ScheduledDefrag de Windows, qui laisse les volumes ReiserFS de cote.
@@ -315,10 +416,17 @@ SectionEnd
 ; Le fichier reste dans Program Files, ou seul un administrateur peut ecrire : personne ne peut
 ; le remplacer entre la verification et le lancement.
 ; Une version plus recente reste en place. Si une ancienne ne peut pas etre remplacee, elle reste et sert.
+; Case decochee : rien n'est telecharge, et un VolFormat deja la reste tel quel.
 ; Rend $2 vide si VolFormat est installe, sinon la raison.
 Function VolFormat
     StrCpy $2 ""
     ReadRegStr $R4 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\VolFormat" "DisplayVersion"
+    ${If} $VeutVolFormat != 1
+        ${If} $R4 == ""
+            StrCpy $2 "-"
+        ${EndIf}
+        Return
+    ${EndIf}
     ${If} $R4 != ""
         ${VersionCompare} "$R4" "${VF_VERSION}" $0
         ${If} $0 != 2       ; 2 : $R4 est plus ancienne
