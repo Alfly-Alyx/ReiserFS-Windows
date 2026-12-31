@@ -30,7 +30,7 @@
  *   Fcb->MainResource       contents of a file, as seen by programs
  *   Fcb->PagingIoResource   sizes and blocks of a file; never held during a flush or a purge
  *   Vcb->TreeResource       the blocks of the tree: shared to read, exclusive for a transaction
- *   Vcb->AheadMutex         the files that are ahead; nothing else is taken while it is held
+ *   Vcb->AheadMutex         the files that are ahead; only TrimMutex is taken while it is held
  */
 
 /* INCLUDES *****************************************************************/
@@ -328,11 +328,43 @@ RfsdSleepTime (VOID)
     return (LONGLONG) (KeQueryInterruptTime() - Awake);
 }
 
+/* Tells the disk what is free, without any lock. */
+static IO_WORKITEM_ROUTINE_EX RfsdTrimLater;
+
+_Use_decl_annotations_
+static VOID NTAPI
+RfsdTrimLater (PVOID IoObject, PVOID Context, PIO_WORKITEM WorkItem)
+{
+    PRFSD_VCB   Vcb = Context;
+    PRFSD_TRIM  Trim;
+    ULONGLONG   Told = 0;
+
+    UNREFERENCED_PARAMETER(IoObject);
+
+    while ((Trim = RfsdNextTrim(Vcb)) != NULL) {
+        RfsdSendTrim(Vcb, Trim, &Told);
+    }
+    IoFreeWorkItem(WorkItem);           // The Vcb may be freed by now
+}
+
+BOOLEAN
+RfsdStartTrims (IN PRFSD_VCB Vcb)
+{
+    PIO_WORKITEM WorkItem = IoAllocateWorkItem(RfsdGlobal->DeviceObject);
+
+    if (!WorkItem) {
+        return FALSE;
+    }
+    IoQueueWorkItemEx(WorkItem, RfsdTrimLater, DelayedWorkQueue, Vcb);
+    return TRUE;
+}
+
 VOID
 RfsdStartCommits (VOID)
 {
     HANDLE Thread;
 
+    RfsdInitializeTrims();
     KeInitializeEvent(&CommitStop, NotificationEvent, FALSE);
     KeInitializeEvent(&CommitWake, NotificationEvent, FALSE);
 
@@ -962,6 +994,7 @@ RfsdGoAhead (IN PRFSD_FCB Fcb, IN LONGLONG Size)
     PRFSD_VCB   Vcb = Fcb->Vcb;
     LONGLONG    Safe;
     ULONG       Blocks;
+    ULONGLONG   Needed;
     BOOLEAN     Enough;
 
     PAGED_CODE();
@@ -977,8 +1010,9 @@ RfsdGoAhead (IN PRFSD_FCB Fcb, IN LONGLONG Size)
     }
     Blocks = RfsdBlocksFor(Vcb, Size) - RfsdBlocksFor(Vcb, min(Safe, Size)) + 1;     // One for a tail that moves to a block
 
-    Enough = Blocks <= Fcb->AheadBlocks ||
-             (ULONGLONG) (Vcb->AheadBlocks - Fcb->AheadBlocks) + Blocks + Blocks / 256 + AHEAD_MARGIN <= Vcb->SuperBlock->s_free_blocks_count;
+    Needed = (ULONGLONG) (Vcb->AheadBlocks - Fcb->AheadBlocks) + Blocks + Blocks / 256 + AHEAD_MARGIN;
+    Enough = Blocks <= Fcb->AheadBlocks || Needed + Vcb->TrimBlocks <= Vcb->SuperBlock->s_free_blocks_count ||
+             (RfsdTakeTrimsBack(Vcb, FALSE) && Needed + Vcb->TrimBlocks <= Vcb->SuperBlock->s_free_blocks_count);
     if (Enough) {
         if (Blocks > Fcb->AheadBlocks) {
             RfsdPromise(Fcb, Blocks);
@@ -1100,7 +1134,7 @@ RfsdMakeRoom (IN PRFSD_VCB Vcb, IN ULONG Blocks)
     PAGED_CODE();
 
     if (Vcb->AheadBlocks == 0 ||
-        Vcb->SuperBlock->s_free_blocks_count >= (ULONGLONG) Vcb->AheadBlocks + Blocks + Blocks / 256 + ROOM_MARGIN) {
+        Vcb->SuperBlock->s_free_blocks_count >= (ULONGLONG) Vcb->AheadBlocks + Vcb->TrimBlocks + Blocks + Blocks / 256 + ROOM_MARGIN) {
         return;
     }
     ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
@@ -2456,6 +2490,7 @@ RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext)
     PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
     PRFSD_VCB           Vcb = (PRFSD_VCB) IrpSp->FileObject->FsContext;
     PRFSD_OPTIMIZE      Optimize = Irp->AssociatedIrp.SystemBuffer;
+    PRFSD_TRIM          Trim = NULL;
     NTSTATUS            Status;
 
     PAGED_CODE();
@@ -2482,11 +2517,20 @@ RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext)
     } else {
         RfsdBeginChange(Vcb);
         Optimize->BlockSize = Vcb->BlockSize;
-        Status = RfsdEndChange(Vcb, Optimize->Action == RFSD_OPTIMIZE_TRIM ? RfsdTrimFreeBlocks(Vcb, Optimize) : RfsdOptimizeFiles(Vcb, Optimize));
+        Status = RfsdEndChange(Vcb, Optimize->Action == RFSD_OPTIMIZE_TRIM ? RfsdTrimFreeBlocks(Vcb, Optimize, &Trim) : RfsdOptimizeFiles(Vcb, Optimize));
     }
 
     ExReleaseResourceLite(&Vcb->MainResource);
     FsRtlExitFileSystem();
+
+    // The handle of the program keeps the Vcb
+    if (Trim) {
+        NTSTATUS TrimStatus = RfsdSendTrim(Vcb, Trim, &Optimize->Trimmed);
+
+        if (NT_SUCCESS(Status)) {
+            Status = TrimStatus;
+        }
+    }
 
     if (NT_SUCCESS(Status)) {
         Irp->IoStatus.Information = sizeof(*Optimize);

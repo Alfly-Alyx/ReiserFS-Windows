@@ -21,6 +21,10 @@ int k_fve_owned(void);
 unsigned __int64 k_total(int);
 void k_trim_freed(int);
 long k_trim(void);
+void k_trims(int);
+void k_pause(void);
+unsigned long k_reserved(void);
+extern unsigned long LateTrims, ShortTrims;
 unsigned long k_links(const unsigned long *);
 long k_lookup(const unsigned long *, const char *, unsigned long *);
 long k_create(const unsigned long *, const char *, int, unsigned long, unsigned long *);
@@ -617,7 +621,7 @@ static int fsck_now(const char *fsck, const char *when)
 
 static int check_changes(const char *image, const char *dir, const char *fsck)
 {
-    unsigned long *cuts, log_count, base, i, j, checked = 0, again = 0, before = 0, after = 0;
+    unsigned long *cuts, log_count, base, i, j, checked = 0, again = 0, before = 0, after = 0, reserved = 0;
     REQUEST *log;
     char when[80];
     int step;
@@ -635,6 +639,9 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
     for (step = 1; step <= OPS; step++) {
         Step = Seed = step;
         if (!random_op(step, 40000)) return 1;
+        if (next_random() % 3 == 0) k_trims(next_random() % 8 == 0);
+        if (next_random() % 40 == 0) k_pause();
+        if (k_reserved() > reserved) reserved = k_reserved();
         if (Grouped && next_random() % 12 == 0) {
             if (k_sync() < 0) return 1;
             Synced[step] = step;
@@ -643,18 +650,20 @@ static int check_changes(const char *image, const char *dir, const char *fsck)
         if (k_logged() > most) most = k_logged();
         snprintf(when, sizeof(when), "operation %d, %s", step, Ops[step].what);
         if (!check_tree(when)) return 1;
-        if ((!Grouped || Synced[step] == step) && Allocated != allocated + k_logged()) { printf("  ECHEC  %s : %ld blocs de memoire non rendus\n", when, Allocated - allocated - k_logged()); return 1; }
+        if ((!Grouped || Synced[step] == step) && !k_reserved() && Allocated != allocated + k_logged()) { printf("  ECHEC  %s : %ld blocs de memoire non rendus\n", when, Allocated - allocated - k_logged()); return 1; }
         memcpy(States[step], Model, sizeof(Model));
         if (!is_model(Model, States[step - 1], &Ops[step], 0, 0)) { printf("  ECHEC  %s : %s\n", when, Why); return 1; }
     }
     memcpy(States[OPS + 1], Model, sizeof(Model));
     Ops[OPS + 1].what = "arret";
     Step = OPS + 1;
+    k_trims(1);
     if (k_stop() < 0 || !k_mount() || !is_model(Model, Model, &Ops[0], 0, 1)) { printf("  ECHEC  etat final : %s\n", Why); return 1; }
     if (!fsck_now(fsck, "etat final")) return 1;
     for (step = 1; step <= OPS + 1; step++) if (!Synced[step]) Synced[step] = Synced[step - 1];
     log = Requests;
     log_count = RequestCount;
+    printf("  %lu TRIM partis pendant d'autres operations, %lu blocs reserves au plus, %lu attentes\n", LateTrims, reserved, ShortTrims);
     printf("  %d operations, dont %d renommages sur le meme fichier, %lu demandes au disque, jusqu'a %ld blocs dans le seul journal, %lu blocs de contenu en attente\n", OPS, SameFile, log_count, most, Gathered);
 
     for (i = log_count; i-- > 0; )

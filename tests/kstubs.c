@@ -75,6 +75,44 @@ NTSTATUS RfsdFlushDisk(PRFSD_VCB Vcb)
 }
 
 /* Un disque peut rendre n'importe quoi pour un bloc qu'on lui a dit libre : ici, 0xDD */
+/* Un seul fil : rien a proteger */
+VOID ExAcquireFastMutex(PFAST_MUTEX Mutex) { UNREFERENCED_PARAMETER(Mutex); }
+VOID ExReleaseFastMutex(PFAST_MUTEX Mutex) { UNREFERENCED_PARAMETER(Mutex); }
+LONG NTAPI KeSetEvent(PRKEVENT Event, KPRIORITY Increment, BOOLEAN Wait) { UNREFERENCED_PARAMETER(Increment); UNREFERENCED_PARAMETER(Wait); Event->Header.SignalState = 1; return 0; }
+VOID NTAPI KeInitializeEvent(PRKEVENT Event, EVENT_TYPE Type, BOOLEAN State) { UNREFERENCED_PARAMETER(Type); Event->Header.SignalState = State; }
+VOID NTAPI KeClearEvent(PRKEVENT Event) { Event->Header.SignalState = 0; }
+
+/* Le disque repond plus tard : d'autres operations passent entre le depart d'un TRIM et sa reponse */
+static PRFSD_TRIM Flying = NULL;
+unsigned long LateTrims = 0, ShortTrims = 0;
+static void trim_answer(void)
+{
+    ULONGLONG Told = 0;
+    PRFSD_TRIM Trim = Flying;
+    Flying = NULL;
+    if (Trim) { RfsdSendTrim(&TestVcb, Trim, &Told); LateTrims++; }
+}
+/* Personne n'attend sous un verrou plus que ce delai : ici, le disque finit par repondre */
+NTSTATUS NTAPI KeWaitForSingleObject(PVOID Object, KWAIT_REASON Reason, KPROCESSOR_MODE Mode, BOOLEAN Alertable, PLARGE_INTEGER Timeout)
+{
+    UNREFERENCED_PARAMETER(Object); UNREFERENCED_PARAMETER(Reason); UNREFERENCED_PARAMETER(Mode); UNREFERENCED_PARAMETER(Alertable); UNREFERENCED_PARAMETER(Timeout);
+    ShortTrims++;
+    trim_answer();
+    return STATUS_SUCCESS;
+}
+BOOLEAN RfsdStartTrims(PRFSD_VCB Vcb) { UNREFERENCED_PARAMETER(Vcb); return TRUE; }
+/* Un pas du fil qui envoie les TRIM. All : jusqu'au bout. */
+void k_trims(int All)
+{
+    do {
+        if (Flying) trim_answer();
+        else if (TestVcb.TrimWorker) Flying = RfsdNextTrim(&TestVcb);
+        else break;
+    } while (All);
+}
+void k_pause(void) { RfsdPauseTrims(&TestVcb); RfsdAllowTrims(&TestVcb); }
+unsigned long k_reserved(void) { return TestVcb.TrimBlocks; }
+
 NTSTATUS RfsdTrimDisk(PRFSD_VCB Vcb, PRFSD_RUN Runs, ULONG Count)
 {
     static UCHAR Junk[65536];
@@ -106,7 +144,7 @@ long k_place(void) { return RfsdPutInPlace(&TestVcb); }
 static LONGLONG SleepTime = 0;
 LONGLONG RfsdSleepTime(VOID) { return SleepTime; }
 
-void k_sleep(void) { SleepTime += 20000000; }
+void k_sleep(void) { if (!TestVcb.Trims) SleepTime += 20000000; }     /* un TRIM d'avant la veille ne part plus */
 
 /* Le pilote passe alors en lecture seule et demande une reparation : jamais sur un volume sain */
 unsigned long Damage = 0;
@@ -133,13 +171,20 @@ int k_fve_owned(void) { return RfsdFveBlocksAreOwned(&TestVcb); }
 
 static RFSD_OPTIMIZE Optimize;
 
+static long trim_step(PRFSD_OPTIMIZE Step)
+{
+    PRFSD_TRIM Trim;
+    long Status = RfsdTrimFreeBlocks(&TestVcb, Step, &Trim), Sent = Trim ? RfsdSendTrim(&TestVcb, Trim, &Step->Trimmed) : 0;
+    return Status < 0 ? Status : Sent;
+}
+
 /* Une etape. Action : 1 analyse, 2 defragmentation, 3 TRIM ; 0 : continue. Renvoie 1 a la fin. */
 long k_optimize(unsigned long Action)
 {
     long Status;
     if (Action) { memset(&Optimize, 0, sizeof(Optimize)); Optimize.Action = Action; }
     if (Optimize.Done || !Optimize.Action) return 1;
-    Status = done(Optimize.Action == RFSD_OPTIMIZE_TRIM ? RfsdTrimFreeBlocks(&TestVcb, &Optimize) : RfsdOptimizeFiles(&TestVcb, &Optimize));
+    Status = done(Optimize.Action == RFSD_OPTIMIZE_TRIM ? trim_step(&Optimize) : RfsdOptimizeFiles(&TestVcb, &Optimize));
     return Status < 0 ? Status : Optimize.Done != 0;
 }
 /* 0 fichiers, 1 en morceaux, 2 sans place, 3 morceaux, 4 blocs, 5 deplaces, 6 TRIM */
@@ -153,14 +198,18 @@ long k_trim(void)
 {
     RFSD_OPTIMIZE Trim = { RFSD_OPTIMIZE_TRIM };
     long Status = 0;
-    while (Status >= 0 && !Trim.Done) Status = RfsdTrimFreeBlocks(&TestVcb, &Trim);
+    while (Status >= 0 && !Trim.Done) Status = trim_step(&Trim);
     return done(Status);
 }
 void k_trim_freed(int On) { TestVcb.TrimFreed = (BOOLEAN) On; }
 
 int k_mount(void)
 {
+    static int Ready = 0;
+    if (!Ready++) { RfsdInitializeTrims(); }
     TestVcb.JournalReady = FALSE;
+    TestVcb.TrimWorker = FALSE;
+    Flying = NULL;
     RfsdFreeGroup(&TestVcb);
     RfsdFreeReplay(&TestVcb);
     if (TestVcb.SuperBlock)

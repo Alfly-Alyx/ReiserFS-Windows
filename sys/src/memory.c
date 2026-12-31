@@ -1333,6 +1333,7 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
         ExInitializeResourceLite(&Vcb->TreeResource);
         ExInitializeFastMutex(&Vcb->AheadMutex);
         InitializeListHead(&Vcb->AheadList);
+        KeInitializeEvent(&Vcb->TrimIdle, NotificationEvent, TRUE);
         
         VcbResourceInitialized = TRUE;
 
@@ -1647,6 +1648,10 @@ RfsdFreeVcb (IN PRFSD_VCB Vcb )
     ASSERT((Vcb->Identifier.Type == RFSDVCB) &&
         (Vcb->Identifier.Size == sizeof(RFSD_VCB)));
     
+#if RFSD_JOURNAL_WRITE
+    RfsdPauseTrims(Vcb);        // For good
+#endif
+
     FsRtlNotifyUninitializeSync(&Vcb->NotifySync);
 
     if (Vcb->StreamObj) {

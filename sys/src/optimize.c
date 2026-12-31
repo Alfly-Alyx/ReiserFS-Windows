@@ -304,7 +304,7 @@ RfsdChooseTarget (IN PRFSD_TRANSACTION Transaction, IN OUT PRFSD_OPTIMIZE Optimi
     Count = min(Count, LONG_PIECE(Vcb));
 
     if ((Optimize->TooLong != 0 && Count >= Optimize->TooLong) ||
-        Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + Vcb->AheadBlocks + Count + SPARE_BLOCKS) {
+        Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + Vcb->TrimBlocks + Vcb->AheadBlocks + Count + SPARE_BLOCKS) {
         Optimize->Skipped++;
         return STATUS_SUCCESS;
     }
