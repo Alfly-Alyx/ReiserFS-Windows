@@ -510,6 +510,7 @@ static int run(int argc, char **argv)
     if (argc >= 6) RandomState += strtoul(argv[5], NULL, 10) * 2654435761UL;       /* autre tirage */
     Grouped = getenv("RFSD_GROUPE") ? atoi(getenv("RFSD_GROUPE")) : 0;
     if (argc >= 4 && !strcmp(argv[1], "-arbre")) return check_changes(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
+    if (argc >= 4 && !strcmp(argv[1], "-taille")) return check_sizes(argv[2], argv[3], argc > 4 && argv[4][0] ? argv[4] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "-refus")) return check_refused(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "-zones")) return check_zones(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);
     if (argc >= 3 && !strcmp(argv[1], "-nombreux")) return check_many(argv[2], argc > 3 && argv[3][0] ? argv[3] : NULL);

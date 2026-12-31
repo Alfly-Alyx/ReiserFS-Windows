@@ -35,7 +35,7 @@ static ULONG
 RfsdAvailableBlocks (IN PRFSD_VCB Vcb)
 {
     ULONG Free = ReadULongNoFence(&Vcb->SuperBlock->s_free_blocks_count);
-    ULONG Ahead = ReadULongNoFence(&Vcb->AheadBlocks);
+    ULONG Ahead = ReadULongNoFence(&Vcb->AheadBlocks) + ReadULongNoFence(&Vcb->ShrinkLost);
 
     PAGED_CODE();
 
