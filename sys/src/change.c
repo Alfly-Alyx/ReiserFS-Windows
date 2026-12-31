@@ -35,7 +35,7 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 /* DEFINITIONS **************************************************************/
 
-#define WRITE_PART      (256 * 1024)        // Lets the readers in between two parts
+#define WRITE_PART      (1024 * 1024)       // Lets the readers in between two parts
 
 #define COMMIT_DELAY    (-10 * 1000 * 1000)     // 1 second
 
