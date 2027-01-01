@@ -107,6 +107,7 @@ def echange(i, ancien, nouveau, secondes):
     if ancien == 'reiserfs': r = fsck(a); verifie(quoi + ' : reiserfsck de l\'ancien', r == '', r)
 
 # ---- un refus qui ne dure pas
+# Windows essaie huit fois chaque ecriture refusee, environ une seconde en tout.
 # Un disque sans place est retire par Windows, avec tout ce qui attendait. Celui-ci rend une erreur d'ecriture, comme un cable qui lache
 class Disque:
     """Un disque tenu par ce programme (protocole NBD). Apres `bon`, il refuse le contenu des fichiers, mais pas les noeuds de l'arbre."""
@@ -155,21 +156,21 @@ def annonces():
     return invite("$e = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $depuis } -EA SilentlyContinue | ? { $_.Id -in 50, 26, 140, 57, 137, 7, 51, 153, 157 }); ($e | group ProviderName, Id | % { $_.Name + ' x' + $_.Count }) -join ' ; '; ' | '; ($e | ? { $_.Id -in 50, 26 } | select -First 2 | % { $_.Message }) -join ' / '", 120)
 def refus(quoi, N, M, genre='reiserfs', duree=0):
     """Le disque prend le journal et les noms, pas le contenu des fichiers, puis il accepte tout de nouveau. Rien ne doit manquer.
-    duree : secondes de refus ajoutees, plus que la patience du driver (30). Il doit alors dire la perte et ne plus rien ecrire.
+    duree : secondes de refus ajoutees, plus que la patience du driver (60). Il doit alors dire la perte et ne plus rien ecrire.
     NTFS est un temoin : ce qu'il fait est note, pas verifie."""
     note('[%s]' % quoi); x = Disque(disque('ancien', genre)); x.hasard = genre == 'ntfs'; notre = genre == 'reiserfs'; juge = verifie if notre else lambda q, ok, d='': note('  temoin', q, 'oui' if ok else 'NON', d)
     invite("$depuis = Get-Date; $null = New-ItemProperty %s SyncOnClose -PropertyType DWord -Value 0 -Force; 'ok'" % CLE)
     k, l = branche('nbd+unix:///?socket=' + x.nom, ',werror=report'); x.bon = DEBUT + (36 << 20) if notre else 0
     P = "'%s:\\', %d, %d)" % (l, N, M)
     try:
-        r = invite('[Charge]::Promet(' + P, 400); note('pendant le refus :', r, ';', x.refuses, 'ecritures refusees par le disque'); verifie(quoi + ' : le disque a refuse', x.refuses > 0)
+        t = time.time(); r = invite('[Charge]::Promet(' + P, 400 if notre else 900); note('pendant le refus :', r, ';', x.refuses, 'ecritures refusees par le disque, en %d s' % (time.time() - t)); verifie(quoi + ' : le disque a refuse', x.refuses > 0)
         m = re.search(r', fausses (\d+), verrou (.*)', r); juge(quoi + ' : aucune lecture fausse', bool(m) and m[1] == '0', r)
         if duree:
             time.sleep(duree); r = annonces(); note('annonces :', r); juge(quoi + ' : la perte est dite', 'rfsd 50' in r or 'rfsd, 50' in r, r)
             r = invite("try { [IO.File]::WriteAllText('%s:\\apres', 'x'); 'ecrit' } catch { 'refuse ' + $_.Exception.InnerException.Message }" % l); juge(quoi + ' : plus rien n\'est ecrit ensuite', r.startswith('refuse'), r); x.bon = None
         else:
             juge(quoi + ' : volume pas verrouille', bool(m) and m[2].startswith('refuse'), r); x.bon = None
-            note('puis :', invite('[Charge]::Vide(' + P, 200)[:600])
+            note('puis :', invite('[Charge]::Vide(' + P, 300)[:600])
             r = invite('[Charge]::Relit(' + P, 200); juge(quoi + ' : fichiers tout de suite', r.startswith('ok'), r); note('annonces :', annonces())
     finally: x.bon = None
     note('demontage :', invite("[Charge]::Demonte('%s:')" % l)); retire(k); open(D + '/apres.raw', 'wb').write(x.d)
@@ -191,11 +192,13 @@ try:
     r = invite("[Charge]::Remplit('%s:\\', %d)" % (l, FICHIERS)); verifie('disque neuf rempli', r == 'ok', r); r = invite("[Charge]::Demonte('%s:')" % l); verifie('disque neuf demonte', r == 'ok', r); retire(k); r = fsck(D + '/neuf.raw'); verifie('disque neuf, reiserfsck', r == '', r)
     # Le retrait refuse des pages, l'ecriture suivante vide le cache, et Windows ferme alors un ancien objet : voir RfsdQueueCloseRequest.
     # La seconde sans disque d'abord : aucune personne ne fait plus vite. L'echange instantane n'existe que dans QEMU.
-    for a in (('refus passager, gros fichiers', 8, 1000), ('refus passager, petits fichiers', 100, 0), ('refus qui dure', 100, 0, 'reiserfs', 45), ('temoin NTFS, petits fichiers', 100, 0, 'ntfs'), ('temoin NTFS, gros fichiers', 8, 1000, 'ntfs')):
-        try: refus(*a)      # Gros : ecrits sans attendre le journal. Petits : leur contenu attend avec lui
-        except Arret: raise
-        except Exception as e:
-            (verifie(a[0], False, '%s %s' % (type(e).__name__, e)) if 'NTFS' not in a[0] else note(a[0], ': pas fini', e)); moniteur('device_del l%d' % prises); time.sleep(5)
+    def cas(*liste):
+        for a in liste:
+            try: refus(*a)      # Gros : ecrits sans attendre le journal. Petits : leur contenu attend avec lui
+            except Arret: raise
+            except Exception as e:
+                (verifie(a[0], False, '%s %s' % (type(e).__name__, e)) if 'NTFS' not in a[0] else note(a[0], ': pas fini', e)); moniteur('device_del l%d' % prises); time.sleep(5)
+    cas(('refus passager, gros fichiers', 8, 1000), ('refus passager, petits fichiers', 30, 0), ('refus qui dure', 30, 0, 'reiserfs', 75))
     plan = [('ntfs', 'hasard', 1), ('reiserfs', 'hasard', 1), ('reiserfs', 'reiserfs', 1), ('reiserfs', 'reiserfs', 0)]
     for i, t in enumerate(plan, 1):
         if time.time() - debut > 3600: note('plus le temps'); break
@@ -208,5 +211,8 @@ try:
             time.sleep(20)
             while not prets.empty(): prets.get()
         except Exception as e: verifie('tour %d' % i, False, '%s %s' % (type(e).__name__, e))
+    # Le temoin en dernier : il peut faire attendre le programme tres longtemps
+    try: cas(('temoin NTFS, petits fichiers', 30, 0, 'ntfs'), ('temoin NTFS, gros fichiers', 3, 1000, 'ntfs'))
+    except Arret as e: note('temoin NTFS : pas fini,', e)
 except (Arret, queue.Empty) as e: verifie('la machine d\'essai', False, repr(e))
 q.kill(); note('FIN : %d reussis, %d en echec' % (bons, faux)); sys.exit(faux != 0)

@@ -110,12 +110,21 @@ static int starved(unsigned long t)
 /* Le disque refuse le contenu des fichiers un moment, puis l'accepte : rien n'est perdu, et le journal ne s'arrete pas */
 static int refusing(unsigned long t)
 {
-    unsigned long root[2] = { 1, 2 }, i, k, told = 0, before = ContentsRefused; char name[40];
+    unsigned long root[2] = { 1, 2 }, i, k, told = 0, forgot = 0, before = ContentsRefused; char name[40];
     for (i = 0; i < 40; i++) {
         sprintf(name, "refus %lu %lu", t, i); if (k_create(root, name, 0, t, F[i].key) < 0) return bad("refus, creer", i);
         F[i].size = 0; F[i].seed = next_random(); if ((F[i].slot = p_open(F[i].key)) < 0) return bad("refus, ouvrir", i);
     }
     if (k_sync() < 0) return bad("refus, depart", 0);
+    /* La page refusee par le disque est oubliee, et le vidage dit que tout va bien : le fichier doit le dire, une fois */
+    for (k = 0, Lost = 0; k < 10; k++) {
+        Forgets = 1; if (!append(1, 200000)) return 0; p_lazy(F[1].slot); RefuseContents = 1; p_flush(F[1].slot); if (!append(1, 200000)) return 0; p_lazy(F[1].slot); RefuseContents = 0;
+        if (Lost) { forgot++; Lost = 0; if (p_flush(F[1].slot) >= 0 && p_flush(F[1].slot) >= 0) return bad("REFUS DU DISQUE CACHE", k); }
+        Lost = 0; p_flush(F[1].slot); if (p_flush(F[1].slot) < 0) return bad("refus, reste", k);
+        if (k_resize(F[1].key, 0, t) < 0) return bad("refus, vider", k);
+        F[1].size = 0; p_close(F[1].slot); if ((F[1].slot = p_open(F[1].key)) < 0) return bad("refus, rouvrir", k);
+    }
+    if (!forgot) return bad("page jamais oubliee", 0);
     Forgets = 2;
     for (k = 0; k < 30; k++) {
         for (i = 0; i < 40; i++) if (next_random() % 3 == 0) { if (!append(i, 1 + next_random() % (i % 4 ? 9000 : 300000))) return 0; if (next_random() % 2) p_lazy(F[i].slot); }
@@ -182,8 +191,8 @@ int main(int argc, char **argv)
     }
     /* Un refus qui dure : le journal s'arrete, comme avant */
     if (k_create(root, "sans fin", 0, t, F[0].key) < 0 || (F[0].slot = p_open(F[0].key)) < 0) return bad("sans fin", 0), 1;
-    F[0].size = 0; for (i = 0; i < 20 && !k_failed(); i++) { if (!append(0, 5000)) return 1; RefuseContents = 1; p_flush(F[0].slot); if (k_sync() >= 0 && i > 2) return bad("sans fin, dit reussi", i), 1; if (i == 5 && k_failed()) return bad("arrete trop tot", 0), 1; SimClock += 20000000; }
-    if (!k_failed() || i < 12) return bad("le journal continue sans fin", i), 1;
+    F[0].size = 0; for (i = 0; i < 40 && !k_failed(); i++) { if (!append(0, 5000)) return 1; RefuseContents = 1; p_flush(F[0].slot); if (k_sync() >= 0 && i > 2) return bad("sans fin, dit reussi", i), 1; if (i == 5 && k_failed()) return bad("arrete trop tot", 0), 1; SimClock += 20000000; }
+    if (!k_failed() || i < 25) return bad("le journal continue sans fin", i), 1;
     printf("  blocs de %lu : %lu tours, %lu ecritures en cache, jusqu'a %lu blocs promis, %lu noms avant le refus ; rien de perdu\n", BlockSize, refused, Promises, most, names);
     return Damage ? 1 : 0;
 }

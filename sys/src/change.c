@@ -573,7 +573,7 @@ RfsdTellFailure (IN PRFSD_VCB Vcb)
 }
 
 /*
- * The cache had these pages written, or was refused them for lack of memory.  After a refusal Windows
+ * The cache had these pages written, or was refused them, by the disk or for lack of memory.  After a refusal Windows
  * asks again later, or forgets the page and then says that all is well.  So the refused bytes are
  * remembered until they are written, and the next flush tells of those that were not.
  */
@@ -1490,6 +1490,9 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
 
         if (FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED)) {
             Status = STATUS_MEDIA_WRITE_PROTECTED;
+            if (PagingIo && Offset.QuadPart < Fcb->Header.FileSize.QuadPart) {
+                RfsdNotePages(Fcb, Offset.QuadPart, Offset.QuadPart + Length, Status);      // The journal has failed
+            }
             __leave;
         }
 
@@ -1538,7 +1541,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
                                             Time ? Time : RfsdNow(), CommitThread != NULL, !Ahead, &Part);
                     Written += Part;
                 } while (RfsdTryPagesAgain(Status, &Try));
-                if (RfsdIsMemoryShort(Status)) {
+                if (!NT_SUCCESS(Status)) {
                     RfsdNotePages(Fcb, Offset.QuadPart + Written, Offset.QuadPart + Length, Status);
                 }
                 if (Written > 0) {
