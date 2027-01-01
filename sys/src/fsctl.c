@@ -1432,6 +1432,10 @@ RfsdPurgeVolume (IN PRFSD_VCB Vcb,
             FlushBeforePurge = FALSE;
         }
 
+        // The cache can keep the last file of a volume dismounted earlier: its close, from here, would free the Vcb
+        // under us and our caller.  Whoever looks at the dismounted volumes next frees it: see RfsdCheckDismount.
+        Vcb->ReferenceCount++;
+
         FcbListEntry= NULL;
         InitializeListHead(&FcbList);
         
@@ -1501,6 +1505,8 @@ RfsdPurgeVolume (IN PRFSD_VCB Vcb,
         if (Vcb->SectionObject.DataSectionObject) {
             CcPurgeCacheSection(&Vcb->SectionObject, NULL, 0, FALSE);
         }
+
+        Vcb->ReferenceCount--;
         
         RfsdPrint((DBG_INFO, "RfsdPurgeVolume: Volume flushed and purged.\n"));
 
