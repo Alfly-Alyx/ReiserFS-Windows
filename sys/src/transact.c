@@ -1576,7 +1576,9 @@ RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction)
     }
     Vcb->GroupReleased += Transaction->Released;
     Transaction->Released = 0;
-    Vcb->GroupCut |= Transaction->Cut;
+    if (Transaction->Cut) {
+        Vcb->GroupCut = TRUE;
+    }
     Transaction->Cut = FALSE;
 
     if (Vcb->GroupReleased > 0 && Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + Vcb->ShrinkLost + RFSD_FEW_BLOCKS) {
