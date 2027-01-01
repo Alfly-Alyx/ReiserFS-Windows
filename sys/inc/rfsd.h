@@ -694,7 +694,10 @@ typedef struct _RFSD_VCB {
 
 // The tree could not be read: a program must not take it for a file that does not exist
 #define RfsdReadError(Vcb)      ((Vcb)->Damaged ? STATUS_FILE_CORRUPT_ERROR : STATUS_IO_DEVICE_ERROR)
-#define RfsdIsReadError(Status) ((Status) == STATUS_FILE_CORRUPT_ERROR || (Status) == STATUS_IO_DEVICE_ERROR)
+#define RfsdIsReadError(Status) ((Status) == STATUS_FILE_CORRUPT_ERROR || (Status) == STATUS_IO_DEVICE_ERROR || RfsdIsMemoryShort(Status))
+
+// Of RfsdLoadStatData: only a tree that could be read may say that an object does not exist
+#define RfsdNotLoaded(Vcb, Status, Absent) ((Status) == STATUS_NO_SUCH_MEMBER && !(Vcb)->Damaged ? (Absent) : RfsdReadError(Vcb))
 
 #define IsMounted(Vcb)    (IsFlagOn(Vcb->Flags, VCB_MOUNTED))
 
