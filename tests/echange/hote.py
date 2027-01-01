@@ -111,6 +111,7 @@ try:
     while not prets.empty(): prets.get()
     shutil.move(disque('neuf0', 'reiserfs'), D + '/neuf.raw'); k, l = branche(D + '/neuf.raw')
     r = invite("[Charge]::Remplit('%s:\\', %d)" % (l, FICHIERS)); verifie('disque neuf rempli', r == 'ok', r); r = invite("[Charge]::Demonte('%s:')" % l); verifie('disque neuf demonte', r == 'ok', r); retire(k); r = fsck(D + '/neuf.raw'); verifie('disque neuf, reiserfsck', r == '', r)
+    # Le retrait refuse des pages, l'ecriture suivante vide le cache, et Windows ferme alors un ancien objet : voir RfsdQueueCloseRequest.
     # La seconde sans disque d'abord : aucune personne ne fait plus vite. L'echange instantane n'existe que dans QEMU.
     plan = [('ntfs', 'hasard', 1), ('reiserfs', 'hasard', 1), ('reiserfs', 'reiserfs', 1)] * 3 + [('reiserfs', 'hasard', 0), ('reiserfs', 'reiserfs', 0), ('ntfs', 'hasard', 0)] * 3
     for i, t in enumerate(plan, 1):
