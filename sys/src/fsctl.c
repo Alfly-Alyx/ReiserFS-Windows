@@ -102,7 +102,8 @@ RfsdIsHandleCountZero(IN PRFSD_VCB Vcb)
 
 NTSTATUS
 RfsdLockVcb (IN PRFSD_VCB    Vcb,
-             IN PFILE_OBJECT FileObject)
+             IN PFILE_OBJECT FileObject,
+             IN BOOLEAN      Gone)
 {
     NTSTATUS           Status;
 
@@ -134,6 +135,17 @@ RfsdLockVcb (IN PRFSD_VCB    Vcb,
             __leave;
         }
         
+#if RFSD_JOURNAL_WRITE
+        // Once it is locked, the cache is given up: not while the disk refuses what it holds.  When the disk is gone, or
+        // the journal has failed, waiting would change nothing.
+        if (!Gone) {
+            Status = RfsdFlushFiles(Vcb, FALSE);
+            if (!NT_SUCCESS(Status) && !Vcb->GroupFailed) {
+                __leave;
+            }
+        }
+#endif
+
         SetFlag(Vcb->Flags, VCB_VOLUME_LOCKED);
         
         RfsdSetVpbFlag(Vcb->Vpb, VPB_LOCKED);
@@ -213,7 +225,7 @@ RfsdLockVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         
         VcbResourceAcquired = TRUE;
 
-        Status = RfsdLockVcb(Vcb, IrpSp->FileObject);        
+        Status = RfsdLockVcb(Vcb, IrpSp->FileObject, FALSE);        
 #if RFSD_JOURNAL_WRITE
         RfsdAllowTrims(Vcb);        // A locked volume frees nothing
 #endif
@@ -1421,6 +1433,7 @@ RfsdPurgeVolume (IN PRFSD_VCB Vcb,
     PLIST_ENTRY     ListEntry;
     PFCB_LIST_ENTRY FcbListEntry;
     ULONG           Tries = 0;
+    NTSTATUS        Status = STATUS_SUCCESS, FileStatus;
 
     PAGED_CODE();
 
@@ -1478,11 +1491,14 @@ RfsdPurgeVolume (IN PRFSD_VCB Vcb,
                 &Fcb->MainResource,
                 TRUE )) {
 
-                RfsdPurgeFile(Fcb, FlushBeforePurge);
+                FileStatus = RfsdPurgeFile(Fcb, FlushBeforePurge);
+                if (NT_SUCCESS(Status)) {
+                    Status = FileStatus;        // The first file that the disk refused, and that stays in the cache
+                }
 
                 // Windows can hold a page of a closed file for a moment.  A little time for the whole volume, no more:
                 // a file that stays in the cache keeps its Fcb, and the Vcb
-                while (Fcb->CacheEnd > 0 && !Fcb->OpenHandleCount && Fcb->SectionObject.DataSectionObject && Tries < 100) {
+                while (NT_SUCCESS(FileStatus) && Fcb->CacheEnd > 0 && !Fcb->OpenHandleCount && Fcb->SectionObject.DataSectionObject && Tries < 100) {
                     LARGE_INTEGER Delay;
 
                     Delay.QuadPart = -10 * 10000;       // 10 ms
@@ -1529,7 +1545,7 @@ RfsdPurgeVolume (IN PRFSD_VCB Vcb,
         // Nothing
     }
 
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 __drv_mustHoldCriticalRegion
@@ -1555,7 +1571,9 @@ RfsdPurgeFile ( IN PRFSD_FCB Fcb,
         ExAcquireSharedStarveExclusive(&Fcb->PagingIoResource, TRUE);
         ExReleaseResourceLite(&Fcb->PagingIoResource);
 
-        RfsdFlushContents(Fcb);
+        if (!NT_SUCCESS(RfsdFlushContents(Fcb)) && FlushBeforePurge) {
+            return STATUS_IO_DEVICE_ERROR;
+        }
 
         ClearFlag(Fcb->Flags, FCB_FILE_MODIFIED);
     }

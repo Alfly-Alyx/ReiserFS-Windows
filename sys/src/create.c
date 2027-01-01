@@ -980,12 +980,10 @@ Openit:
                             if (Fcb->NonCachedOpenCount == Fcb->OpenHandleCount) {
                                 /* IsFlagOn(FileObject->Flags, FO_FILE_MODIFIED) */
 
-                                if(!IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
-                                    RfsdFlushContents(Fcb);
+                                if (IsFlagOn(Vcb->Flags, VCB_READ_ONLY) || NT_SUCCESS(RfsdFlushContents(Fcb))) {
                                     ClearFlag(Fcb->Flags, FCB_FILE_MODIFIED);
+                                    RfsdPurgeCache(Fcb);
                                 }
-
-                                RfsdPurgeCache(Fcb);
                             }
                         }
                     }

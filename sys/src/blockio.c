@@ -690,7 +690,9 @@ RfsdAskMedia (IN PRFSD_VCB Vcb, OUT PULONG ChangeCount)
         if (Irp->IoStatus.Information >= sizeof(ULONG)) {
             *ChangeCount = *Count;
         }
-        WriteNoFence64(&Vcb->MediaAsked, Now);
+        if (*ChangeCount == Vcb->ChangeCount) {
+            WriteNoFence64(&Vcb->MediaAsked, Now);      // Otherwise whoever asks next must know it too
+        }
     }
     if (Reserve) {
         KeSetEvent(&Reserve->Free, IO_NO_INCREMENT, FALSE);
@@ -699,6 +701,19 @@ RfsdAskMedia (IN PRFSD_VCB Vcb, OUT PULONG ChangeCount)
         ExFreePool(Count);
     }
     return Status;
+}
+
+/* Another card may have taken the place of this one: nothing that is there is ours, until Windows has checked. */
+BOOLEAN
+RfsdIsMediaReplaced (IN PRFSD_VCB Vcb)
+{
+    ULONG       ChangeCount;
+    NTSTATUS    Status = RfsdAskMedia(Vcb, &ChangeCount);
+
+    if (Status == STATUS_VERIFY_REQUIRED) {
+        Status = RfsdAskMedia(Vcb, &ChangeCount);       // The reader says it once, then answers
+    }
+    return NT_SUCCESS(Status) && ChangeCount != Vcb->ChangeCount;
 }
 
 /* Writes whole sectors, and drops them from the cache that the reads go through. */

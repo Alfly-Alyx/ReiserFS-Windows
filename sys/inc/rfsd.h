@@ -2042,7 +2042,8 @@ RfsdIsHandleCountZero(IN PRFSD_VCB Vcb);
 
 NTSTATUS
 RfsdLockVcb (IN PRFSD_VCB    Vcb,
-             IN PFILE_OBJECT FileObject);
+             IN PFILE_OBJECT FileObject,
+             IN BOOLEAN      Gone);
 
 NTSTATUS
 RfsdLockVolume (IN PRFSD_IRP_CONTEXT IrpContext);
@@ -2381,6 +2382,9 @@ RfsdAskMedia (
         IN PRFSD_VCB                Vcb,
         OUT PULONG                  ChangeCount);
 
+BOOLEAN
+RfsdIsMediaReplaced (IN PRFSD_VCB Vcb);
+
 NTSTATUS
 RfsdWriteAnywhere (
         IN PRFSD_VCB                Vcb,
@@ -2562,7 +2566,7 @@ RfsdReportDamage (IN PRFSD_VCB Vcb);
 VOID
 RfsdTellLoss (IN PRFSD_VCB Vcb, IN PRFSD_FCB Fcb OPTIONAL);
 
-VOID
+NTSTATUS
 RfsdFlushContents (IN PRFSD_FCB Fcb);
 
 VOID

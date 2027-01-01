@@ -236,15 +236,13 @@ RfsdCleanup (IN PRFSD_IRP_CONTEXT IrpContext)
              (Fcb->NonCachedOpenCount == Fcb->ReferenceCount) &&
              (Fcb->SectionObject.DataSectionObject != NULL)) {
 
-            if( !IsFlagOn(Vcb->Flags, VCB_READ_ONLY) &&
-                !IsFlagOn(Vcb->Flags, VCB_WRITE_PROTECTED)) {
-                RfsdFlushContents(Fcb);
+            if (FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED) || NT_SUCCESS(RfsdFlushContents(Fcb))) {
+
+                ExAcquireResourceExclusiveLite(&(Fcb->PagingIoResource), TRUE);
+                ExReleaseResourceLite(&(Fcb->PagingIoResource));
+
+                RfsdPurgeCache(Fcb);
             }
-
-            ExAcquireResourceExclusiveLite(&(Fcb->PagingIoResource), TRUE);
-            ExReleaseResourceLite(&(Fcb->PagingIoResource));
-
-            RfsdPurgeCache(Fcb);
         }
 
         if (Fcb->OpenHandleCount == 0) {
