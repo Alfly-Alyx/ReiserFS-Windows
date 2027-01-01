@@ -29,17 +29,20 @@ public static class Charge {
   static byte[] Neuf(int k) { var b = new byte[k < 1000 ? 1 + k * 7919 % 200000 : 3000000]; new Random(k).NextBytes(b); return b; }
   public static string Remplit(string r, int n) { Directory.CreateDirectory(r + "neuf"); for (int k = 0; k < n; k++) using (var s = new FileStream(r + "neuf\\neuf" + k, FileMode.Create)) { var b = Neuf(k); s.Write(b, 0, b.Length); s.Flush(true); } return "ok"; }
   // Des fichiers laisses au cache, sur un disque qui refuse leurs ecritures ; puis une lecture sans cache, et un verrou du volume
-  public static string Promet(string r, int n, int m = 0) { Directory.CreateDirectory(r + "neuf"); int dits = 0; string lecture = "", verrou;
-    for (int k = m; k < m + n; k++) try { File.WriteAllBytes(r + "neuf\\neuf" + k, Neuf(k)); } catch (IOException) { dits++; }
-    var p = VirtualAlloc(IntPtr.Zero, (IntPtr) 4096, 0x3000, 4); var a = new byte[4096]; int justes = 0, fausses = 0, refusees = 0, f;
+  // Un fichier dont l'ecriture a ete refusee au programme n'a pas a etre juste : il est compte a part
+  static System.Collections.Generic.List<int> dit = new System.Collections.Generic.List<int>();
+  static string Dits() { return string.Join(" ", dit.ConvertAll(k => k.ToString()).ToArray()); }
+  public static string Promet(string r, int n, int m = 0) { Directory.CreateDirectory(r + "neuf"); dit.Clear(); string lecture = "", verrou;
+    for (int k = m; k < m + n; k++) try { File.WriteAllBytes(r + "neuf\\neuf" + k, Neuf(k)); } catch (IOException) { dit.Add(k); }
+    var p = VirtualAlloc(IntPtr.Zero, (IntPtr) 4096, 0x3000, 4); var a = new byte[4096]; int justes = 0, fausses = 0, permises = 0, refusees = 0, f;
     for (int k = m; k < m + n; k++) { var b = Neuf(k); if (b.Length < 4096) continue; var v = new NativeOverlapped(); using (var h = CreateFileW(r + "neuf\\neuf" + k, 0x80000000, 3, IntPtr.Zero, 3, 0x20000000, IntPtr.Zero)) {
-        if (h.IsInvalid || !ReadFile(h, p, 4096, out f, ref v) || f != 4096) { refusees++; lecture = Marshal.GetLastWin32Error().ToString(); continue; } Marshal.Copy(p, a, 0, 4096); bool bon = true; for (int i = 0; bon && i < 4096; i++) bon = a[i] == b[i]; if (bon) justes++; else fausses++; } }
+        if (h.IsInvalid || !ReadFile(h, p, 4096, out f, ref v) || f != 4096) { refusees++; lecture = Marshal.GetLastWin32Error().ToString(); continue; } Marshal.Copy(p, a, 0, 4096); bool bon = true; for (int i = 0; bon && i < 4096; i++) bon = a[i] == b[i]; if (bon) justes++; else if (dit.Contains(k)) permises++; else fausses++; } }
     using (var h = CreateFileW(@"\\.\" + r.Substring(0, 2), 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) verrou = h.IsInvalid ? "ouverture " + Marshal.GetLastWin32Error() : DeviceIoControl(h, 0x90018, null, 0, null, 0, out f, IntPtr.Zero) ? "pris" : "refuse " + Marshal.GetLastWin32Error();
-    return "erreurs dites " + dits + ", lectures justes " + justes + ", refusees " + refusees + " " + lecture + ", fausses " + fausses + ", verrou " + verrou; }
+    return "erreurs dites " + dit.Count + " (" + Dits() + "), dont lues fausses " + permises + ", lectures justes " + justes + ", refusees " + refusees + " " + lecture + ", fausses " + fausses + ", verrou " + verrou; }
   // Le disque accepte de nouveau : tout ce qui attendait y va
   public static string Vide(string r, int n, int m = 0) { string s = ""; for (int k = m; k < m + n; k++) for (int i = 0; i < 2; i++) try { using (var f = new FileStream(r + "neuf\\neuf" + k, FileMode.Open, FileAccess.ReadWrite)) f.Flush(true); } catch (Exception e) { if (i == 1) s += k + " " + e.Message + " "; } return s == "" ? "ok" : s; }
-  public static string Relit(string r, int n, int m = 0) { int faux = 0; string un = ""; for (int k = m; k < m + n; k++) { try { var a = File.ReadAllBytes(r + "neuf\\neuf" + k); var b = Neuf(k); bool bon = a.Length == b.Length; for (int i = 0; bon && i < a.Length; i++) bon = a[i] == b[i]; if (!bon) { faux++; un = "contenu de " + k; } } catch (Exception e) { faux++; un = e.Message; } }
-    return faux == 0 ? "ok" : faux + " faux, " + un + " ; noms : " + Noms(r); }
+  public static string Relit(string r, int n, int m = 0) { int faux = 0, permis = 0; string un = ""; for (int k = m; k < m + n; k++) { try { var a = File.ReadAllBytes(r + "neuf\\neuf" + k); var b = Neuf(k); bool bon = a.Length == b.Length; for (int i = 0; bon && i < a.Length; i++) bon = a[i] == b[i]; if (!bon && dit.Contains(k)) permis++; else if (!bon) { faux++; un = "contenu de " + k; } } catch (Exception e) { if (dit.Contains(k)) permis++; else { faux++; un = k + " " + e.Message; } } }
+    return faux == 0 ? (permis == 0 ? "ok" : "ok, sauf " + permis + " dont l'ecriture avait ete refusee") : faux + " faux, " + un + " ; noms : " + Noms(r); }
   static string Noms(string r) { try { return string.Join(",", Directory.GetFileSystemEntries(r)); } catch (Exception e) { return e.Message; } }
   public static string Demonte(string v) { int n; using (var h = CreateFileW(@"\\.\" + v, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { if (h.IsInvalid) return "erreur " + Marshal.GetLastWin32Error(); for (int i = 0; i < 50; i++) { if (DeviceIoControl(h, 0x90018, null, 0, null, 0, out n, IntPtr.Zero)) return DeviceIoControl(h, 0x90020, null, 0, null, 0, out n, IntPtr.Zero) ? "ok" : "erreur " + Marshal.GetLastWin32Error(); Thread.Sleep(100); } return "verrou refuse"; } }
 }

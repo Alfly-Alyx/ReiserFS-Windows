@@ -638,6 +638,7 @@ typedef struct _RFSD_VCB {
     PUCHAR                      Gather;                 // Small contents that wait, one block after another
     PULONG                      GatherBlock;            // Where each one goes
     ULONG                       GatherCount;
+    LONGLONG                    GatherRefused;          // Since when the disk refuses them, or 0
     BOOLEAN                     DiskKnown;              // The next three are set
     ULONG                       LastCommit;             // Commit block of the last transaction that only the journal has
     ULONG                       LastCommitLength;

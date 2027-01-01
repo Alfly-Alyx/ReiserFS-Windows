@@ -16,6 +16,7 @@ enum { SLOTS = 400 };
 typedef struct { RFSD_FCB Fcb; RFSD_MCB Mcb; RFSD_INODE Inode; FILE_OBJECT File; PUCHAR Data, Dirty; ULONG Room, Cursor; BOOLEAN Used; } SLOT;
 static SLOT Slot[SLOTS];
 static NTSTATUS Last;
+unsigned long Told = 0;      /* pertes annoncees */
 unsigned long Lost = 0, Promises = 0;      /* blocs refuses a l'ecrivain differe ; ecritures acceptees d'avance */
 int Forgets = 0;                           /* 1 : et le vidage dit alors que tout va bien ; 2 : Windows garde la page et la redemandera */
 static SLOT *of_section(PSECTION_OBJECT_POINTERS S) { return CONTAINING_RECORD(S, SLOT, Fcb.SectionObject); }
@@ -27,6 +28,7 @@ BOOLEAN NTAPI ExAcquireResourceSharedLite(PERESOURCE R, BOOLEAN W) { return TRUE
 BOOLEAN NTAPI ExAcquireSharedStarveExclusive(PERESOURCE R, BOOLEAN W) { return TRUE; }
 VOID FASTCALL ExReleaseResourceLite(PERESOURCE R) { }
 BOOLEAN NTAPI ExIsResourceAcquiredExclusiveLite(PERESOURCE R) { return FALSE; }
+NTSTATUS NTAPI ObQueryNameString(PVOID O, POBJECT_NAME_INFORMATION N, ULONG L, PULONG R) { Told++; return STATUS_UNSUCCESSFUL; }
 LONG NTAPI KeReadStateEvent(PRKEVENT E) { return 1; }
 VOID NTAPI KeQuerySystemTimePrecise(PLARGE_INTEGER T) { T->QuadPart = 134000000000000000LL; }
 BOOLEAN NTAPI FsRtlCheckLockForWriteAccess(PFILE_LOCK L, PIRP I) { return TRUE; }

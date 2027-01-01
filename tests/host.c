@@ -207,6 +207,8 @@ static REQUEST *Requests;
 static unsigned long RequestCount, RequestMax, WritesLeft = ~0UL;
 static int Step;
 static unsigned long RefuseAfter = ~0UL, RefuseCount, Refused;  /* des demandes refusees, puis de nouveau acceptees */
+int RefuseContents = 0;       /* le disque refuse le contenu des fichiers, mais ni le journal, ni les cartes, ni l'arbre */
+unsigned long ContentsRefused = 0;
 static unsigned long Flushed;  /* les demandes d'avant sont sur le disque */
 static int KeepLog = 1;       /* 0 : trop d'ecritures pour les garder */
 
@@ -242,11 +244,20 @@ static int refuse(void)
     return 1;
 }
 
+extern unsigned long BlockSize;
+static int is_content(unsigned __int64 offset, const unsigned char *b)
+{
+    unsigned long block = (unsigned long) (offset / BlockSize);
+    if (block <= 65536 / BlockSize + 2 + 8193 || block % (8 * BlockSize) == 0) return 0;
+    return !(b[0] >= 1 && b[0] <= 5 && b[1] == 0 && b[2] + 256 * b[3] <= BlockSize / 8 && b[4] + 256 * b[5] < BlockSize);
+}
+
 int host_write(unsigned __int64 offset, const void *buffer, unsigned long size)
 {
     if (offset % SECTOR || size % SECTOR || offset + size > MemorySize) return 0;
     if (!WritesLeft) return 0;      /* le disque a disparu */
     if (refuse()) return 0;
+    if (RefuseContents && is_content(offset, buffer)) { ContentsRefused++; return 0; }
     WritesLeft--;
     if (KeepLog) add_request(offset, buffer, size);
     memcpy(Memory + offset, buffer, size);

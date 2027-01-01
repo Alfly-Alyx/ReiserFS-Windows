@@ -159,6 +159,7 @@ unsigned long FewBlocks = 4096;
 
 /* Le plus de blocs de contenu qui ont attendu ensemble */
 unsigned long Gathered = 0;
+unsigned __int64 SimClock = 1000000000;
 
 long k_sync(void) { return RfsdSyncVolume(&TestVcb); }
 /* Les blocs que seul le journal contient encore, gardes en memoire ; k_place les met a leur place */

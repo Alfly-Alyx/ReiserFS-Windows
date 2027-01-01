@@ -161,6 +161,9 @@ RfsdLockVcb (IN PRFSD_VCB    Vcb,
         // the journal has failed, waiting would change nothing.
         if (!Gone) {
             Status = RfsdFlushFiles(Vcb, FALSE);
+            if (NT_SUCCESS(Status) && !IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
+                Status = RfsdSyncChanges(Vcb);
+            }
             if (!NT_SUCCESS(Status) && !Vcb->GroupFailed) {
                 __leave;
             }

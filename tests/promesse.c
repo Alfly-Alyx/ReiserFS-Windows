@@ -8,7 +8,7 @@
 #undef main
 void p_map(int, unsigned long, void *, unsigned long), p_start(void), p_lazy(int), p_close(int), p_room(void); int p_open(const unsigned long *), p_ahead(int);
 long p_write(int, unsigned long, void *, unsigned long), p_flush(int); unsigned long p_size(int), p_promised(void);
-extern unsigned long Lost, Promises; extern long MemoryAsked, MemoryFails, MemoryShort; extern int Forgets;
+extern int RefuseContents; extern unsigned long ContentsRefused; int k_failed(void); extern unsigned __int64 SimClock; extern unsigned long Lost, Promises; extern long MemoryAsked, MemoryFails, MemoryShort; extern int Forgets;
 #define FULL ((long) 0xC000007F)
 enum { MANY = 300, PART = 1 << 20 };
 static struct { int slot; unsigned long key[2], size, seed; } F[MANY];
@@ -107,6 +107,37 @@ static int starved(unsigned long t)
     Forgets = 0; p_close(F[0].slot); printf("  faim : %lu manques courts sans perte, %lu longs, tous dits\n", again, hit);
     return check_tree("faim longue") && k_resize(key, 0, t) >= 0 && k_sync() >= 0;
 }
+/* Le disque refuse le contenu des fichiers un moment, puis l'accepte : rien n'est perdu, et le journal ne s'arrete pas */
+static int refusing(unsigned long t)
+{
+    unsigned long root[2] = { 1, 2 }, i, k, told = 0, before = ContentsRefused; char name[40];
+    for (i = 0; i < 40; i++) {
+        sprintf(name, "refus %lu %lu", t, i); if (k_create(root, name, 0, t, F[i].key) < 0) return bad("refus, creer", i);
+        F[i].size = 0; F[i].seed = next_random(); if ((F[i].slot = p_open(F[i].key)) < 0) return bad("refus, ouvrir", i);
+    }
+    if (k_sync() < 0) return bad("refus, depart", 0);
+    Forgets = 2;
+    for (k = 0; k < 30; k++) {
+        for (i = 0; i < 40; i++) if (next_random() % 3 == 0) { if (!append(i, 1 + next_random() % (i % 4 ? 9000 : 300000))) return 0; if (next_random() % 2) p_lazy(F[i].slot); }
+        RefuseContents = 1;
+        for (i = 0; i < 40; i++) if (next_random() % 2) { if (p_flush(F[i].slot) < 0) told++; } else p_lazy(F[i].slot);
+        if (k_sync() < 0) told++;
+        if (k_failed()) return bad("LE JOURNAL S'EST ARRETE", k);
+        RefuseContents = 0; if (next_random() % 2) continue;
+        for (i = 0; i < 40; i++) { p_flush(F[i].slot); if (p_flush(F[i].slot) < 0) return bad("REFUSE ENCORE", i); }
+        if (k_sync() < 0) return bad("refus, valider", 0);
+        for (i = 0; i < 40; i++) if (!same(i)) return 0;
+    }
+    for (i = 0; i < 40; i++) { p_flush(F[i].slot); if (p_flush(F[i].slot) < 0) return bad("REFUSE ENCORE", i); p_close(F[i].slot); }
+    Forgets = 0; Lost = 0; if (k_stop() < 0 || !k_mount()) return bad("refus, remonter", 0);
+    for (i = 0; i < 40; i++) if (!same(i)) return 0;
+    if (k_start() < 0) return bad("refus, redemarrer", 0);
+    for (i = 0; i < 40; i++) if (!same(i) || k_resize(F[i].key, 0, t) < 0) return bad("refus, apres", i);
+    if (ContentsRefused - before < 50 || !told) return bad("refus jamais rencontre", told);
+    printf("  contenu refuse %lu fois puis accepte, %lu fois dit, rien de perdu\n", ContentsRefused - before, told);
+    if (!check_tree("refus") || k_sync() < 0) return 0;
+    return 1;
+}
 int main(int argc, char **argv)
 {
     unsigned long root[2] = { 1, 2 }, big[2], dir[2], key[2], turns = atoi(argv[3]), t, n, at, cached, most = 0, promised, names = 0, refused = 0; unsigned long long hold; int i, files, small; char target[4000], name[300], out[200]; long st;
@@ -115,7 +146,7 @@ int main(int argc, char **argv)
     if (!load_image(argv[1]) || !check_tree("depart") || k_start() < 0) { printf("  ECHEC depart\n"); return 2; }
     KeepLog = 0; p_start(); memset(target, 't', sizeof(target)); target[min(3900, BlockSize - 300)] = 0;
     for (t = 1; t <= turns; t++) {
-        if (!starved(t) || !sparse(t, 0) || !sparse(t, 1)) return 1;
+        if (!refusing(t) || !starved(t) || !sparse(t, 0) || !sparse(t, 1)) return 1;
         Step = t; small = t % 3 == 0; files = small ? MANY : 1 + next_random() % 6;
         cached = (small ? 2u << 20 : t % 3 == 1 ? (getenv("RFSD_CACHE") ? atoi(getenv("RFSD_CACHE")) : 60u) << 20 : 4u << 20) + next_random() % (1u << 20);
         sprintf(name, "tour %lu", t); if (k_create(root, name, 1, t, dir) < 0 || k_create(dir, "gros", 0, t, big) < 0) return bad("depart du tour", 0), 1;
@@ -149,6 +180,10 @@ int main(int argc, char **argv)
         for (i = 0; i < files; i++) if (!same(i)) return 1;
         sprintf(out, "%s.%lu", argv[4], t); if (!dump(out) || !load_image(argv[1]) || k_start() < 0) return 1;
     }
+    /* Un refus qui dure : le journal s'arrete, comme avant */
+    if (k_create(root, "sans fin", 0, t, F[0].key) < 0 || (F[0].slot = p_open(F[0].key)) < 0) return bad("sans fin", 0), 1;
+    F[0].size = 0; for (i = 0; i < 20 && !k_failed(); i++) { if (!append(0, 5000)) return 1; RefuseContents = 1; p_flush(F[0].slot); if (k_sync() >= 0 && i > 2) return bad("sans fin, dit reussi", i), 1; if (i == 5 && k_failed()) return bad("arrete trop tot", 0), 1; SimClock += 20000000; }
+    if (!k_failed() || i < 12) return bad("le journal continue sans fin", i), 1;
     printf("  blocs de %lu : %lu tours, %lu ecritures en cache, jusqu'a %lu blocs promis, %lu noms avant le refus ; rien de perdu\n", BlockSize, refused, Promises, most, names);
     return Damage ? 1 : 0;
 }

@@ -88,6 +88,7 @@ static NTSTATUS RfsdWriteForJournal(IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG C
 #define RFSD_COMMIT_PART    (64 * 1024)     // Written at once
 #define RFSD_GATHER         (1024 * 1024)   // Contents that wait together
 #define RFSD_GATHER_PART    (64 * 1024)     // Longer ones do not wait
+#define GATHER_PATIENCE     300000000       // Thirty seconds: a cable put back, a disk that wakes up
 #define RFSD_NEEDS_CHECK    1               // FS_ERROR of reiserfsprogs: "set by the kernel when fsck is wanted"
 #define RFSD_SHORT_SLEEP    10000000        // One second: no other system can start and stop
 #ifndef RFSD_FEW_BLOCKS                     // The tests choose it
@@ -327,7 +328,8 @@ RfsdFindGathered (IN PRFSD_VCB Vcb, IN ULONG Block)
 
 /*
  * Writes the contents that wait.  Windows believes that they are on the disk, and the changes that
- * refer to them are in the group: if the disk refuses them, none of these may be committed.
+ * refer to them are in the group: if the disk refuses them, none of these may be committed.  Nothing has begun in
+ * the journal yet: all of it stays in memory and is tried again, for a while.
  */
 static NTSTATUS
 RfsdWriteGathered (IN PRFSD_VCB Vcb)
@@ -353,9 +355,17 @@ RfsdWriteGathered (IN PRFSD_VCB Vcb)
     }
     if (NT_SUCCESS(Status)) {
         Vcb->GatherCount = 0;
+        Vcb->GatherRefused = 0;
     } else if (Status != STATUS_INSUFFICIENT_RESOURCES) {       // Otherwise nothing is lost, and this can be called again
-        Vcb->JournalReady = FALSE;
-        Vcb->GroupFailed = TRUE;
+        LONGLONG Now = (LONGLONG) KeQueryInterruptTime();
+
+        if (!Vcb->GatherRefused) {
+            Vcb->GatherRefused = Now;
+        }
+        if (Vcb->GroupFailed || Now - Vcb->GatherRefused >= GATHER_PATIENCE) {
+            Vcb->JournalReady = FALSE;
+            Vcb->GroupFailed = TRUE;
+        }
     }
     return Status;
 }
@@ -772,6 +782,7 @@ RfsdFreeGroup (IN PRFSD_VCB Vcb)
         Vcb->Gather = NULL;
     }
     Vcb->GatherCount = 0;
+    Vcb->GatherRefused = 0;
     ExAcquireFastMutex(&TrimMutex);
     RfsdForgetTrims(Vcb, TRUE);         // Nobody is sending any more: see RfsdPauseTrims
     ExReleaseFastMutex(&TrimMutex);
