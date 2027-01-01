@@ -801,7 +801,7 @@ RfsdReadFile(IN PRFSD_IRP_CONTEXT IrpContext)
             }
             ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
             if (IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
-                Flushed.Status = RfsdFlushFile(Fcb);
+                Flushed.Status = RfsdFlushFileAnd(Fcb, FALSE);
             } else {
                 CcFlushCache(&Fcb->SectionObject, &ByteOffset, Length, &Flushed);
             }
@@ -810,6 +810,11 @@ RfsdReadFile(IN PRFSD_IRP_CONTEXT IrpContext)
                 Status = Flushed.Status;
                 __leave;
             }
+        }
+        // The cache may have forgotten what the disk refused, and then it says that all is well
+        if (Nocache && !PagingIo && RfsdIsRefused(Fcb, ByteOffset.QuadPart, ByteOffset.QuadPart + Length)) {
+            Status = STATUS_IO_DEVICE_ERROR;
+            __leave;
         }
 #endif
 
