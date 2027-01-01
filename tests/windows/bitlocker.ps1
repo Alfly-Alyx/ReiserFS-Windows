@@ -76,6 +76,7 @@ foreach ($mode in 1..1) {
     $b = "$((Get-Partition -DiskNumber $dn -PartitionNumber $pn).Size) $(Chiffrement)"; Verifie "gestionnaire, Resize-Partition : partition et BitLocker inchanges" ($a -eq $b) "$a > $b"
 }
 $null = Ferme; $null = Ouvre $x; $c = try { [IO.File]::ReadAllText("${r}garde") } catch { "$_" }; Verifie 'gestionnaire : relu apres verrouillage' ($c -eq 'garde') $c
+. "$here\gestbit.ps1"
 $null = Ferme; Dismount-DiskImage $d | Out-Null; return
 
 $d = "$t\bit.vhdx"; $dp = "$t\dp.txt"

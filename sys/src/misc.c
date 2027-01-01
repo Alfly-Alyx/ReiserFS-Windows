@@ -23,6 +23,22 @@ VOID EtudeNote (PIRP Irp, PCSTR Quoi, ULONG Code, NTSTATUS Status)
     RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Etude", Nom, REG_DWORD, &V, sizeof(V));
 }
 
+// Sans filtre : ce que BitLocker demande, et ce que la preuve trouve
+VOID EtudeDit (PCSTR Quoi, ULONG A, ULONG B)
+{
+    static LONG Rang; WCHAR Nom[100]; ULONG V = (ULONG) InterlockedIncrement(&Rang);
+    if (V > 3000) return;
+    RtlStringCbPrintfW(Nom, sizeof(Nom), L"f%04u %S %08x = %08x", V, Quoi, A, B);
+    RtlWriteRegistryValue(RTL_REGISTRY_ABSOLUTE, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Etude", Nom, REG_DWORD, &V, sizeof(V));
+}
+ULONG EtudeOption (PWSTR Nom)
+{
+    RTL_QUERY_REGISTRY_TABLE T[2] = { 0 }; ULONG V = 0;
+    T[0].Flags = RTL_QUERY_REGISTRY_DIRECT; T[0].Name = Nom; T[0].EntryContext = &V;
+    RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Parameters", T, NULL, NULL);
+    return V;
+}
+
 /* GLOBALS ***************************************************************/
 
 extern PRFSD_GLOBAL RfsdGlobal;

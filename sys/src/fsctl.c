@@ -864,6 +864,28 @@ RfsdTellPlaces (IN PRFSD_IRP_CONTEXT IrpContext)
         Status = STATUS_INVALID_DEVICE_REQUEST;
         goto errorout;
     }
+    // The volume itself, one piece: BitLocker asks before it encrypts what was added to the partition
+    if (Fcb && Fcb->Identifier.Type == RFSDVCB && Irp->RequestorMode == KernelMode && Input && Out &&
+        IrpSp->Parameters.FileSystemControl.InputBufferLength >= sizeof(STARTING_VCN_INPUT_BUFFER) &&
+        Length >= sizeof(RETRIEVAL_POINTERS_BUFFER) && RfsdFveAllows(Vcb, MAXLONGLONG)) {
+        __try {
+            RtlCopyMemory(&First, Input, sizeof(First));
+            Total = (LONGLONG) (max((ULONGLONG) Vcb->PartitionInformation.PartitionLength.QuadPart, Vcb->FveGrowTo) / Vcb->BlockSize);
+            if (First < 0 || First >= Total) {
+                Status = STATUS_END_OF_FILE;
+            } else {
+                Out->ExtentCount = 1;
+                Out->StartingVcn.QuadPart = 0;
+                Out->Extents[0].NextVcn.QuadPart = Total;
+                Out->Extents[0].Lcn.QuadPart = 0;
+                Irp->IoStatus.Information = sizeof(RETRIEVAL_POINTERS_BUFFER);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            Status = GetExceptionCode();
+        }
+        EtudeDit("places du volume", (ULONG) Total, Status);
+        goto errorout;
+    }
     if (!Fcb || Fcb->Identifier.Type != RFSDFCB || IsDirectory(Fcb) || !Input || !Out ||
         IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(STARTING_VCN_INPUT_BUFFER) ||
         IoGetRequestorProcess(Irp) != PsGetCurrentProcess()) {

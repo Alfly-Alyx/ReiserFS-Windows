@@ -55,6 +55,7 @@ static NTSTATUS RfsdShowVolume(IN PDEVICE_OBJECT Volume);
 static NTSTATUS RfsdReadAt(IN PDEVICE_OBJECT Volume, IN LONGLONG Position, IN PVOID Buffer);
 static RFSD_OTHER_READ RfsdReadOther;
 static RFSD_OTHER_READ RfsdReadPart;
+static BOOLEAN RfsdIsFveProbe(IN PUCHAR Page, IN ULONGLONG At);
 static ULONGLONG RfsdGptAttributes(IN PDEVICE_OBJECT Volume);
 
 #ifdef ALLOC_PRAGMA
@@ -70,6 +71,9 @@ static ULONGLONG RfsdGptAttributes(IN PDEVICE_OBJECT Volume);
 #pragma alloc_text(PAGE, RfsdReadPart)
 #pragma alloc_text(PAGE, RfsdFveAreasReserved)
 #pragma alloc_text(PAGE, RfsdIsUnderBitLocker)
+#pragma alloc_text(PAGE, RfsdFveAllows)
+#pragma alloc_text(PAGE, RfsdIsFveProbe)
+#pragma alloc_text(PAGE, RfsdFveRoomIsEncrypted)
 #pragma alloc_text(PAGE, RfsdGptAttributes)
 #pragma alloc_text(PAGE, RfsdShowVolume)
 #endif
@@ -346,6 +350,137 @@ RfsdIsUnderBitLocker (IN PRFSD_VCB Vcb)
         ExFreePool(Page);
     }
     return Count != 0;
+}
+
+BOOLEAN
+RfsdFveAllows (IN PRFSD_VCB Vcb, IN ULONGLONG Bytes)
+{
+    RFSD_FVE_AREA   Areas[RFSD_FVE_AREAS];
+    PUCHAR          Page;
+    int             Count, i;
+
+    PAGED_CODE();
+
+    if (!Vcb->FveCount || !EtudeOption(L"TailleFve")) {
+        return FALSE;
+    }
+    Page = ExAllocatePoolWithTag(NonPagedPool, RFSD_OTHER_PAGE, RFSD_POOL_TAG);
+    Count = Page ? RfsdReadFveAreas(Vcb, Page, Areas) : -1;
+    if (Page) {
+        ExFreePool(Page);
+    }
+    for (i = 0; i < Count && Areas[i].End <= Bytes; i++);
+    return Count > 0 && i == Count;
+}
+
+/*
+ * BitLocker encrypts the room added to the partition some time after the partition has grown.  Until
+ * then, what is written there is on the disk in clear, and is lost when BitLocker takes it over: it
+ * reads what the disk holds as if it was encrypted.  So nothing of ReiserFS goes there before a known
+ * text, written through BitLocker, is no longer in clear on the disk below and is still read through
+ * BitLocker.  That needs nothing of what BitLocker says, and is right after a power cut too.
+ */
+#define FVE_PROBES  64
+
+static BOOLEAN
+RfsdIsFveProbe (IN PUCHAR Page, IN ULONGLONG At)
+{
+    ULONG   i;
+
+    PAGED_CODE();
+
+    for (i = 0; i < RFSD_OTHER_PAGE; i += 16) {
+        if (RtlCompareMemory(Page + i, "ReiserFS", 8) != 8 || RtlCompareMemory(Page + i + 8, &At, 8) != 8) {
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+NTSTATUS
+RfsdFveRoomIsEncrypted (IN PRFSD_VCB Vcb, IN ULONGLONG From, IN ULONGLONG To, OUT PBOOLEAN Encrypted)
+{
+    VOLUME_DISK_EXTENTS Extents;
+    WCHAR               Text[48];
+    UNICODE_STRING      Name;
+    PFILE_OBJECT        File = NULL;
+    PDEVICE_OBJECT      Disk;
+    PUCHAR              Page;
+    ULONGLONG           At, Step;
+    ULONG               Size = sizeof(Extents), Count, Clear = 0, Lost = 0, i, j;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    *Encrypted = FALSE;
+    From = (From + RFSD_OTHER_PAGE - 1) / RFSD_OTHER_PAGE;
+    To = To / RFSD_OTHER_PAGE;
+    if (To <= From || !RfsdFveAllows(Vcb, From * RFSD_OTHER_PAGE)) {
+        return STATUS_NOT_SUPPORTED;
+    }
+    Status = RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &Extents, &Size);
+    if (!NT_SUCCESS(Status) || Extents.NumberOfDiskExtents != 1) {
+        return NT_SUCCESS(Status) ? STATUS_NOT_SUPPORTED : Status;
+    }
+    Status = RtlStringCbPrintfW(Text, sizeof(Text), L"\\GLOBAL??\\PhysicalDrive%lu", Extents.Extents[0].DiskNumber);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    RtlInitUnicodeString(&Name, Text);
+    Status = IoGetDeviceObjectPointer(&Name, FILE_READ_ATTRIBUTES, &File, &Disk);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    Page = ExAllocatePoolWithTag(NonPagedPool, RFSD_OTHER_PAGE, RFSD_POOL_TAG);
+    if (!Page) {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    Count = (ULONG) min(To - From, FVE_PROBES);
+    Step = Count > 1 ? (To - From - 1) / (Count - 1) : 0;
+    for (i = 0; i < Count && NT_SUCCESS(Status); i++) {
+        At = (i == Count - 1 && Count > 1 ? To - 1 : From + Step * i) * RFSD_OTHER_PAGE;
+
+        // No lock is held: BitLocker could be waiting for an answer of this volume
+        Status = RfsdReadAt(Disk, Extents.Extents[0].StartingOffset.QuadPart + (LONGLONG) At, Page);
+        if (!NT_SUCCESS(Status)) {
+            break;
+        }
+        if (RfsdIsFveProbe(Page, At)) {
+            Clear++;
+            continue;
+        }
+        Status = RfsdReadAt(Vcb->TargetDeviceObject, (LONGLONG) At, Page);
+        if (!NT_SUCCESS(Status) || RfsdIsFveProbe(Page, At)) {
+            continue;
+        }
+
+        // Never written, or BitLocker has just taken it over
+        Lost++;
+        for (j = 0; j < RFSD_OTHER_PAGE; j += 16) {
+            RtlCopyMemory(Page + j, "ReiserFS", 8);
+            RtlCopyMemory(Page + j + 8, &At, 8);
+        }
+        FsRtlEnterFileSystem();
+        ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
+        if (!IsMounted(Vcb) || FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED | VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING)) {
+            Status = STATUS_MEDIA_WRITE_PROTECTED;
+        } else if (At < (ULONGLONG) Vcb->SuperBlock->s_blocks_count * Vcb->BlockSize) {
+            Status = STATUS_DEVICE_BUSY;                    // Another program has just made it larger
+        } else {
+            Status = RfsdWriteDisk(Vcb, At, RFSD_OTHER_PAGE, Page);
+        }
+        ExReleaseResourceLite(&Vcb->MainResource);
+        FsRtlExitFileSystem();
+    }
+
+    if (Page) {
+        ExFreePool(Page);
+    }
+    ObDereferenceObject(File);
+    *Encrypted = NT_SUCCESS(Status) && Clear == 0 && Lost == 0;
+    EtudeDit(*Encrypted ? "preuve faite" : "preuve", Clear << 16 | Lost, Status);
+    return Status;
 }
 
 /*

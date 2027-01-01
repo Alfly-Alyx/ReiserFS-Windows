@@ -674,6 +674,11 @@ typedef struct _RFSD_VCB {
     // What Disk Management was told (see change.c)
     ULONG                       ToolSmallest;
     ULONG                       ToolShrinkTo;           // Accepted, not begun; 0: nothing
+
+    // BitLocker has not encrypted yet the room that was added to the partition (see change.c)
+    ULONGLONG                   FveGrowTo;              // Bytes; 0: nothing is waiting
+    ULONG                       FveGrowBlocks;
+    ULONG                       FveGrowTurn;
     
 } RFSD_VCB, *PRFSD_VCB;
 
@@ -1454,6 +1459,22 @@ RfsdIsOfBitLocker(
 BOOLEAN
 RfsdIsUnderBitLocker(
         IN PRFSD_VCB Vcb
+        );
+
+// Its places are known, and none goes further than Bytes
+BOOLEAN
+RfsdFveAllows(
+        IN PRFSD_VCB Vcb,
+        IN ULONGLONG Bytes
+        );
+
+// Is what is written between From and To, both past the end of the file system, encrypted on the disk?
+NTSTATUS
+RfsdFveRoomIsEncrypted(
+        IN PRFSD_VCB    Vcb,
+        IN ULONGLONG    From,
+        IN ULONGLONG    To,
+        OUT PBOOLEAN    Encrypted
         );
 
 // FALSE: BitLocker keeps places of the volume that ReiserFS does not know
@@ -2549,6 +2570,8 @@ NTSTATUS
 RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext);
 
 VOID EtudeNote (PIRP Irp, PCSTR Quoi, ULONG Code, NTSTATUS Status);
+VOID EtudeDit (PCSTR Quoi, ULONG A, ULONG B);
+ULONG EtudeOption (PWSTR Nom);
 typedef enum { NotSizeTool, DiskService, OptimizeService } RFSD_SIZE_TOOL;
 
 RFSD_SIZE_TOOL

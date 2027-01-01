@@ -76,7 +76,10 @@ static NTSTATUS RfsdEndChange(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
 static NTSTATUS RfsdSyncNames(IN PRFSD_VCB Vcb, IN NTSTATUS Status);
 static NTSTATUS RfsdNameToDisk(IN PUNICODE_STRING Name, OUT POEM_STRING Disk);
 static BOOLEAN RfsdIsNewNameValid(IN PUNICODE_STRING Name);
-static NTSTATUS RfsdResize(IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, IN PFILE_OBJECT FileObject);
+static NTSTATUS RfsdResize(IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, IN PFILE_OBJECT FileObject, IN BOOLEAN Tool);
+static NTSTATUS RfsdResizeToEnd(IN PRFSD_VCB Vcb, IN ULONG Blocks, IN PFILE_OBJECT FileObject);
+static VOID RfsdGrowUnderFve(IN PRFSD_VCB Vcb);
+static VOID RfsdLetVcbGo(IN PRFSD_VCB Vcb);
 static BOOLEAN RfsdIsLinuxName(IN PRFSD_MCB Directory, IN PUNICODE_STRING Name);
 static VOID RfsdReloadInodes(IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key);
 static VOID RfsdSetSizes(IN PRFSD_FCB Fcb, IN LONGLONG Size);
@@ -129,6 +132,9 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdTrueBitmap)
 #pragma alloc_text(PAGE, RfsdSizeRequest)
 #pragma alloc_text(PAGE, RfsdResize)
+#pragma alloc_text(PAGE, RfsdResizeToEnd)
+#pragma alloc_text(PAGE, RfsdGrowUnderFve)
+#pragma alloc_text(PAGE, RfsdLetVcbGo)
 #pragma alloc_text(PAGE, RfsdNow)
 #pragma alloc_text(PAGE, RfsdEndChange)
 #pragma alloc_text(PAGE, RfsdNameToDisk)
@@ -697,6 +703,14 @@ RfsdTellDamage (IN PRFSD_VCB Vcb)
     if (!Vcb->DamageKnown) {
         RfsdAlertDamage(Vcb);
     }
+    RfsdLetVcbGo(Vcb);
+}
+
+/* Gives back the one that RfsdCommitThread added to Vcb->ReferenceCount. */
+static VOID
+RfsdLetVcbGo (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
 
     FsRtlEnterFileSystem();
     ExAcquireResourceExclusiveLite(&RfsdGlobal->Resource, TRUE);
@@ -724,6 +738,7 @@ RfsdCommitThread (PVOID Context)
     PLIST_ENTRY     Entry;
     PRFSD_VCB       Vcb;
     PRFSD_VCB       Damaged;
+    PRFSD_VCB       Waiting;
     BOOLEAN         Again;
 
     UNREFERENCED_PARAMETER(Context);
@@ -737,6 +752,7 @@ RfsdCommitThread (PVOID Context)
         KeClearEvent(&CommitWake);
         Again = FALSE;
         Damaged = NULL;
+        Waiting = NULL;
 
         FsRtlEnterFileSystem();
 
@@ -754,6 +770,19 @@ RfsdCommitThread (PVOID Context)
                         Again = TRUE;
                     } else if (!NT_SUCCESS(RfsdSyncPlaces(Vcb)) && !Vcb->GroupFailed) {
                         Again = TRUE;
+                    }
+                }
+                // Every second, then every 30 seconds
+                if (Vcb->FveGrowTo) {
+                    Again = TRUE;
+                    Vcb->FveGrowTurn++;
+                    if (!Waiting && (Vcb->FveGrowTurn < 120 || Vcb->FveGrowTurn % 30 == 0) &&
+                        ExAcquireResourceExclusiveLite(&Vcb->MainResource, FALSE)) {
+                        if (IsMounted(Vcb) && !IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING)) {
+                            Vcb->ReferenceCount++;
+                            Waiting = Vcb;
+                        }
+                        ExReleaseResourceLite(&Vcb->MainResource);
                     }
                 }
                 if (Vcb->Damaged && !Vcb->DamageHandled) {
@@ -779,6 +808,10 @@ RfsdCommitThread (PVOID Context)
 
         if (Damaged) {
             RfsdTellDamage(Damaged);
+        }
+        if (Waiting) {
+            RfsdGrowUnderFve(Waiting);
+            RfsdLetVcbGo(Waiting);
         }
         if (Again) {
             KeSetEvent(&CommitWake, IO_NO_INCREMENT, FALSE);
@@ -2607,7 +2640,7 @@ complete:
  * step: raw reads and writes stop where it ends now.  Block 0: all of the partition.
  */
 static NTSTATUS
-RfsdResize (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, IN PFILE_OBJECT FileObject)
+RfsdResize (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, IN PFILE_OBJECT FileObject, IN BOOLEAN Tool)
 {
     GET_LENGTH_INFORMATION  Length = { 0 };
     CC_FILE_SIZES           Sizes;
@@ -2621,7 +2654,7 @@ RfsdResize (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, IN PFILE_OBJECT Fi
         return STATUS_DEVICE_BUSY;
     }
     // BitLocker keeps its places in the partition, and leaves in clear what is written in added room
-    if (RfsdIsUnderBitLocker(Vcb)) {
+    if (RfsdIsUnderBitLocker(Vcb) && (!Tool || !RfsdFveAllows(Vcb, (ULONGLONG) Optimize->Block * Vcb->BlockSize))) {
         return STATUS_NOT_SUPPORTED;
     }
     Status = RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &Length, &Size);
@@ -2706,7 +2739,7 @@ RfsdOptimize (IN PRFSD_IRP_CONTEXT IrpContext)
         RfsdBeginChange(Vcb);
         Optimize->BlockSize = Vcb->BlockSize;
         if (Resize) {
-            Status = RfsdResize(Vcb, Optimize, IrpSp->FileObject);
+            Status = RfsdResize(Vcb, Optimize, IrpSp->FileObject, FALSE);
             Changed = NT_SUCCESS(Status) && Optimize->Done;
         } else if (Optimize->Action == RFSD_OPTIMIZE_SMALLEST) {
             Status = RfsdSyncVolume(Vcb);
@@ -2821,7 +2854,7 @@ RfsdCanResize (IN PRFSD_VCB Vcb)
            !Vcb->GroupFailed && !Vcb->Damaged && Vcb->SuperBlock->s_fs_state == 0 &&
            !Vcb->ShrinkTo &&
            Vcb->Vpb->RealDevice->DriverObject != RfsdGlobal->DriverObject &&    // Not inside LUKS or LVM
-           !RfsdIsUnderBitLocker(Vcb);
+           (!RfsdIsUnderBitLocker(Vcb) || RfsdFveAllows(Vcb, MAXLONGLONG));
 }
 
 /*
@@ -2877,7 +2910,7 @@ RfsdResizeToEnd (IN PRFSD_VCB Vcb, IN ULONG Blocks, IN PFILE_OBJECT FileObject)
             Status = STATUS_MEDIA_WRITE_PROTECTED;
         } else {
             RfsdBeginChange(Vcb);
-            Status = RfsdEndChange(Vcb, RfsdResize(Vcb, &Optimize, FileObject));
+            Status = RfsdEndChange(Vcb, RfsdResize(Vcb, &Optimize, FileObject, TRUE));
         }
         ExReleaseResourceLite(&Vcb->MainResource);
         FsRtlExitFileSystem();
@@ -2897,6 +2930,9 @@ RfsdAskSmallest (IN PRFSD_VCB Vcb, OUT PULONG Blocks)
 
     PAGED_CODE();
 
+    if (Vcb->FveGrowTo) {
+        return STATUS_DEVICE_BUSY;
+    }
     FsRtlEnterFileSystem();
     ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
     if (RfsdCanResize(Vcb)) {
@@ -3047,12 +3083,46 @@ RfsdToolShrink (IN PRFSD_VCB Vcb, IN PIRP Irp)
     return STATUS_INVALID_PARAMETER;
 }
 
+/*
+ * The room added under BitLocker waits until it is encrypted: Windows is told that the volume has
+ * followed, and ReiserFS takes the room a little later.  A power cut before that loses nothing, the
+ * volume keeps its size.  Called every second by RfsdCommitThread.
+ */
+static VOID
+RfsdGrowUnderFve (IN PRFSD_VCB Vcb)
+{
+    ULONGLONG   To = Vcb->FveGrowTo;
+    BOOLEAN     Encrypted = FALSE;
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    if (!To) {
+        return;
+    }
+    Status = RfsdFveRoomIsEncrypted(Vcb, (ULONGLONG) Vcb->SuperBlock->s_blocks_count * Vcb->BlockSize, To, &Encrypted);
+    if (NT_SUCCESS(Status) && !Encrypted) {
+        return;
+    }
+    if (InterlockedCompareExchange64((LONGLONG *) &Vcb->FveGrowTo, 0, (LONGLONG) To) != (LONGLONG) To) {
+        return;                                             // Larger again in the meantime
+    }
+    if (Encrypted) {
+        Status = RfsdResizeToEnd(Vcb, Vcb->FveGrowBlocks, NULL);
+    }
+    EtudeDit("agrandi apres attente", Vcb->SuperBlock->s_blocks_count, Status);
+}
+
 /* FSCTL_EXTEND_VOLUME: the partition is larger, and Windows gives the sectors of the volume. */
 static NTSTATUS
 RfsdToolExtend (IN PRFSD_VCB Vcb, IN PIRP Irp)
 {
-    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
-    ULONGLONG           Blocks;
+    PIO_STACK_LOCATION      IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    GET_LENGTH_INFORMATION  Length = { 0 };
+    ULONG                   Size = sizeof(Length);
+    ULONGLONG               Blocks;
+    BOOLEAN                 Encrypted;
+    NTSTATUS                Status;
 
     PAGED_CODE();
 
@@ -3068,6 +3138,25 @@ RfsdToolExtend (IN PRFSD_VCB Vcb, IN PIRP Irp)
     }
     if (Blocks < Vcb->SuperBlock->s_blocks_count || Blocks > 0xFFFFFFFF) {
         return STATUS_INVALID_PARAMETER;
+    }
+    if (Vcb->FveCount && Blocks > Vcb->SuperBlock->s_blocks_count) {
+        Status = RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &Length, &Size);
+        if (NT_SUCCESS(Status) && (ULONGLONG) Length.Length.QuadPart < Blocks * Vcb->BlockSize) {
+            Status = STATUS_INVALID_PARAMETER;
+        }
+        if (NT_SUCCESS(Status)) {                           // Writes the known text
+            Status = RfsdFveRoomIsEncrypted(Vcb, (ULONGLONG) Vcb->SuperBlock->s_blocks_count * Vcb->BlockSize,
+                                            (ULONGLONG) Length.Length.QuadPart, &Encrypted);
+        }
+        if (NT_SUCCESS(Status)) {
+            Vcb->FveGrowBlocks = (ULONG) Blocks;
+            Vcb->FveGrowTurn = 0;
+            InterlockedExchange64((LONGLONG *) &Vcb->FveGrowTo, Length.Length.QuadPart);
+            if (CommitThread) {
+                KeSetEvent(&CommitWake, IO_NO_INCREMENT, FALSE);
+            }
+        }
+        return Status;
     }
     return RfsdResizeToEnd(Vcb, (ULONG) Blocks, IrpSp->FileObject);
 }
@@ -3123,7 +3212,7 @@ RfsdTrueBitmap (IN PRFSD_VCB Vcb, IN PIRP Irp)
         Status = STATUS_FILE_CORRUPT_ERROR;
     } else {
         RfsdBeginChange(Vcb);
-        Total = Vcb->SuperBlock->s_blocks_count;
+        Total = max(Vcb->SuperBlock->s_blocks_count, (LONGLONG) (Vcb->FveGrowTo / Vcb->BlockSize));     // What was added is free
         if (First < 0 || First >= Total) {
             Status = STATUS_INVALID_PARAMETER;
         } else {
@@ -3138,16 +3227,27 @@ RfsdTrueBitmap (IN PRFSD_VCB Vcb, IN PIRP Irp)
             Skip = (ULONG) ((First / 8 + Done) % Vcb->BlockSize);
             Group = (ULONG) ((First / 8 + Done) / Vcb->BlockSize);
             Part = min(Bytes - Done, Vcb->BlockSize - Skip);
-            if (RfsdLoadBlock(Vcb, Group ? Group * Vcb->BlockSize * 8 : SUPER_BLOCK_OFFSET / Vcb->BlockSize + 1, Map)) {
+            if (((ULONGLONG) First + Done * 8ULL) >= Vcb->SuperBlock->s_blocks_count) {
+                RtlZeroMemory(Bits + Done, Part);
+            } else if (RfsdLoadBlock(Vcb, Group ? Group * Vcb->BlockSize * 8 : SUPER_BLOCK_OFFSET / Vcb->BlockSize + 1, Map)) {
                 RtlCopyMemory(Bits + Done, Map + Skip, Part);
             } else {
                 Status = STATUS_IO_DEVICE_ERROR;
+            }
+        }
+        // ReiserFS marks as used what follows its last block, in the last bitmap
+        if (Vcb->FveGrowTo && NT_SUCCESS(Status)) {
+            LONGLONG Bit = max((LONGLONG) Vcb->SuperBlock->s_blocks_count, First) - First;
+
+            for (; Bit < Bytes * 8LL && ((Bit & 7) || (First + Bit) % (Vcb->BlockSize * 8) != 0); Bit++) {
+                Bits[Bit / 8] &= (UCHAR) ~(1 << (Bit & 7));
             }
         }
         Status = RfsdEndChange(Vcb, Status);
     }
     ExReleaseResourceLite(&Vcb->MainResource);
     FsRtlExitFileSystem();
+    EtudeDit("carte", (ULONG) First, Status);
 
     if (NT_SUCCESS(Status)) {
         __try {
