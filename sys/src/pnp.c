@@ -312,6 +312,9 @@ RfsdPnpRemove (
         ExAcquireResourceExclusiveLite(
             &Vcb->MainResource, TRUE );
 
+#if RFSD_JOURNAL_WRITE
+        RfsdAbandonWriting(Vcb);        // Whoever waits for the disk must not be told that all is well
+#endif
         RfsdPurgeVolume(Vcb, FALSE);
 
         ExReleaseResourceForThreadLite(
@@ -389,6 +392,9 @@ RfsdPnpSurpriseRemove (
         ExAcquireResourceExclusiveLite(
             &Vcb->MainResource, TRUE );
 
+#if RFSD_JOURNAL_WRITE
+        RfsdAbandonWriting(Vcb);        // Whoever waits for the disk must not be told that all is well
+#endif
         RfsdPurgeVolume(Vcb, FALSE);
 
         ExReleaseResourceForThreadLite(
