@@ -32,8 +32,9 @@ Tout 'BitLocker, agrandi' 500; Secret 'BitLocker, agrandi'; Verrouille 'BitLocke
 Tout 'BitLocker, retreci' 450; Verrouille 'BitLocker, retreci' 450; Rebranche 'BitLocker, retreci'; Tout 'BitLocker, retreci, rebranche' 450; Zones $d
 # Le disque part a des moments differents apres l'agrandissement de la partition
 $mo = 450
-foreach ($ms in 0, 300, 900, 2000) {
-    Dit (Diskpart 'select volume V', 'extend size=50'); Start-Sleep -Milliseconds $ms; $avant = [Proto]::Volume($x); Rebranche "BitLocker, coupe $ms ms apres"; Demandes "coupe $ms"; $mo += 50; $v = [Proto]::Volume($x); $p = Partition
+# Un nombre negatif : le volume a deja grandi, et le disque part 0, 30 ou 150 ms plus tard
+foreach ($ms in 0, 2000, 3000, 4000, -1, -31, -151) {
+    Dit (Diskpart 'select volume V', 'extend size=50'); $v0 = $mo + 49; $h = Get-Date; if ($ms -lt 0) { while ([Proto]::Volume($x) -lt $v0 -and ((Get-Date) - $h).TotalSeconds -lt 60) { Start-Sleep -Milliseconds 5 }; Start-Sleep -Milliseconds (-1 - $ms) } else { Start-Sleep -Milliseconds $ms }; $avant = [Proto]::Volume($x); Rebranche "BitLocker, coupe $ms ms apres"; Demandes "coupe $ms"; $mo += 50; $v = [Proto]::Volume($x); $p = Partition
     Note "           avant $avant Mo, apres $v Mo, partition $p Mo ; $(Chiffrement)"; Verifie "BitLocker, coupe $ms ms apres : taille" ($p -eq $mo -and $v -le $mo -and $v -ge 449.9) "$v $p"; $c = [Proto]::Relit($r); Verifie "BitLocker, coupe $ms ms apres : fichiers" ($c -eq '') $c; $c = Fsck; Verifie "BitLocker, coupe $ms ms apres : reiserfsck" ($c -eq '') $c }
 Dit (Diskpart 'select volume V', 'extend size=20'); $mo += 20; Attends $mo; Demandes 'apres les coupures'; Tout 'BitLocker, agrandi apres des coupures' $mo; Secret 'BitLocker, apres des coupures'; Verrouille 'BitLocker, apres des coupures' $mo
 Remove-ItemProperty $pa TailleFve; Dit (Diskpart 'select volume V', 'extend size=20'); Verifie 'BitLocker : refuse de nouveau sans la valeur' ((Partition) -eq $mo) (Partition)
