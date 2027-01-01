@@ -88,7 +88,7 @@ static NTSTATUS RfsdWriteForJournal(IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG C
 #define RFSD_COMMIT_PART    (64 * 1024)     // Written at once
 #define RFSD_GATHER         (1024 * 1024)   // Contents that wait together
 #define RFSD_GATHER_PART    (64 * 1024)     // Longer ones do not wait
-#define GATHER_PATIENCE     300000000       // Thirty seconds: a cable put back, a disk that wakes up
+#define GATHER_PATIENCE     600000000       // One minute: a cable put back, a disk that wakes up
 #define RFSD_NEEDS_CHECK    1               // FS_ERROR of reiserfsprogs: "set by the kernel when fsck is wanted"
 #define RFSD_SHORT_SLEEP    10000000        // One second: no other system can start and stop
 #ifndef RFSD_FEW_BLOCKS                     // The tests choose it
