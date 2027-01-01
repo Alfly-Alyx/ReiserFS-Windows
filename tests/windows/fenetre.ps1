@@ -60,6 +60,10 @@ function FenetreOuvre {
     $null = [Fen]::ShowWindow($mmc.MainWindowHandle, 3); $script:fen = $Auto::FromHandle($mmc.MainWindowHandle)
 }
 function FenetreFerme { if (-not $mmc.HasExited) { $mmc.Kill(); $mmc.WaitForExit() } }
+# L'ecran tel qu'il est, dans le journal : une petite image en base64
+function Ecran($quoi) { try { Add-Type -AssemblyName System.Drawing; $z = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $b = New-Object Drawing.Bitmap $z.Width, $z.Height; $d = [Drawing.Graphics]::FromImage($b); $d.CopyFromScreen($z.Location, [Drawing.Point]::Empty, $z.Size)
+    $m = New-Object IO.MemoryStream; $q = New-Object Drawing.Imaging.EncoderParameters 1; $q.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), 35L
+    $b.Save($m, ([Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object MimeType -eq 'image/jpeg'), $q); $s = [Convert]::ToBase64String($m.ToArray()); [Console]::Out.WriteLine("ECRAN $quoi $($z.Width)x$($z.Height)"); for ($i = 0; $i -lt $s.Length; $i += 4000) { [Console]::Out.WriteLine('IMG ' + $s.Substring($i, [Math]::Min(4000, $s.Length - $i))) }; [Console]::Out.WriteLine('FIN ECRAN') } catch { Note "           ecran : $_" } }
 # Ouvre le menu du volume et choisit une entree ; rend l'etat de cette entree : absente, grisee ou choisie
 function FenetreMenu($lettre, $entree) {
     $v = Sous $fen "\($($lettre):\)" 'ListItem' 15; if (-not $v) { $v = Sous $fen "\($($lettre):\)" 'DataItem' 2 }
@@ -70,7 +74,7 @@ function FenetreMenu($lettre, $entree) {
     $script:ligne = ($v.FindAll($Portee::Children, $tout) | ForEach-Object { $_.Current.Name }) -join ' | '
     $s = $null; if ($v.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$s)) { $s.Select() }
     $null = [Fen]::SetForegroundWindow($mmc.MainWindowHandle); try { $v.SetFocus() } catch { }; Start-Sleep 1; [Windows.Forms.SendKeys]::SendWait('+{F10}') }; Start-Sleep 1
-    $m = Sous $Auto::RootElement $entree 'MenuItem' 8; if (-not $m) { Note "           menu : $([Lignes]::Vu) ; $(Noms $Auto::RootElement)"; [Windows.Forms.SendKeys]::SendWait('{ESC}'); return 'absente' }
+    $m = Sous $Auto::RootElement $entree 'MenuItem' 8; if (-not $m) { Ecran $entree; Note "           menu : $([Lignes]::Vu) ; $(Noms $Auto::RootElement)"; [Windows.Forms.SendKeys]::SendWait('{ESC}'); return 'absente' }
     if (-not $m.Current.IsEnabled) { [Windows.Forms.SendKeys]::SendWait('{ESC}{ESC}'); return 'grisee' }
     Appuie $m; 'choisie'
 }

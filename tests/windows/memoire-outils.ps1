@@ -64,7 +64,7 @@ function Memoire { $q = $null; for ($i = 0; $i -lt 12; $i++) { Start-Sleep -Mill
 function Combien($m, $e, $i = 0) { if ($m.T[$e]) { $m.T[$e][$i] } else { 0 } }
 # Mise en route, puis deux series de $fois tours : une fuite grossit pendant les deux. Rend les etiquettes qui grossissent, avec les blocs gardes par tour
 # Les blocs lances d'ici voient les variables d'ici : des noms que personne d'autre ne prend
-function Series($quoi, $fois, $bloc, $chauffe = 5) {
+function Series($quoi, $fois, $bloc, $chauffe = 5, $admis = 0) {
     $script:souci = ''; $refait = { param($combien) for ($letour = 0; $letour -lt $combien; $letour++) { $rendu1 = try { & $bloc } catch { "exception : $_" }; if ($rendu1 -and -not $script:souci) { $script:souci = "tour $letour : $rendu1" } } }
     $debut = Get-Date; & $refait $chauffe; $a = Memoire; & $refait $fois; $b = Memoire; & $refait $fois; $c = Memoire; $duree = [int]((Get-Date) - $debut).TotalSeconds
     $l = foreach ($e in $c.T.Keys) { $u = (Combien $b $e) - (Combien $a $e); $v = (Combien $c $e) - (Combien $b $e); if ($u -ge $fois / 2 -and $v -ge $fois / 2) { '{0} +{1:n1} par tour, {2} octets' -f $e.Trim(), ($v / $fois), ((Combien $c $e 1) - (Combien $b $e 1)) } }
@@ -72,9 +72,9 @@ function Series($quoi, $fois, $bloc, $chauffe = 5) {
     Note "  $quoi : 2 x $fois tours en $duree s ; $($k -join ' ; ') ; identifiants du noyau $($a.P) > $($b.P) > $($c.P) ; IoFc $(Combien $a 'IoFc') > $(Combien $b 'IoFc') > $(Combien $c 'IoFc') blocs"
     if ($l) { Note "         grossissent : $($l -join ' | ')" }
     $script:fuite = @($notre | Where-Object { (Combien $c $_) - (Combien $b $_) -ge [Math]::Max(2, $fois / 4) -and (Combien $b $_) -ge (Combien $a $_) }) -join ' '
-    $script:garde = ($c.P - $b.P -ge $fois / 2) -and ($b.P - $a.P -ge $fois / 2); $script:grossit = @($l)
+    $script:parTour = [Math]::Max(0, [Math]::Min($c.P - $b.P, $b.P - $a.P) / $fois); $script:garde = $script:parTour - $admis -ge 0.5; $script:grossit = @($l)
 }
-function Fuit($quoi, $fois, $bloc, $chauffe = 5) {
-    Series $quoi $fois $bloc $chauffe
-    Verifie "$quoi : les operations passent" ($script:souci -eq '') $script:souci; Verifie "$quoi : le driver rend sa memoire" ($script:fuite -eq '') $script:fuite; Verifie "$quoi : pas d'identifiant garde" (-not $script:garde)
+function Fuit($quoi, $fois, $bloc, $chauffe = 5, $admis = 0) {      # $admis : identifiants que Windows garde par tour sans nous
+    Series $quoi $fois $bloc $chauffe $admis
+    Verifie "$quoi : les operations passent" ($script:souci -eq '') $script:souci; Verifie "$quoi : le driver rend sa memoire" ($script:fuite -eq '') $script:fuite; Verifie "$quoi : pas d'identifiant garde" (-not $script:garde) "$($script:parTour) par tour, temoin $admis"
 }

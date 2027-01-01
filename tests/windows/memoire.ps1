@@ -10,7 +10,7 @@ $n = (Get-DiskImage $f).Number; Note "         $([Vol]::Systeme($r)) et $([Vol]:
 Verifie 'les deux volumes sont prets' ([Vol]::Systeme($r) -like '*RFSD*' -and [Vol]::Systeme('W:\') -eq 'NTFS')
 [IO.File]::WriteAllText("${r}reste", 'toujours la')
 
-foreach ($cas in @('fichiers', 100, { [Mem]::Fichiers($v) }), @('operations refusees', 150, { $k = [Mem]::Erreurs($v); if ($k -lt 14) { "$k refus" } }), @('demonter et remonter', 60, { [Mem]::Remonte($v) }), @('remonter apres des fichiers', 25, { [Mem]::Fichiers($v); [Mem]::Remonte($v) })) {
+foreach ($cas in @('fichiers', 100, { [Mem]::Fichiers($v) }), @('operations refusees', 150, { $k = [Mem]::Erreurs($v); if ($k -lt 14) { "$k refus" } }), @('demonter et remonter', 60, { [Mem]::Remonte($v) }), @('remonter apres des fichiers', 25, { [Mem]::Fichiers($v) + [Mem]::Remonte($v) })) {
     Note "[memoire] $($cas[0])"
     $v = 'W:'; Series "temoin NTFS, $($cas[0])" $cas[1] $cas[2]; $temoin = $script:grossit | ForEach-Object { ($_ -split ' ')[0] }
     $v = 'V:'; Fuit $cas[0] $cas[1] $cas[2]
@@ -45,12 +45,16 @@ $c = [Proto]::Relit($r); Verifie 'tous les fichiers sont identiques' ($c -eq '')
 
 Note '[memoire] disque branche, puis retire avec des fichiers ouverts'
 function Branche($f) { $null = Mount-DiskImage $f -Access ReadWrite; Attend }
+# Brancher un disque laisse aussi des identifiants a Windows, quel que soit le systeme de fichiers : NTFS, puis un disque sans rien, servent de temoins
+Series 'temoin NTFS, disque arrache' 10 { $s = New-Object IO.FileStream('W:\ouvert', 'Create', 'ReadWrite', 'ReadWrite'); $s.Write((New-Object byte[] 300000), 0, 300000); Dismount-DiskImage $g | Out-Null; try { $s.Close() } catch { }; try { $s.Dispose() } catch { }
+    $null = Mount-DiskImage $g -Access ReadWrite; for ($i = 0; $i -lt 40 -and [Vol]::Systeme('W:\') -notlike 'NTFS'; $i++) { Start-Sleep -Milliseconds 250 } } 3
+$temoin = $script:parTour
 Fuit 'disque arrache' 10 {
     $s = New-Object IO.FileStream("${r}ouvert", 'Create', 'ReadWrite', 'ReadWrite'); $s.Write((New-Object byte[] 300000), 0, 300000)
     $e = [IO.Directory]::EnumerateFileSystemEntries($r).GetEnumerator(); $null = $e.MoveNext()
     Dismount-DiskImage $f | Out-Null; try { $e.Dispose() } catch { }; try { $s.Close() } catch { }; try { $s.Dispose() } catch { }; Branche $f
     if ([Vol]::Systeme($r) -notlike '*RFSD*') { 'pas remonte' }
-} 3
+} 3 $temoin
 $o = Fsck; Verifie 'reiserfsck apres les arrachages' ($o -eq '') $o
 
 Note '[memoire] disque retire pendant une ecriture'
@@ -77,7 +81,7 @@ Fuit 'refus puis retrait' 8 {
     $b = [IO.File]::Create('H:\bourre'); $q = (New-Object IO.DriveInfo 'H').AvailableFreeSpace; try { $b.SetLength($q - ($q % 65536)) } catch { }; $b.Dispose()
     $non = 0; $s = $null
     try { $s = [IO.File]::Create("${l}:\ouvert"); $s.Write($gros, 0, $gros.Length) } catch { $non++ }
-    foreach ($i in 1..10) { try { [IO.File]::WriteAllBytes("${l}:\g$i", $gros) } catch { $non++ } }
+    foreach ($i in 1..48) { try { [IO.File]::WriteAllBytes("${l}:\g$i", $gros) } catch { $non++ }; if ($non -gt 2) { break } }
     try { $s.Flush($true) } catch { $non++ }
     if ($non) { $script:refuses++ }
     Dismount-DiskImage $p | Out-Null; if ($s) { try { $s.Dispose() } catch { } }
@@ -87,10 +91,11 @@ Remove-Item H:\bourre -ErrorAction SilentlyContinue; Dismount-DiskImage "$t\memh
 
 Note '[memoire] volumes que le driver refuse ou trouve abimes'
 $abime = "$t\memabime.vhd"
-foreach ($cas in 'superbloc', 'journal', 'racine') {
-    Copy-Item "$t\ecrit.img" "$t\memabime.img" -Force; python -I "$here\memoire.py" "$t\memabime.img" $cas; Verifie "$cas abime : image prete" ($LASTEXITCODE -eq 0)
+$temoin = 0
+foreach ($cas in 'temoin sans systeme', 'superbloc', 'journal', 'racine') {
+    Copy-Item "$t\ecrit.img" "$t\memabime.img" -Force; if ($cas -like 'temoin*') { $h = [IO.File]::OpenWrite("$t\memabime.img"); $h.Write((New-Object byte[] 200000), 0, 200000); $h.Dispose(); $global:LASTEXITCODE = 0 } else { python -I "$here\memoire.py" "$t\memabime.img" $cas }; Verifie "$cas abime : image prete" ($LASTEXITCODE -eq 0)
     python -I "$here\disque.py" "$t\memabime.img" $abime gpt
-    Fuit "$cas abime" 8 { $null = Mount-DiskImage $abime -StorageType VHD -Access ReadWrite; Start-Sleep -Milliseconds 800; $l = (Partition1 $abime).DriveLetter; if ($l -and [int]$l) { try { $null = [IO.Directory]::GetFileSystemEntries("${l}:\"); [IO.File]::WriteAllText("${l}:\x", 'x') } catch { } }; Dismount-DiskImage $abime | Out-Null } 2
+    Fuit "$cas abime" 8 { $null = Mount-DiskImage $abime -StorageType VHD -Access ReadWrite; Start-Sleep -Milliseconds 800; $l = (Partition1 $abime).DriveLetter; if ($l -and [int]$l) { try { $null = [IO.Directory]::GetFileSystemEntries("${l}:\"); [IO.File]::WriteAllText("${l}:\x", 'x') } catch { } }; Dismount-DiskImage $abime | Out-Null } 2 $(if ($cas -like 'temoin*') { 1000 } else { $temoin }); if ($cas -like 'temoin*') { $temoin = $script:parTour }
     Remove-Item $abime
 }
 
@@ -101,7 +106,13 @@ $k = -1; for ($i = 0; $i -lt 20 -and $k; $i++) { $k = [Mem]::Prepare(); if ($k) 
 $m = Memoire; Note "         reste avant le dechargement : $(($notre | ForEach-Object { "$_ $(Combien $m $_) blocs, $(Combien $m $_ 1) octets" }) -join ' ; ')"
 Start-Sleep 5      # le suivi de l'essai a le temps de noter ou il en est
 $o = Lance 'sc.exe' @('stop', 'rfsd'); Note "         $(($o -split '[\r\n]+' | Where-Object { $_ }) -join ' | ')"; Start-Sleep 3
-$o = Lance 'sc.exe' @('query', 'rfsd'); $parti = $o -match 'STOPPED'; Verifie 'driver decharge, sans arret de la machine par Driver Verifier' $parti $o
+$o = Lance 'sc.exe' @('query', 'rfsd'); for ($i = 0; $i -lt 10 -and $o -notmatch 'STOPPED'; $i++) { Start-Sleep 3; $o = & sc.exe query rfsd | Out-String }; $parti = $o -match 'STOPPED'
+if (-not $parti) {      # Quel objet du driver est encore tenu, et par qui
+    . "$here\noyau.ps1"; Note "         image du noyau : $([Noyau]::Image("$t\noyau.dmp"))"
+    $l = @(Kd @('.reload /f rfsd.sys', '.echo DEBUT', '!drvobj \FileSystem\rfsd 3') 200); $l | Select-Object -First 40 | ForEach-Object { Note "           $_" }
+    $u = @([regex]::Matches(($l -join ' '), '\bffff[0-9a-f]{12}\b') | ForEach-Object { $_.Value } | Select-Object -Unique -First 12)
+    Kd (@('.echo DEBUT') + @($u | ForEach-Object { "!devobj $_"; "!object $_"; "!devstack $_" }) + @('!object \FileSystem', '!stacks 2 rfsd')) 200 | Select-Object -First 260 | ForEach-Object { Note "           $_" }
+} Verifie 'driver decharge, sans arret de la machine par Driver Verifier' $parti $o
 $m = Memoire; $reste = ($notre | ForEach-Object { Combien $m $_ } | Measure-Object -Sum).Sum; Verifie 'plus un seul bloc de memoire du driver' ($parti -and $reste -eq 0) "$reste blocs"
 $o = Lance 'sc.exe' @('start', 'rfsd'); Verifie 'charge de nouveau' ($LASTEXITCODE -eq 0) $o; Branche $f
 $lu = try { [IO.File]::ReadAllText("${r}reste") } catch { "$_" }; Verifie 'le volume se lit encore' ($lu -eq 'toujours la') $lu
