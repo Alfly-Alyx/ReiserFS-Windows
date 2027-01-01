@@ -52,7 +52,9 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'NTFS, dir
             try { $null = $f.Seek($q[1], 'Begin'); $f.Write($z, 0, $z.Length) } catch { $m = "$($_.Exception.InnerException.Message)"; $non++ }; try { $f.Dispose() } catch { }
             $l = try { (Get-Item "${r}$($q[0])").Length } catch { -1 }; Note "         $($q[0]) : '$m', taille $l"; if ($q[0] -eq 'ajout') { $avant = $l }
             if ($m -and $l -ge 0 -and $mode -ne 'NTFS') {
-                Verifie "$cas : $($q[0]) refuse, meme taille qu'avant" ($l -eq $(if ($q[0] -eq 'ajout') { 100000 } else { 70MB })) $l
+                # Tout envoye, puis la fin refusee : jusqu'au prochain montage, la memoire garde la taille neuve ; le disque, l'ancienne
+                if ($q[0] -eq 'ajout' -and $l -eq 100000 + $z.Length) { Note '         ajout : seule la fin a ete refusee, le disque doit garder 100000'; $avant = 100000 }
+                else { Verifie "$cas : $($q[0]) refuse, meme taille qu'avant" ($l -eq $(if ($q[0] -eq 'ajout') { 100000 } else { 70MB })) $l }
                 try { $lu = [IO.File]::ReadAllBytes("${r}$($q[0])"); $k = 0; for ($i = [int]$q[1]; $i -lt [Math]::Min($lu.Length, $q[1] + $z.Length); $i += 100) { if ($lu[$i] -ne 0 -and $lu[$i] -ne $z[$i - $q[1]]) { $k++ } }; Verifie "$cas : $($q[0]) refuse, rien d'etranger dedans" ($k -eq 0) $k } catch { Note "         relecture : $_" }
             }
         }
