@@ -1217,7 +1217,7 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb)
     PUCHAR                  Part;
     BOOLEAN                 Sent = FALSE;
     NTSTATUS                Status;
-    ULONG                   i, Blocks;
+    ULONG                   i, j, Blocks;
 
     PAGED_CODE();
 
@@ -1249,6 +1249,12 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb)
             RtlCopyMemory(Part + Blocks * Vcb->BlockSize, Entry[i + Blocks].Buffer, Vcb->BlockSize);
         }
         Status = RfsdWriteForJournal(Vcb, Entry[i].Block, Blocks, Part);
+
+        // What follows can be put off for lack of memory: the disk is compared with this one meanwhile
+        j = SUPER_BLOCK_OFFSET / Vcb->BlockSize - Entry[i].Block;
+        if (NT_SUCCESS(Status) && j < Blocks && Vcb->DiskKnown) {
+            RtlCopyMemory(Vcb->DiskSuper, Part + j * Vcb->BlockSize + SUPER_BLOCK_OFFSET % Vcb->BlockSize, SUPER_BLOCK_SIZE);
+        }
     }
     if (NT_SUCCESS(Status)) {
         Status = RfsdWriteJournalHeader(Vcb, Vcb->JournalTransaction - 1, Vcb->JournalOffset, Part);
