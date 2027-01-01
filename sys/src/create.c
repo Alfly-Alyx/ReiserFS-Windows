@@ -577,7 +577,7 @@ RfsdCreateFile(PRFSD_IRP_CONTEXT IrpContext, PRFSD_VCB Vcb)
             RfsdMcb = NULL;
 
             if (PathName.Buffer[PathName.Length/2 - 1] == L'\\') {
-                if (DirectoryFile) {
+                if (DirectoryFile || OpenTargetDirectory) {     // See RfsdChangeInformation: only a directory takes such a name
                     PathName.Length -=2;
                     PathName.Buffer[PathName.Length/2] = 0;
                 } else {

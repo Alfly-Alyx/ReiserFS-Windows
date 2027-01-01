@@ -2210,6 +2210,10 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
             // Only the last part: the I/O manager has opened the directory
             Name.Length = Name.MaximumLength = (USHORT) Rename->FileNameLength;
             Name.Buffer = Rename->FileName;
+            if (S_ISDIR(Fcb->Inode->i_mode) && Name.Length > sizeof(WCHAR) &&
+                Name.Buffer[Name.Length / sizeof(WCHAR) - 1] == L'\\') {
+                Name.Length -= sizeof(WCHAR);               // "name\", as NTFS
+            }
             for (Needed = Name.Length / sizeof(WCHAR); Needed > 0 && Name.Buffer[Needed - 1] != L'\\'; Needed--);
             Name.Buffer += Needed;
             Name.Length -= (USHORT) (Needed * sizeof(WCHAR));

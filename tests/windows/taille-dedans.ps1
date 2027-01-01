@@ -2,7 +2,7 @@
 function Commande($option) { $script:dit = Lance "$outils\rfsdopt.exe" @($x, "/SIZE$option"); $script:code = $LASTEXITCODE; Note "         $(($dit -split '[\r\n]+' | Where-Object { $_ }) -join ' | ')" }
 function Mesures { Commande ''; if ($dit -match '(\d+) M[Bo]\D+(\d+) M[Bo]\D+(\d+) M[Bo]') { [int]$Matches[1]; [int]$Matches[2]; [int]$Matches[3] } }
 function Annonce { [Math]::Ceiling((New-Object IO.DriveInfo $x.Substring(0, 1)).TotalSize / 1MB) }
-function Sommes2 { @(Get-ChildItem "$x\" -Recurse -Force -File -ErrorAction SilentlyContinue | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" } | Sort-Object) -join "`n" }
+function Sommes2 { @(Get-ChildItem "$x\" -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Get-FileHash | ForEach-Object { "$($_.Path) $($_.Hash)" } | Sort-Object) -join "`n" }
 # Une marque dans tout un fichier, avant et apres chaque changement : elle ne doit jamais se lire sur le disque
 $marque = 'CLAIR' + [guid]::NewGuid().ToString('N')
 function Clair($ou) { $q = python -I "$here\clair.py" $ou $marque 2>&1 | Out-String; if ($LASTEXITCODE) { "illisible : $q" } else { [int]$q } }

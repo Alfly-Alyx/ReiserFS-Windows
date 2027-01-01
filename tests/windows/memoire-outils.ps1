@@ -27,7 +27,7 @@ public static class Mem {
     for (int i = 0; i < 12; i++) { var b = new byte[1 + (i * 7919 + tour * 131) % 90000]; b[0] = (byte)i; File.WriteAllBytes(d + "a" + i, b); if (File.ReadAllBytes(d + "a" + i).Length != b.Length) return "a" + i; }
     if (!CreateHardLinkW(d + "dur", d + "a1", IntPtr.Zero)) return "lien " + Marshal.GetLastWin32Error();
     if (CreateSymbolicLinkW(d + "sym", c, 2) == 0) return "symbolique " + Marshal.GetLastWin32Error(); File.ReadAllBytes(d + "sym");
-    Directory.CreateDirectory(d + "sous\\deux"); File.Move(d + "a2", d + "sous\\deux\\b"); File.Move(d + "sous", d + "autre"); File.Delete(d + "a3"); File.Move(d + "a4", d + "a3");
+    Directory.CreateDirectory(d + "sous\\deux"); File.Move(d + "a2", d + "sous\\deux\\b"); Directory.Move(d + "sous", d + "autre"); File.Delete(d + "a3"); File.Move(d + "a4", d + "a3");
     using (var s = new FileStream(d + "a5", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) { s.Lock(0, 10); s.SetLength(200000); s.Flush(true); s.SetLength(10); s.Unlock(0, 10); }
     using (var m = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateFromFile(d + "a6", FileMode.Open, null, 65536)) using (var v = m.CreateViewAccessor()) v.Write(5000, tour);
     using (var w = new FileSystemWatcher(d)) { w.EnableRaisingEvents = true; File.WriteAllText(d + "vu", "x"); File.SetAttributes(d + "vu", FileAttributes.ReadOnly); File.SetAttributes(d + "vu", FileAttributes.Normal); File.SetLastWriteTime(d + "vu", DateTime.Now.AddDays(-tour % 100)); }
@@ -63,8 +63,9 @@ $script:notre = 'Rfsd', 'EXT2'
 function Memoire { $q = $null; for ($i = 0; $i -lt 12; $i++) { Start-Sleep -Milliseconds 700; $m = [Mem]::Lit(); $c = ($notre | ForEach-Object { if ($m[$_]) { $m[$_][0] } else { 0 } }) -join ' '; if ($c -eq $q) { break }; $q = $c }; @{ T = $m; P = [Mem]::Poignees() } }
 function Combien($m, $e, $i = 0) { if ($m.T[$e]) { $m.T[$e][$i] } else { 0 } }
 # Mise en route, puis deux series de $fois tours : une fuite grossit pendant les deux. Rend les etiquettes qui grossissent, avec les blocs gardes par tour
-function Series($quoi, $fois, $code, $chauffe = 5) {
-    $script:souci = ''; $refait = { param($n) for ($i = 0; $i -lt $n; $i++) { $e = & $code; if ($e -and -not $script:souci) { $script:souci = "tour $i : $e" } } }
+# Les blocs lances d'ici voient les variables d'ici : des noms que personne d'autre ne prend
+function Series($quoi, $fois, $bloc, $chauffe = 5) {
+    $script:souci = ''; $refait = { param($combien) for ($letour = 0; $letour -lt $combien; $letour++) { $rendu1 = & $bloc; if ($rendu1 -and -not $script:souci) { $script:souci = "tour $letour : $rendu1" } } }
     $debut = Get-Date; & $refait $chauffe; $a = Memoire; & $refait $fois; $b = Memoire; & $refait $fois; $c = Memoire; $duree = [int]((Get-Date) - $debut).TotalSeconds
     $l = foreach ($e in $c.T.Keys) { $u = (Combien $b $e) - (Combien $a $e); $v = (Combien $c $e) - (Combien $b $e); if ($u -ge $fois / 2 -and $v -ge $fois / 2) { '{0} +{1:n1} par tour, {2} octets' -f $e.Trim(), ($v / $fois), ((Combien $c $e 1) - (Combien $b $e 1)) } }
     $k = foreach ($e in $notre) { '{0} {1} > {2} > {3} blocs, {4} > {5} > {6} octets' -f $e, (Combien $a $e), (Combien $b $e), (Combien $c $e), (Combien $a $e 1), (Combien $b $e 1), (Combien $c $e 1) }
@@ -73,7 +74,7 @@ function Series($quoi, $fois, $code, $chauffe = 5) {
     $script:fuite = @($notre | Where-Object { (Combien $c $_) - (Combien $b $_) -ge [Math]::Max(2, $fois / 4) -and (Combien $b $_) -ge (Combien $a $_) }) -join ' '
     $script:garde = ($c.P - $b.P -ge $fois / 2) -and ($b.P - $a.P -ge $fois / 2); $script:grossit = @($l)
 }
-function Fuit($quoi, $fois, $code, $chauffe = 5) {
-    Series $quoi $fois $code $chauffe
+function Fuit($quoi, $fois, $bloc, $chauffe = 5) {
+    Series $quoi $fois $bloc $chauffe
     Verifie "$quoi : les operations passent" ($script:souci -eq '') $script:souci; Verifie "$quoi : le driver rend sa memoire" ($script:fuite -eq '') $script:fuite; Verifie "$quoi : pas d'identifiant garde" (-not $script:garde)
 }

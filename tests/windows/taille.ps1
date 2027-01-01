@@ -1,7 +1,7 @@
 # Agrandir et retrecir un volume ReiserFS monte et sa partition, avec rfsdopt. Lance par ecriture.ps1, etape "taille". ASCII seulement.
 . "$here\taille-outils.ps1"
 $f = "$t\taille.vhdx"
-function Rebranche { Dismount-DiskImage $f | Out-Null; Start-Sleep 1; $null = Diskpart "select vdisk file=$f", 'attach vdisk'; Attend; $script:n = (Get-DiskImage $f).Number }
+function Rebranche { if ((Get-DiskImage $f).Attached) { Dismount-DiskImage $f | Out-Null; Start-Sleep 1 }; $null = Diskpart "select vdisk file=$f", 'attach vdisk'; Attend; $script:n = (Get-DiskImage $f).Number }
 function Fabrique($style, $mo) {
     if (Test-Path $f) { Dismount-DiskImage $f | Out-Null; Remove-Item $f }
     $null = Diskpart "create vdisk file=$f maximum=1200 type=expandable", 'attach vdisk', "convert $style", "create partition primary size=$mo", 'assign letter=V'
