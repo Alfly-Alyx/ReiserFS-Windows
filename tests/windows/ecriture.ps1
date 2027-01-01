@@ -141,6 +141,29 @@ foreach ($q in $r, "$env:SystemDrive\") {
 }
 Verifie 'dossier dans lui-meme : les memes reponses que NTFS' ($vu[$r] -eq $vu["$env:SystemDrive\"])
 
+Note '[ecriture] un fichier en lecture seule, comme NTFS'
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class Fige {
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr z, uint c, uint f, IntPtr t);
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool MoveFileExW(string a, string b, uint f);
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool DeleteFileW(string a);
+  static void Neuf(string f) { if (File.Exists(f)) File.SetAttributes(f, FileAttributes.Normal); File.WriteAllText(f, "garde"); File.SetAttributes(f, FileAttributes.ReadOnly); }
+  static string Reste(string f) { try { return File.ReadAllText(f) == "garde" && (File.GetAttributes(f) & FileAttributes.ReadOnly) != 0 ? "" : " CHANGE"; } catch { return " PERDU"; } }
+  static string Ouvre(string n, string f, uint acces, uint creation, uint drapeaux) { Neuf(f); int e = 0; using (var h = CreateFileW(f, acces, 7, IntPtr.Zero, creation, drapeaux, IntPtr.Zero)) if (h.IsInvalid) e = Marshal.GetLastWin32Error(); return n + "=" + e + Reste(f) + "; "; }
+  public static string Cas(string d) { string f = d + "fige", s = "";
+    s += Ouvre("lire", f, 0x80000000, 3, 0) + Ouvre("ecrire", f, 0x40000000, 3, 0) + Ouvre("ajouter", f, 4, 3, 0) + Ouvre("vider", f, 0x40000000, 5, 0) + Ouvre("recreer", f, 0x40000000, 2, 0) + Ouvre("recreer fige", f, 0x40000000, 2, 1);
+    s += Ouvre("droit d'effacer", f, 0x10000, 3, 0) + Ouvre("effacer a la fermeture", f, 0x10000, 3, 0x04000000) + Ouvre("lire, effacer a la fermeture", f, 0x80010000, 3, 0x04000000);
+    Neuf(f); s += "effacer=" + (DeleteFileW(f) ? 0 : Marshal.GetLastWin32Error()) + Reste(f) + "; ";
+    foreach (uint m in new uint[] { 0, 1 }) { Neuf(f); File.WriteAllText(d + "autre", "autre"); s += "remplacer/" + m + "=" + (MoveFileExW(d + "autre", f, m) ? 0 : Marshal.GetLastWin32Error()) + Reste(f) + (File.Exists(d + "autre") ? "" : " SOURCE PARTIE") + "; "; }
+    Neuf(f); s += "renommer=" + (MoveFileExW(f, d + "fige2", 0) ? 0 : Marshal.GetLastWin32Error()) + Reste(d + "fige2") + "; "; if (File.Exists(d + "fige2")) { File.SetAttributes(d + "fige2", FileAttributes.Normal); File.Delete(d + "fige2"); }
+    return s; }
+}
+'@
+foreach ($q in $r, "$env:SystemDrive\") { $null = New-Item -ItemType Directory -Force "${q}fige"; $vu[$q] = [Fige]::Cas("${q}fige\"); Note "         $q : $($vu[$q])"; Remove-Item -Recurse -Force "${q}fige" }
+Verifie 'fichier en lecture seule : rien de change, rien de perdu' ($vu[$r] -notmatch 'CHANGE|PERDU|PARTIE') $vu[$r]
+Verifie 'fichier en lecture seule : les memes reponses que NTFS' ($vu[$r] -eq $vu["$env:SystemDrive\"])
+
 Note '[ecriture] deux noms du meme fichier'
 $o = Lance 'cmd.exe' @('/c', "mklink /H ${r}second ${r}UN.txt")
 Verifie 'un dossier plein de dossiers a un seul lien, comme sous NTFS' ([Vol]::Identite("${r}") -like '1 lie*') ([Vol]::Identite("${r}"))
