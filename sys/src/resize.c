@@ -480,7 +480,7 @@ RfsdResizeStep (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize)
             return STATUS_DISK_FULL;
         }
         ExAcquireFastMutex(&Vcb->AheadMutex);
-        if (Sb->s_free_blocks_count < (ULONGLONG) Lost + Vcb->AheadBlocks + SHRINK_MARGIN / 2) {
+        if (Sb->s_free_blocks_count < (ULONGLONG) Lost + RFSD_AHEAD_ROOM(Vcb, Vcb->AheadBlocks) + SHRINK_MARGIN / 2) {
             Status = STATUS_DISK_FULL;                                  // Promised meanwhile
         } else {
             Vcb->ShrinkTo = New;

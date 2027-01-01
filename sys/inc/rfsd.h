@@ -59,6 +59,12 @@ typedef __u16 RFSD_KEY_VERSION;
 
 
 #define	RFSD_LEAF_BLOCK_LEVEL	1
+// Free blocks that the files waiting in the cache count on, with what the tree needs to point to them
+#define RFSD_AHEAD_ROOM(Vcb, Blocks) ((ULONGLONG) (Blocks) + (Blocks) / ((Vcb)->BlockSize / 16))
+
+// With small blocks, the tree can reach its last level long before the disk is full: then nothing waits in the cache
+#define RFSD_TREE_IS_HIGH(Vcb)  ((Vcb)->BlockSize < 4096 && (Vcb)->SuperBlock->s_tree_height >= RFSD_MAX_BLOCK_LEVEL)
+
 #define	RFSD_MAX_BLOCK_LEVEL	5		// MAX_HEIGHT in Linux
 
 #include <ntdddisk.h>
