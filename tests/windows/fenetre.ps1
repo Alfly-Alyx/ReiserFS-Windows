@@ -35,6 +35,22 @@ public static class Lignes {
       for (uint i = 0; i < (uint)Math.Max(0, GetMenuItemCount(m)); i++) { var b = new StringBuilder(200); GetMenuStringW(m, i, b, 200, 0x400); var s = b.ToString().Replace("&", ""); Vu += s + ", "; if (!s.StartsWith(entree)) continue;
         if ((GetMenuState(m, i, 0x400) & 3) != 0) return "grisee"; var r = new int[4]; if (!GetMenuItemRect(IntPtr.Zero, m, i, r)) return "sans place"; SetCursorPos((r[0] + r[2]) / 2, (r[1] + r[3]) / 2); System.Threading.Thread.Sleep(300); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); return "choisie"; } }
     System.Threading.Thread.Sleep(250); } return "absente"; }
+  // Les boutons et les champs de l'assistant, que UI Automation montre sans leur role
+  [DllImport("user32", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr Lit(IntPtr h, uint m, IntPtr w, StringBuilder l);
+  [DllImport("user32", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")] static extern IntPtr Pose(IntPtr h, uint m, IntPtr w, string l);
+  [DllImport("user32")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32")] static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("user32")] static extern int GetWindowLongW(IntPtr h, int i);
+  static string Texte(IntPtr h) { var b = new StringBuilder(2000); Lit(h, 0xD, (IntPtr)2000, b); return b.ToString().Replace("&", ""); }
+  static string Classe(IntPtr h) { var b = new StringBuilder(99); GetClassNameW(h, b, 99); return b.ToString(); }
+  static List<IntPtr> Enfants(IntPtr w) { var l = new List<IntPtr>(); EnumChildWindows(w, (h, x) => { if (IsWindowVisible(h)) l.Add(h); return true; }, IntPtr.Zero); return l; }
+  static List<IntPtr> Dialogues(int pid) { var l = new List<IntPtr>(); EnumWindows((h, x) => { int p; GetWindowThreadProcessId(h, out p); if (p == pid && IsWindowVisible(h) && Classe(h) == "#32770") l.Add(h); return true; }, IntPtr.Zero); return l; }
+  public static IntPtr Dialogue(int pid, string titre, int secondes) { for (int i = 0; i < secondes * 4; i++) { foreach (var h in Dialogues(pid)) if (Texte(h).StartsWith(titre)) return h; System.Threading.Thread.Sleep(250); } return IntPtr.Zero; }
+  public static string Textes(IntPtr w) { string s = Texte(w); foreach (var h in Enfants(w)) { var t = Texte(h).Trim(); if (t != "") s += " ; " + t; } return s; }
+  public static string Clique(IntPtr w, string texte, int secondes) { string e = "absent"; for (int i = 0; i < secondes * 4; i++) { foreach (var h in Enfants(w)) if (Classe(h) == "Button" && Texte(h).StartsWith(texte)) { if (IsWindowEnabled(h)) { PostMessageW(h, 0xF5, IntPtr.Zero, IntPtr.Zero); return ""; } e = "gris"; } System.Threading.Thread.Sleep(250); } return e; }
+  public static string Ecrit(IntPtr w, string valeur) { foreach (var h in Enfants(w)) if (Classe(h) == "Edit" && IsWindowEnabled(h) && (GetWindowLongW(h, -16) & 0x800) == 0) { var avant = Texte(h); Pose(h, 0xC, IntPtr.Zero, valeur); return avant; } return "pas de champ"; }
+  // Les messages poses par-dessus : les rend, et les accepte
+  public static string Messages(int pid, IntPtr sauf) { string s = ""; foreach (var h in Dialogues(pid)) if (h != sauf) { s += "MESSAGE : " + Textes(h) + " "; if (Clique(h, "Yes", 1) != "") Clique(h, "OK", 1); } return s; }
   // Les autres fenetres du bureau, console comprise, couvriraient la souris
   static void Degage(int pid) { EnumWindows((h, x) => { int p; GetWindowThreadProcessId(h, out p); var b = new StringBuilder(99); GetClassNameW(h, b, 99); var c = b.ToString(); if (p != pid && IsWindowVisible(h) && c != "Progman" && c != "WorkerW" && c != "Shell_TrayWnd") ShowWindow(h, 6); return true; }, IntPtr.Zero); }
   // Choisit la ligne qui contient ce texte et demande son menu. Rend le texte de la ligne, ou ''
@@ -91,17 +107,16 @@ function FenetreMenu($lettre, $entree) {
 }
 # Suivant, suivant, terminer. Rend les textes de l'assistant et le message d'erreur s'il y en a un
 function FenetreAssistant($titre) {
-    $w = Sous $Auto::RootElement $titre 'Window' 20; if (-not $w) { Ecran 'assistant'; return "pas d'assistant : $(Noms $Auto::RootElement)" }
-    foreach ($b in 'Next', 'Next', 'Finish') { $u = Sous $w "^&?$b" 'Button' 10; if (-not $u) { Ecran $b; return "pas de bouton $b : $(Noms $w)" }; $dit = Noms $w; for ($i = 0; $i -lt 40 -and -not $u.Current.IsEnabled; $i++) { Start-Sleep -Milliseconds 250 }; Appuie $u; Start-Sleep 1 }
+    $w = [Lignes]::Dialogue($mmc.Id, $titre, 20); if ($w -eq 0) { Ecran 'assistant'; return "pas d'assistant : $(Noms $Auto::RootElement)" }
+    $dit = ''; foreach ($b in 'Next', 'Next', 'Finish') { $dit = [Lignes]::Textes($w); $e = [Lignes]::Clique($w, $b, 15); if ($e) { Ecran $b; $null = [Lignes]::Clique($w, 'Cancel', 2); return "bouton $b $e : $dit" }; Start-Sleep 2 }
+    for ($i = 0; $i -lt 8; $i++) { $m = [Lignes]::Messages($mmc.Id, $w); if ($m) { $dit += " $m" }; Start-Sleep 1 }
     $dit
 }
 # Le dialogue de reduction : note la place proposee, demande $mo, puis valide. Un avertissement qui suit est rendu et accepte
 function FenetreReduit($mo) {
-    $w = Sous $Auto::RootElement '^Shrink [A-Z]:|^Shrink Volume' 'Window' 90; if (-not $w) { Ecran 'dialogue'; return "pas de dialogue : $(Noms $Auto::RootElement)" }
-    $l = foreach ($e in $w.FindAll($Portee::Descendants, (New-Object Windows.Automation.PropertyCondition $Auto::ControlTypeProperty, ([Windows.Automation.ControlType]::Edit)))) { $m = $null; if ($e.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$m)) { "$($e.Current.Name) $($m.Current.Value)"; if (-not $m.Current.IsReadOnly -and $e.Current.IsEnabled) { $m.SetValue("$mo") } } }
-    Note "           dialogue : $($l -join ' ; ') ; $(Noms $w)"
-    $b = Sous $w '^&?Shrink$' 'Button' 5; if (-not $b -or -not $b.Current.IsEnabled) { $c = Sous $w '^Cancel' 'Button' 3; if ($c) { Appuie $c }; return 'bouton gris' }
-    $j = $b.Current.NativeWindowHandle; [Windows.Forms.SendKeys]::Flush(); $b.SetFocus(); [Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 2; $dit = ''
-    for ($i = 0; $i -lt 8; $i++) { $y = Sous $Auto::RootElement '^&?(Yes|OK)$' 'Button' 1; if ($y) { $u = [Windows.Automation.TreeWalker]::ControlViewWalker.GetParent($y); $dit += "AVERTISSEMENT : $(Noms $u) "; Appuie $y; Start-Sleep 2 } else { Start-Sleep -Milliseconds 500 } }
+    $w = [Lignes]::Dialogue($mmc.Id, 'Shrink', 90); if ($w -eq 0) { Ecran 'dialogue'; return "pas de dialogue : $(Noms $Auto::RootElement)" }
+    $l = [Lignes]::Ecrit($w, "$mo"); Start-Sleep 1; Note "           dialogue, $l propose : $([Lignes]::Textes($w))"
+    $e = [Lignes]::Clique($w, 'Shrink', 5); if ($e) { Ecran 'Shrink'; $null = [Lignes]::Clique($w, 'Cancel', 2); return "bouton $e" }
+    Start-Sleep 2; $dit = ''; for ($i = 0; $i -lt 12; $i++) { $dit += [Lignes]::Messages($mmc.Id, $w); Start-Sleep 1 }
     $dit
 }

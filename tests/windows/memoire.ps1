@@ -91,12 +91,20 @@ Remove-Item H:\bourre -ErrorAction SilentlyContinue; Dismount-DiskImage "$t\memh
 
 Note '[memoire] volumes que le driver refuse ou trouve abimes'
 . "$here\noyau.ps1"
-# Les identifiants du processus System, lus dans une image du noyau : combien par genre, et ce que chacun designe
-function Genres { $null = [Noyau]::Image("$t\noyau.dmp"); $n = @{}; $c = ''; $y = ''; $q = ''
-    $tous = foreach ($u in (Kd @('.echo DEBUT', '!handle 0 7 4') 240)) {
-        if ($u -match '^\s*([0-9a-f]{4,8}): Object: ([0-9a-f]+)') { if ($c) { [pscustomobject]@{ Cle = $c; Dit = "$y $q" } }; $c = "$($Matches[1]) $($Matches[2])"; $y = ''; $q = '' }
-        elseif ($u -match 'Type: \([0-9a-f]+\) (\w+)') { $y = $Matches[1]; $n[$y] = 1 + [int]$n[$y] } elseif ($u -match 'Name: (.+)$') { $q = $Matches[1] } }
-    Note "         $(@($tous).Count) identifiants lus"; @{ N = $n; L = @($tous) } }
+# Les identifiants du processus System : le genre et l'adresse de ce que chacun designe
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class Poignees {
+  [DllImport("ntdll")] static extern int NtQuerySystemInformation(int c, IntPtr b, int n, out int r);
+  [DllImport("ntdll")] static extern int NtQueryObject(IntPtr h, int c, IntPtr b, int n, out int r);
+  public static List<string> Lit() { int r; var b = Marshal.AllocHGlobal(1 << 20); NtQueryObject(IntPtr.Zero, 3, b, 1 << 20, out r); int k = Marshal.ReadInt32(b); var noms = new Dictionary<int, string>(); long p = b.ToInt64() + 8;
+    for (int i = 0; i < k; i++) { int l = Marshal.ReadInt16(new IntPtr(p)), m = Marshal.ReadInt16(new IntPtr(p + 2)); noms[Marshal.ReadByte(new IntPtr(p + 0x5A))] = Marshal.PtrToStringUni(new IntPtr(p + 0x68), l / 2); p += 0x68 + (m + 7) / 8 * 8; }
+    Marshal.FreeHGlobal(b); int n = 1 << 24; var t = Marshal.AllocHGlobal(n); while (NtQuerySystemInformation(64, t, n, out r) != 0) { Marshal.FreeHGlobal(t); n *= 2; if (n > 1 << 28) return new List<string>(); t = Marshal.AllocHGlobal(n); }
+    long z = Marshal.ReadInt64(t); var s = new List<string>(); for (long i = 0; i < z; i++) { long e = t.ToInt64() + 16 + i * 40; if (Marshal.ReadInt64(new IntPtr(e + 8)) != 4) continue; int g = Marshal.ReadInt16(new IntPtr(e + 30)); string q; s.Add((noms.TryGetValue(g, out q) ? q : g.ToString()) + " " + Marshal.ReadInt64(new IntPtr(e)).ToString("x")); }
+    Marshal.FreeHGlobal(t); return s; }
+}
+'@
+function Genres { $l = @([Poignees]::Lit()); $n = @{}; $l | ForEach-Object { $y = $_ -replace ' [0-9a-f]+$'; $n[$y] = 1 + [int]$n[$y] }; Note "         $($l.Count) identifiants lus"; @{ N = $n; L = $l } }
 $abime = "$t\memabime.vhd"
 $temoin = 0
 foreach ($cas in 'temoin sans systeme', 'superbloc', 'journal', 'racine') {
@@ -104,7 +112,8 @@ foreach ($cas in 'temoin sans systeme', 'superbloc', 'journal', 'racine') {
     python -I "$here\disque.py" "$t\memabime.img" $abime gpt
     Fuit "$cas abime" 8 { $null = Mount-DiskImage $abime -StorageType VHD -Access ReadWrite; Start-Sleep -Milliseconds 800; $l = (Partition1 $abime).DriveLetter; if ($l -and [int]$l) { try { $null = [IO.Directory]::GetFileSystemEntries("${l}:\"); [IO.File]::WriteAllText("${l}:\x", 'x') } catch { } }; Dismount-DiskImage $abime | Out-Null } 2 $(if ($cas -like 'temoin*') { 1000 } else { $temoin }); if ($cas -like 'temoin*') { $temoin = $script:parTour; $genres = Genres } elseif ($cas -eq 'racine') {
         $g2 = Genres; Note "         identifiants en plus, par genre : $(($g2.N.Keys | Where-Object { $g2.N[$_] - [int]$genres.N[$_] -ge 8 } | ForEach-Object { "$_ +$($g2.N[$_] - [int]$genres.N[$_])" }) -join ', ')"
-        $g2.L | Where-Object { $_.Cle -notin $genres.L.Cle } | Group-Object Dit | Sort-Object Count -Descending | Select-Object -First 30 | ForEach-Object { Note "           $($_.Count) x $($_.Name)" } }
+        $plus = @($g2.L | Where-Object { $_ -notin $genres.L } | Group-Object { $_ -replace ' [0-9a-f]+$' } | Where-Object Count -ge 8 | ForEach-Object { $_.Group | Select-Object -Last 4 }); $null = [Noyau]::Image("$t\noyau.dmp")
+        if ($plus) { Kd (@('.echo DEBUT') + @($plus | ForEach-Object { ".echo == $_"; "!object $($_ -replace '^.* ')"; if ($_ -match '^Thread') { "!thread $($_ -replace '^.* ') 16" } })) 120 | Select-Object -First 160 | ForEach-Object { Note "           $_" } } }
     Remove-Item $abime
 }
 
