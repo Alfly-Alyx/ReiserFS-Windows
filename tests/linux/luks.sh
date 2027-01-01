@@ -149,7 +149,7 @@ else
             if cmp -s attendu.txt "linux-$n.txt" && [ -s attendu.txt ]; then echo "  ok     $nom : $(wc -l < attendu.txt) fichiers relus par Linux, identiques"; else faux "$nom : contenu"; diff attendu.txt "linux-$n.txt" | head -20; fi
             sudo find mnt/longs -type l -printf '%f %l\n' | LC_ALL=C sort > liens-linux.txt; LC_ALL=C sort liens.txt > attendu.txt
             if cmp -s attendu.txt liens-linux.txt && [ -s attendu.txt ]; then echo "  ok     $nom : $(wc -l < attendu.txt) liens lus par Linux, identiques"; else faux "$nom : liens"; diff attendu.txt liens-linux.txt | cut -c1-150 | head -20; fi
-            attributs() { sudo getfattr -d -m user "mnt/attributs/$1" 2>&1 | grep '^user' | LC_ALL=C sort | tr '\n' ' '; }
+            attributs() { sudo getfattr -d -m user "mnt/attributs/$1" 2>&1 | { grep '^user' || true; } | LC_ALL=C sort | tr '\n' ' '; }
             for f in ecrit:ecrit renomme2:renomme remplace: nouveau1: nouveau2: nouveau3:; do
                 q=${f#*:}; f=${f%%:*}; voulu=; [ -z "$q" ] || voulu="user.deux=\"$q-deux\" user.trois=\"$q-trois\" user.un=\"$q-un\" "
                 a=$(attributs "$f"); if [ -f "mnt/attributs/$f" ] && [ "$a" = "$voulu" ]; then echo "  ok     $nom : attributs de $f : ${a:-aucun}"; else faux "$nom : attributs de $f : '$a' au lieu de '$voulu'"; fi
