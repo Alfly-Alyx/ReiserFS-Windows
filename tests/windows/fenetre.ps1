@@ -25,6 +25,16 @@ public static class Lignes {
   [DllImport("user32")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32")] static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
   public static string Vu = "";
+  // Le menu ouvert, que UI Automation ne montre pas : rend l'etat de l'entree, et la choisit a la souris
+  [DllImport("user32", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr p, IntPtr a, string c, string t);
+  [DllImport("user32")] static extern int GetMenuItemCount(IntPtr m);
+  [DllImport("user32")] static extern uint GetMenuState(IntPtr m, uint i, uint f);
+  [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetMenuStringW(IntPtr m, uint i, StringBuilder b, int n, uint f);
+  [DllImport("user32")] static extern bool GetMenuItemRect(IntPtr h, IntPtr m, uint i, int[] r);
+  public static string Menu(string entree) { for (int q = 0; q < 20; q++) { for (IntPtr h = IntPtr.Zero; (h = FindWindowExW(IntPtr.Zero, h, "#32768", null)) != IntPtr.Zero; ) { if (!IsWindowVisible(h)) continue; IntPtr m = SendMessageW(h, 0x1E1, IntPtr.Zero, IntPtr.Zero);
+      for (uint i = 0; i < (uint)Math.Max(0, GetMenuItemCount(m)); i++) { var b = new StringBuilder(200); GetMenuStringW(m, i, b, 200, 0x400); var s = b.ToString().Replace("&", ""); Vu += s + ", "; if (!s.StartsWith(entree)) continue;
+        if ((GetMenuState(m, i, 0x400) & 3) != 0) return "grisee"; var r = new int[4]; if (!GetMenuItemRect(IntPtr.Zero, m, i, r)) return "sans place"; SetCursorPos((r[0] + r[2]) / 2, (r[1] + r[3]) / 2); System.Threading.Thread.Sleep(300); mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); return "choisie"; } }
+    System.Threading.Thread.Sleep(250); } return "absente"; }
   // Les autres fenetres du bureau, console comprise, couvriraient la souris
   static void Degage(int pid) { EnumWindows((h, x) => { int p; GetWindowThreadProcessId(h, out p); var b = new StringBuilder(99); GetClassNameW(h, b, 99); var c = b.ToString(); if (p != pid && IsWindowVisible(h) && c != "Progman" && c != "WorkerW" && c != "Shell_TrayWnd") ShowWindow(h, 6); return true; }, IntPtr.Zero); }
   // Choisit la ligne qui contient ce texte et demande son menu. Rend le texte de la ligne, ou ''
@@ -74,19 +84,20 @@ function FenetreMenu($lettre, $entree) {
     $script:ligne = ($v.FindAll($Portee::Children, $tout) | ForEach-Object { $_.Current.Name }) -join ' | '
     $s = $null; if ($v.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$s)) { $s.Select() }
     $null = [Fen]::SetForegroundWindow($mmc.MainWindowHandle); try { $v.SetFocus() } catch { }; Start-Sleep 1; [Windows.Forms.SendKeys]::SendWait('+{F10}') }; Start-Sleep 1
-    $m = Sous $Auto::RootElement $entree 'MenuItem' 8; if (-not $m) { Ecran $entree; Note "           menu : $([Lignes]::Vu) ; $(Noms $Auto::RootElement)"; [Windows.Forms.SendKeys]::SendWait('{ESC}'); return 'absente' }
+    $k = [Lignes]::Menu($entree.TrimStart('^')); if ($k -eq 'choisie') { return $k }; if ($k -eq 'grisee') { Ecran $entree; [Windows.Forms.SendKeys]::SendWait('{ESC}{ESC}'); return $k }
+    $m = Sous $Auto::RootElement $entree 'MenuItem' 3; if (-not $m) { Ecran $entree; Note "           menu : $([Lignes]::Vu) ; $(Noms $Auto::RootElement)"; [Windows.Forms.SendKeys]::SendWait('{ESC}'); return 'absente' }
     if (-not $m.Current.IsEnabled) { [Windows.Forms.SendKeys]::SendWait('{ESC}{ESC}'); return 'grisee' }
     Appuie $m; 'choisie'
 }
 # Suivant, suivant, terminer. Rend les textes de l'assistant et le message d'erreur s'il y en a un
 function FenetreAssistant($titre) {
-    $w = Sous $Auto::RootElement $titre 'Window' 20; if (-not $w) { return "pas d'assistant : $(Noms $Auto::RootElement)" }
-    foreach ($b in 'Next', 'Next', 'Finish') { $u = Sous $w "^&?$b" 'Button' 10; if (-not $u) { return "pas de bouton $b : $(Noms $w)" }; $dit = Noms $w; for ($i = 0; $i -lt 40 -and -not $u.Current.IsEnabled; $i++) { Start-Sleep -Milliseconds 250 }; Appuie $u; Start-Sleep 1 }
+    $w = Sous $Auto::RootElement $titre 'Window' 20; if (-not $w) { Ecran 'assistant'; return "pas d'assistant : $(Noms $Auto::RootElement)" }
+    foreach ($b in 'Next', 'Next', 'Finish') { $u = Sous $w "^&?$b" 'Button' 10; if (-not $u) { Ecran $b; return "pas de bouton $b : $(Noms $w)" }; $dit = Noms $w; for ($i = 0; $i -lt 40 -and -not $u.Current.IsEnabled; $i++) { Start-Sleep -Milliseconds 250 }; Appuie $u; Start-Sleep 1 }
     $dit
 }
 # Le dialogue de reduction : note la place proposee, demande $mo, puis valide. Un avertissement qui suit est rendu et accepte
 function FenetreReduit($mo) {
-    $w = Sous $Auto::RootElement '^Shrink [A-Z]:|^Shrink Volume' 'Window' 90; if (-not $w) { return "pas de dialogue : $(Noms $Auto::RootElement)" }
+    $w = Sous $Auto::RootElement '^Shrink [A-Z]:|^Shrink Volume' 'Window' 90; if (-not $w) { Ecran 'dialogue'; return "pas de dialogue : $(Noms $Auto::RootElement)" }
     $l = foreach ($e in $w.FindAll($Portee::Descendants, (New-Object Windows.Automation.PropertyCondition $Auto::ControlTypeProperty, ([Windows.Automation.ControlType]::Edit)))) { $m = $null; if ($e.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$m)) { "$($e.Current.Name) $($m.Current.Value)"; if (-not $m.Current.IsReadOnly -and $e.Current.IsEnabled) { $m.SetValue("$mo") } } }
     Note "           dialogue : $($l -join ' ; ') ; $(Noms $w)"
     $b = Sous $w '^&?Shrink$' 'Button' 5; if (-not $b -or -not $b.Current.IsEnabled) { $c = Sous $w '^Cancel' 'Button' 3; if ($c) { Appuie $c }; return 'bouton gris' }

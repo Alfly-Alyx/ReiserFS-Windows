@@ -90,12 +90,21 @@ Verifie 'refus puis retrait : le disque a refuse a chaque tour' ($script:refuses
 Remove-Item H:\bourre -ErrorAction SilentlyContinue; Dismount-DiskImage "$t\memhote.vhdx" | Out-Null
 
 Note '[memoire] volumes que le driver refuse ou trouve abimes'
+. "$here\noyau.ps1"
+# Les identifiants du processus System, lus dans une image du noyau : combien par genre, et ce que chacun designe
+function Genres { $null = [Noyau]::Image("$t\noyau.dmp"); $n = @{}; $c = ''; $y = ''; $q = ''
+    $tous = foreach ($u in (Kd @('.echo DEBUT', '!handle 0 7 4') 240)) {
+        if ($u -match '^\s*([0-9a-f]{4,8}): Object: ([0-9a-f]+)') { if ($c) { [pscustomobject]@{ Cle = $c; Dit = "$y $q" } }; $c = "$($Matches[1]) $($Matches[2])"; $y = ''; $q = '' }
+        elseif ($u -match 'Type: \([0-9a-f]+\) (\w+)') { $y = $Matches[1]; $n[$y] = 1 + [int]$n[$y] } elseif ($u -match 'Name: (.+)$') { $q = $Matches[1] } }
+    Note "         $(@($tous).Count) identifiants lus"; @{ N = $n; L = @($tous) } }
 $abime = "$t\memabime.vhd"
 $temoin = 0
 foreach ($cas in 'temoin sans systeme', 'superbloc', 'journal', 'racine') {
     Copy-Item "$t\ecrit.img" "$t\memabime.img" -Force; if ($cas -like 'temoin*') { $h = [IO.File]::OpenWrite("$t\memabime.img"); $h.Write((New-Object byte[] 200000), 0, 200000); $h.Dispose(); $global:LASTEXITCODE = 0 } else { python -I "$here\memoire.py" "$t\memabime.img" $cas }; Verifie "$cas abime : image prete" ($LASTEXITCODE -eq 0)
     python -I "$here\disque.py" "$t\memabime.img" $abime gpt
-    Fuit "$cas abime" 8 { $null = Mount-DiskImage $abime -StorageType VHD -Access ReadWrite; Start-Sleep -Milliseconds 800; $l = (Partition1 $abime).DriveLetter; if ($l -and [int]$l) { try { $null = [IO.Directory]::GetFileSystemEntries("${l}:\"); [IO.File]::WriteAllText("${l}:\x", 'x') } catch { } }; Dismount-DiskImage $abime | Out-Null } 2 $(if ($cas -like 'temoin*') { 1000 } else { $temoin }); if ($cas -like 'temoin*') { $temoin = $script:parTour }
+    Fuit "$cas abime" 8 { $null = Mount-DiskImage $abime -StorageType VHD -Access ReadWrite; Start-Sleep -Milliseconds 800; $l = (Partition1 $abime).DriveLetter; if ($l -and [int]$l) { try { $null = [IO.Directory]::GetFileSystemEntries("${l}:\"); [IO.File]::WriteAllText("${l}:\x", 'x') } catch { } }; Dismount-DiskImage $abime | Out-Null } 2 $(if ($cas -like 'temoin*') { 1000 } else { $temoin }); if ($cas -like 'temoin*') { $temoin = $script:parTour; $genres = Genres } elseif ($cas -eq 'racine') {
+        $g2 = Genres; Note "         identifiants en plus, par genre : $(($g2.N.Keys | Where-Object { $g2.N[$_] - [int]$genres.N[$_] -ge 8 } | ForEach-Object { "$_ +$($g2.N[$_] - [int]$genres.N[$_])" }) -join ', ')"
+        $g2.L | Where-Object { $_.Cle -notin $genres.L.Cle } | Group-Object Dit | Sort-Object Count -Descending | Select-Object -First 30 | ForEach-Object { Note "           $($_.Count) x $($_.Name)" } }
     Remove-Item $abime
 }
 
@@ -104,11 +113,13 @@ Dismount-DiskImage $g | Out-Null; Start-Sleep 3
 $o = & verifier.exe /query | Out-String; Note "         Driver Verifier : $((($o -split '[\r\n]+') | Where-Object { $_ -match 'Pool|Allocations' }) -join ' ; ')"
 $k = -1; for ($i = 0; $i -lt 20 -and $k; $i++) { $k = [Mem]::Prepare(); if ($k) { Start-Sleep 1 } }; Verifie 'le driver accepte de partir' ($k -eq 0) $k
 $m = Memoire; Note "         reste avant le dechargement : $(($notre | ForEach-Object { "$_ $(Combien $m $_) blocs, $(Combien $m $_ 1) octets" }) -join ' ; ')"
+$null = [Noyau]::Image("$t\noyau.dmp"); $l = @(Kd @('.reload /f rfsd.sys', '.echo DEBUT', '!drvobj \FileSystem\rfsd 1') 200)
+foreach ($u in @([regex]::Matches((($l | Where-Object { $_ -notmatch 'Driver object|kd>' }) -join ' '), '\bffff[0-9a-f]{12}\b') | ForEach-Object { $_.Value } | Select-Object -Unique -First 3)) { Kd @('.echo DEBUT', "!devobj $u", "!object $u", "!devstack $u", "dt nt!_DEVICE_OBJECT $u", "dt nt!_DRIVER_OBJECT poi($u+8)") 100 | Select-Object -First 90 | ForEach-Object { Note "           avant : $_" } }
 Start-Sleep 5      # le suivi de l'essai a le temps de noter ou il en est
 $o = Lance 'sc.exe' @('stop', 'rfsd'); Note "         $(($o -split '[\r\n]+' | Where-Object { $_ }) -join ' | ')"; Start-Sleep 3
 $o = Lance 'sc.exe' @('query', 'rfsd'); for ($i = 0; $i -lt 10 -and $o -notmatch 'STOPPED'; $i++) { Start-Sleep 3; $o = & sc.exe query rfsd | Out-String }; $parti = $o -match 'STOPPED'
 if (-not $parti) {      # Quel objet du driver est encore tenu, et par qui
-    . "$here\noyau.ps1"; Note "         image du noyau : $([Noyau]::Image("$t\noyau.dmp"))"
+    Note "         image du noyau : $([Noyau]::Image("$t\noyau.dmp"))"
     $l = @(Kd @('.reload /f rfsd.sys', '.echo DEBUT', '!drvobj \FileSystem\rfsd 3') 200); $l | Select-Object -First 40 | ForEach-Object { Note "           $_" }
     $u = @([regex]::Matches(($l -join ' '), '\bffff[0-9a-f]{12}\b') | ForEach-Object { $_.Value } | Select-Object -Unique -First 12)
     Kd (@('.echo DEBUT') + @($u | ForEach-Object { "!devobj $_"; "!object $_"; "!devstack $_" }) + @('!object \FileSystem', '!stacks 2 rfsd')) 200 | Select-Object -First 260 | ForEach-Object { Note "           $_" }
