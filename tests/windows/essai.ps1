@@ -12,6 +12,10 @@ function Note($m) { $l = '{0:HH:mm:ss} {1}' -f (Get-Date), $m; [Console]::Out.Wr
 function Verifie($quoi, $ok, $detail = '') {
     if ($ok) { $script:reussis++; Note "  ok     $quoi" } else { $script:echecs++; Note "  ECHEC  $quoi $detail" }
 }
+# Windows refuse parfois de detacher un disque, le temps d'une copie instantanee ou d'un antivirus : essayer de nouveau
+function Dismount-DiskImage { [CmdletBinding()] param([Parameter(Position = 0)][string]$ImagePath)
+    for ($i = 0; ; $i++) { try { return Storage\Dismount-DiskImage -ImagePath $ImagePath -ErrorAction Stop } catch {
+        if ($i -eq 5) { Write-Error $_; return }; if ($i -eq 0) { Note "         $ImagePath pas detache : $_" }; Start-Sleep 1 } } }
 function Lance($exe, $a) { $ErrorActionPreference = 'Continue'; $o = & $exe @a 2>&1 | Out-String; Note "$exe $($a -join ' ') : code $LASTEXITCODE"; $o }
 
 Add-Type -TypeDefinition @'
