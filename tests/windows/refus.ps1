@@ -106,35 +106,10 @@ public static class Fin {
       if (h.IsInvalid) return "ouverture " + Marshal.GetLastWin32Error();
       if (quoi == "vidage") return Rendu(FlushFileBuffers(h));
       if (quoi == "demontage") return Rendu(DeviceIoControl(h, 0x90020, null, 0, null, 0, out r, IntPtr.Zero));
-      string s = ""; for (int k = 0; k < (quoi == "verrou" ? 1 : 20); k++) { s = Rendu(DeviceIoControl(h, 0x90018, null, 0, null, 0, out r, IntPtr.Zero)); if (s == "0") break; System.Threading.Thread.Sleep(100); }
+      string s = ""; for (int k = 0; k < 20; k++) { s = Rendu(DeviceIoControl(h, 0x90018, null, 0, null, 0, out r, IntPtr.Zero)); if (s == "0") break; System.Threading.Thread.Sleep(100); }
       return s; } }
-  // Ouvert sans cache, et ferme : le contenu en attente est ecrit, puis le cache jete
-  public static string SansCache(string f) { using (var h = CreateFileW(f, 0x80000000, 7, IntPtr.Zero, 3, 0x20000000, IntPtr.Zero)) return h.IsInvalid ? Marshal.GetLastWin32Error().ToString() : "0"; }
 }
 '@
-# Un refus qui ne dure pas : le cache a la seule copie, et ne doit pas etre jete avant que le disque l'accepte
-foreach ($mode in 'NTFS', 'interne') { foreach ($quoi in 'verrouillage', 'ouverture sans cache') { $fait = $false; foreach ($essai in 1..3) { if ($fait) { continue }
-    $cas = "$mode, refus passager, $quoi"; Note "[refus] $cas, essai $essai"
-    Remove-Item H:\bourre, H:\petit.vhd* -ErrorAction SilentlyContinue
-    if ($mode -eq 'NTFS') { $d = 'H:\petit.vhdx'; $type = 'VHDX'; $null = @("create vdisk file=$d maximum=200 type=expandable", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', 'assign') | diskpart.exe }
-    else { $null = New-ItemProperty $cle SyncOnClose -PropertyType DWord -Value 0 -Force; $d = 'H:\petit.vhd'; $type = 'VHD'
-        python -I "$here\disque.py" "$t\ecrit.img" "$t\fixe.vhd" gpt; $null = python -I "$here\dynamique.py" "$t\fixe.vhd" $d '0-40'; $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite }
-    $r = "$(Lettre $d):\"; $x = $r.Substring(0, 2); [IO.File]::WriteAllText("${r}amorce", 'x'); $null = [Perte]::Vide("${r}amorce"); Bourre; [Perte]::Dit.Clear()
-    foreach ($i in 1..4) { [Perte]::Ecrit($r, "g$i") }
-    $rendu = if ($quoi -eq 'verrouillage') { [Fin]::Fait($x, 'verrou') } else { @(1..4 | ForEach-Object { [Fin]::SansCache("${r}g$_") }) -join ' ' }
-    Remove-Item H:\bourre
-    $v = @(1..4 | ForEach-Object { [Perte]::Vide("${r}g$_") }); $v = @(1..4 | ForEach-Object { [Perte]::Vide("${r}g$_") }); $la = Test-Path "${r}amorce"
-    $refus = @([Perte]::Dit.GetEnumerator() | Where-Object Value).Count
-    Note "         rendu : $rendu ; erreurs dites au programme : $refus ; volume encore la : $la ; puis : $($v -join ' ')"
-    $faux = if ($la) { @([Perte]::Faux($r)) } else { @() }
-    Detache $d; Start-Sleep 1
-    if ($la -and $refus -eq 0) { $fait = $true; $null = Mount-DiskImage $d -StorageType $type -Access ReadWrite; $r = "$(Lettre $d):\"; $apres = @([Perte]::Faux($r)); Note "         faux tout de suite : $faux ; apres un nouveau branchement : $apres"
-        if ($mode -ne 'NTFS') {
-            if ($quoi -eq 'verrouillage') { Verifie "$cas : verrouillage refuse" ($rendu -ne '0') $rendu }
-            Verifie "$cas : aucun fichier perdu" ($faux.Count + $apres.Count -eq 0) "$faux ; $apres"
-            $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $r.Substring(0, 2)); Verifie "$cas : reiserfsck" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o" }
-        Detache $d } }
-    if (-not $fait -and $mode -ne 'NTFS') { Verifie "$cas : essai fait" $false 'Windows a retire le disque trois fois' } } }
 foreach ($cas in 'NTFS, vidage', 'interne, vidage', 'NTFS, verrouillage', 'interne, verrouillage', 'NTFS, demontage', 'interne, demontage', 'NTFS, hors ligne', 'interne, hors ligne', 'NTFS, retrait', 'interne, retrait', 'NTFS, lecture seule', 'interne, lecture seule', 'USB, lecture seule') {
     $mode, $quoi = $cas -split ', '; Note "[refus] simple copie, puis aussitot : $cas"
     Remove-Item H:\bourre, H:\petit.vhd* -ErrorAction SilentlyContinue

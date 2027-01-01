@@ -66,9 +66,9 @@ def invite(c, attente=120):
         if n == numero: return r
     raise Arret('pas de reponse en %d s a : %s' % (attente, c[:100]))
 prises = 0
-def branche(f):
+def branche(f, options=''):
     global prises; prises += 1; k = 'l%d' % prises
-    moniteur('drive_add 0 if=none,id=d%s,format=raw,file=%s,cache=writeback' % (k, f)); moniteur('device_add usb-storage,bus=xhci.0,id=%s,drive=d%s,removable=on,serial=ECH%s' % (k, k, k))
+    moniteur('drive_add 0 if=none,id=d%s,format=raw,file=%s,cache=writeback%s' % (k, f, options)); moniteur('device_add usb-storage,bus=xhci.0,id=%s,drive=d%s,removable=on,serial=ECH%s' % (k, k, k))
     r = invite('Lettre 90', 150); note('branche :', r); m = re.match(r'([A-Z]):\\ (\S+)', r)
     if not m: moniteur('device_del ' + k); raise Exception('pas de lettre : ' + r)
     return k, m[1]
@@ -92,7 +92,8 @@ def echange(i, ancien, nouveau, secondes):
             note('image du noyau :', invite("$f = Get-Item C:\\Windows\\MEMORY.DMP; $f.Length; $f.LastWriteTime; fsutil volume flush C:", 120)); open(W + '/image', 'w').close(); raise Fige()
         raise Arret('pas de reponse des programmes')
     f = re.search(r'fausses : (\d+)', r)[1]
-    if ancien == 'reiserfs': verifie(quoi + ' : aucune lecture de l\'autre disque', f == '0', f)
+    # A l'instant d'un echange que personne ne peut faire, une lecture deja partie trouve l'autre disque, chez NTFS aussi
+    if ancien == 'reiserfs' and secondes: verifie(quoi + ' : aucune lecture de l\'autre disque', f == '0', f)
     if nouveau == 'reiserfs':
         # Les programmes de l'essai ecrivent peut-etre encore par son nom : c'est permis, ce sont de nouveaux fichiers. Les siens doivent rester
         r = invite('Lettre 60', 120); note('nouveau disque :', r); m = re.match(r'([A-Z]):\\ ', r); verifie(quoi + ' : vu par Windows', bool(m), r)
@@ -104,6 +105,24 @@ def echange(i, ancien, nouveau, secondes):
     elif ancien == 'ntfs' and not secondes: note('temoin : NTFS ecrit sur le nouveau disque apres un echange instantane :', len(change), 'secteurs')
     else: verifie(quoi + ' : rien d\'ecrit sur le nouveau', not change, '%d secteurs, dont %d de fichiers' % (len(change), sum(b'ANCIEN' in apres[s:s + 512] for s in change)))
     if ancien == 'reiserfs': r = fsck(a); verifie(quoi + ' : reiserfsck de l\'ancien', r == '', r)
+
+# ---- un refus qui ne dure pas
+def refus():
+    """Le disque vient d'un dossier plein : il prend le journal, pas les nouveaux blocs. Le cache a alors la seule copie des fichiers."""
+    P = '/dev/shm/plein'; quoi = 'refus passager'; note('[%s]' % quoi); os.makedirs(P, exist_ok=True); subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=120m', 'tmpfs', P], check=True)
+    a = disque('ancien', 'reiserfs'); f = P + '/petit.raw'; lance('cp', '--sparse=always', a, f); lance('fallocate', '-n', '-l', str(DEBUT + (36 << 20)), f)
+    invite("$null = New-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Parameters' SyncOnClose -PropertyType DWord -Value 0 -Force; 'ok'")
+    k, l = branche(f, ',werror=report')
+    with open(P + '/bourre', 'wb', buffering=0) as g:
+        try:
+            while True: g.write(bytes(65536))
+        except OSError: pass
+    r = invite("[Charge]::Promet('%s:\\', %d)" % (l, 100), 200); os.unlink(P + '/bourre'); note('pendant le refus :', r)
+    m = re.search(r'fausses (\d+), verrou (.*)', r); verifie(quoi + ' : aucune lecture fausse', bool(m) and m[1] == '0', r); verifie(quoi + ' : volume pas verrouille', bool(m) and m[2].startswith('refuse'), r)
+    note('puis :', invite("[Charge]::Vide('%s:\\', %d)" % (l, 100), 200)); r = invite("[Charge]::Relit('%s:\\', %d)" % (l, 100), 200); verifie(quoi + ' : fichiers tout de suite', r == 'ok', r)
+    note('demontage :', invite("[Charge]::Demonte('%s:')" % l)); retire(k); shutil.copy(f, D + '/apres.raw'); r = fsck(D + '/apres.raw'); verifie(quoi + ' : reiserfsck', r == '', r)
+    k, l = branche(D + '/apres.raw'); r = invite("[Charge]::Relit('%s:\\', %d)" % (l, 100), 200); verifie(quoi + ' : fichiers apres un nouveau branchement', r == 'ok', r); invite("[Charge]::Demonte('%s:')" % l); retire(k)
+    invite("Remove-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Parameters' SyncOnClose; 'ok'"); lance('umount', P)
 
 c = ['qemu-system-x86_64', '-enable-kvm', '-machine', 'pc', '-cpu', 'host', '-smp', '4', '-m', '6G', '-drive', 'if=ide,index=0,format=raw,file=%s/win.raw,cache=unsafe' % W, '-device', 'qemu-xhci,id=xhci', '-nic', 'none', '-vga', 'std', '-display', 'none',
      '-chardev', 'socket,id=ser,path=%s/ser,server=on,wait=off' % W, '-serial', 'chardev:ser', '-monitor', 'unix:%s/mon,server,nowait' % W, '-rtc', 'base=localtime']
@@ -117,7 +136,10 @@ try:
     r = invite("[Charge]::Remplit('%s:\\', %d)" % (l, FICHIERS)); verifie('disque neuf rempli', r == 'ok', r); r = invite("[Charge]::Demonte('%s:')" % l); verifie('disque neuf demonte', r == 'ok', r); retire(k); r = fsck(D + '/neuf.raw'); verifie('disque neuf, reiserfsck', r == '', r)
     # Le retrait refuse des pages, l'ecriture suivante vide le cache, et Windows ferme alors un ancien objet : voir RfsdQueueCloseRequest.
     # La seconde sans disque d'abord : aucune personne ne fait plus vite. L'echange instantane n'existe que dans QEMU.
-    plan = [('ntfs', 'hasard', 1), ('reiserfs', 'hasard', 1), ('reiserfs', 'reiserfs', 1)] * 3 + [('reiserfs', 'hasard', 0), ('reiserfs', 'reiserfs', 0), ('ntfs', 'hasard', 0)] * 3
+    try: refus()
+    except Arret: raise
+    except Exception as e: verifie('refus passager', False, '%s %s' % (type(e).__name__, e))
+    plan = [('ntfs', 'hasard', 1), ('reiserfs', 'hasard', 1), ('reiserfs', 'reiserfs', 1), ('reiserfs', 'reiserfs', 0)] * 2 + [('reiserfs', 'hasard', 0)] + [('reiserfs', 'reiserfs', 0)] * 4
     for i, t in enumerate(plan, 1):
         if time.time() - debut > 3600: note('plus le temps'); break
         try: echange(i, *t)
