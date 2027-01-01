@@ -77,7 +77,7 @@ static NTSTATUS RfsdResize(IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, IN 
 static BOOLEAN RfsdIsLinuxName(IN PRFSD_MCB Directory, IN PUNICODE_STRING Name);
 static VOID RfsdReloadInodes(IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key);
 static VOID RfsdSetSizes(IN PRFSD_FCB Fcb, IN LONGLONG Size);
-static NTSTATUS RfsdWriteParts(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, IN BOOLEAN Later, OUT PULONG Written);
+static NTSTATUS RfsdWriteParts(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, IN BOOLEAN Later, IN BOOLEAN KeepHoles, OUT PULONG Written);
 static ULONG RfsdBlocksFor(IN PRFSD_VCB Vcb, IN LONGLONG Size);
 static VOID RfsdPromise(IN PRFSD_FCB Fcb, IN ULONG Blocks);
 static BOOLEAN RfsdGoAhead(IN PRFSD_FCB Fcb, IN LONGLONG Size);
@@ -184,7 +184,7 @@ RfsdEndChange (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
 {
     PAGED_CODE();
 
-    Vcb->MayGather = FALSE;
+    Vcb->MayGather = Vcb->KeepHoles = FALSE;
     if ((Vcb->GroupCount > 0 || Vcb->GatherCount > 0) && Vcb->JournalReady) {
         if (!CommitThread) {
             NTSTATUS SyncStatus = RfsdSyncVolume(Vcb);
@@ -1240,7 +1240,7 @@ RfsdWriteAhead (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN PLARGE_INTEGER 
 
 /* Later: small contents may wait for the commit.  Whoever needs them on the disk asks for one. */
 static NTSTATUS
-RfsdWriteParts (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, IN BOOLEAN Later, OUT PULONG Written)
+RfsdWriteParts (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG Length, IN ULONG Time, IN BOOLEAN Later, IN BOOLEAN KeepHoles, OUT PULONG Written)
 {
     PRFSD_VCB   Vcb = Fcb->Vcb;
     NTSTATUS    Status = STATUS_SUCCESS;
@@ -1254,6 +1254,7 @@ RfsdWriteParts (IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN PUCHAR Buffer, IN ULONG
 
         RfsdBeginChange(Vcb);
         Vcb->MayGather = Later;
+        Vcb->KeepHoles = KeepHoles;
         Status = RfsdEndChange(Vcb, RfsdWriteToFile(Vcb, &Fcb->RfsdMcb->Key, Offset + *Written, Buffer + *Written, Part, Time));
         if (NT_SUCCESS(Status)) {
             *Written += Part;
@@ -1335,12 +1336,17 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
             // Such a write never makes the file longer
             OldSize = Fcb->Header.FileSize.QuadPart;
             if (Offset.QuadPart < OldSize && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
-                ULONG Time = IsFlagOn(Fcb->Flags, FCB_AHEAD) ? Fcb->AheadTime : 0;
+                ULONG Time;
+
+                // The cache writes whole pages.  In a file to which nothing was promised, what a page has beside
+                // the blocks that were written must not take room, whose lack would lose those blocks too
+                Ahead = BooleanFlagOn(Fcb->Flags, FCB_AHEAD);
+                Time = Ahead ? Fcb->AheadTime : 0;
 
                 Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, (ULONG) min((LONGLONG) Length, OldSize - Offset.QuadPart),
-                                        Time ? Time : RfsdNow(), CommitThread != NULL, &Written);
+                                        Time ? Time : RfsdNow(), CommitThread != NULL, !Ahead, &Written);
                 if (Written > 0) {
-                    RfsdCatchUp(Fcb, Offset.QuadPart, Offset.QuadPart + Written);
+                    RfsdCatchUp(Fcb, Ahead ? Offset.QuadPart : MAXLONGLONG, Offset.QuadPart + Written);
                 }
             }
             if (NT_SUCCESS(Status)) {
@@ -1431,7 +1437,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
         ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
         PagingIoAcquired = TRUE;
 
-        Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, Length, RfsdNow(), FALSE, &Written);
+        Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, Length, RfsdNow(), FALSE, FALSE, &Written);
 
         // After a failure, part of it may be written: the file gets its size back, as with NTFS
         RfsdReloadInode(Fcb);
