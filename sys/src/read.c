@@ -775,6 +775,11 @@ RfsdReadFile(IN PRFSD_IRP_CONTEXT IrpContext)
         }
         
 #if RFSD_JOURNAL_WRITE
+        if (Nocache && RfsdIsMediaReplaced(Vcb)) {
+            Status = STATUS_DEVICE_NOT_READY;       // The blocks of this file are those of the other card
+            __leave;
+        }
+
         // Whoever reads the disk itself must find there what the cache still holds
         if (Nocache && !PagingIo && Fcb->SectionObject.DataSectionObject && !IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
             IO_STATUS_BLOCK Flushed;

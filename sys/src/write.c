@@ -314,6 +314,10 @@ RfsdWriteVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             ExReleaseResourceLite(&Vcb->MainResource);
             MainResourceAcquired = FALSE;
 
+            if (!NT_SUCCESS(Status)) {
+                __leave;        // The cache still holds a file that the disk refused
+            }
+
             if(!IsFlagOn(Ccb->Flags, CCB_ALLOW_EXTENDED_DASD_IO)) {
                 if (ByteOffset.QuadPart + Length > Vcb->Header.FileSize.QuadPart) {
                     Length = (ULONG)(Vcb->Header.FileSize.QuadPart - ByteOffset.QuadPart);

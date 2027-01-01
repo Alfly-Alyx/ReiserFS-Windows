@@ -188,7 +188,7 @@ RfsdPnpQueryRemove (
 
         RfsdPrint((DBG_PNP, "RfsdPnpQueryRemove: RfsdLockVcb: Vcb=%xh FileObject=%xh ...\n",
                             Vcb, IrpContext->FileObject));
-        Status = RfsdLockVcb(Vcb, IrpContext->FileObject);
+        Status = RfsdLockVcb(Vcb, IrpContext->FileObject, FALSE);
 
         #if RFSD_JOURNAL_WRITE
         RfsdAllowTrims(Vcb);        // A locked volume frees nothing
@@ -275,7 +275,7 @@ RfsdPnpRemove (
         ExAcquireResourceExclusiveLite(
             &Vcb->MainResource,  TRUE );
 
-        Status = RfsdLockVcb(Vcb, IrpContext->FileObject);
+        Status = RfsdLockVcb(Vcb, IrpContext->FileObject, TRUE);
 
         ExReleaseResourceForThreadLite(
             &Vcb->MainResource,
@@ -355,7 +355,7 @@ RfsdPnpSurpriseRemove (
         ExAcquireResourceExclusiveLite(
             &Vcb->MainResource,  TRUE );
 
-        Status = RfsdLockVcb(Vcb, IrpContext->FileObject);
+        Status = RfsdLockVcb(Vcb, IrpContext->FileObject, TRUE);
 
         ExReleaseResourceForThreadLite(
             &Vcb->MainResource,

@@ -670,8 +670,11 @@ RfsdTakeLoss (IN PRFSD_FCB Fcb)
     return Status;
 }
 
-/* For a flush whose result no program waits for.  Same locks as RfsdFlushFile. */
-VOID
+/*
+ * For a flush whose result no program waits for.  Same locks as RfsdFlushFile.  After a failure the cache holds the
+ * only copy: unless the disk is gone, the caller must keep it, and Windows tries again later.
+ */
+NTSTATUS
 RfsdFlushContents (IN PRFSD_FCB Fcb)
 {
     IO_STATUS_BLOCK IoStatus;
@@ -681,9 +684,13 @@ RfsdFlushContents (IN PRFSD_FCB Fcb)
 
     CcFlushCache(&Fcb->SectionObject, NULL, 0, &IoStatus);
     Lost = RfsdTakeLoss(Fcb);
-    if ((!NT_SUCCESS(IoStatus.Status) || !NT_SUCCESS(Lost)) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+    if (IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+        return STATUS_SUCCESS;
+    }
+    if (!NT_SUCCESS(IoStatus.Status) || !NT_SUCCESS(Lost)) {
         RfsdTellLoss(Fcb->Vcb, Fcb);
     }
+    return IoStatus.Status;         // What is already lost is no reason to keep the rest
 }
 
 /* The plug and play object of the volume, referenced, or NULL: a LUKS volume has none. */
@@ -1887,8 +1894,7 @@ Again:
         // Closed, but its cache is still there.  Dropping it can close it for good.
         Other->ReferenceCount++;
         ExAcquireResourceExclusiveLite(&Other->MainResource, TRUE);
-        RfsdFlushContents(Other);
-        Purged = RfsdPurgeCache(Other);
+        Purged = NT_SUCCESS(RfsdFlushContents(Other)) && RfsdPurgeCache(Other);
         ExReleaseResourceLite(&Other->MainResource);
         Other->ReferenceCount--;
 
@@ -2058,10 +2064,15 @@ RfsdFindReplaced (
         // Its other names, if any, keep the contents
         Fcb->ReferenceCount++;
         ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
-        RfsdFlushContents(Fcb);
-        RfsdPurgeCache(Fcb);
+        Status = RfsdFlushContents(Fcb);
+        if (NT_SUCCESS(Status)) {
+            RfsdPurgeCache(Fcb);
+        }
         ExReleaseResourceLite(&Fcb->MainResource);
         Fcb->ReferenceCount--;
+        if (!NT_SUCCESS(Status)) {
+            return Status;
+        }
     }
     return STATUS_SUCCESS;
 }

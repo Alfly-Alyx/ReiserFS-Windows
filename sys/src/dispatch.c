@@ -22,6 +22,10 @@ extern PRFSD_GLOBAL RfsdGlobal;
 #pragma alloc_text(PAGE, RfsdQueueRequest)
 #pragma alloc_text(PAGE, RfsdDeQueueRequest)
 #pragma alloc_text(PAGE, RfsdDispatchRequest)
+#pragma alloc_text(PAGE, RfsdFailDismounted)
+#if RFSD_JOURNAL_WRITE
+#pragma alloc_text(PAGE, RfsdIsAnotherVolume)
+#endif
 #pragma alloc_text(PAGE, RfsdBuildRequest)
 #endif
 
@@ -94,7 +98,7 @@ RfsdDeQueueRequest (IN PVOID Context)
 
 __drv_mustHoldCriticalRegion
 static NTSTATUS
-RfsdFailDismounted (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_VCB Vcb)
+RfsdFailDismounted (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_VCB Vcb, IN NTSTATUS Status)
 {
     BOOLEAN bFree = FALSE;
 
@@ -116,14 +120,41 @@ RfsdFailDismounted (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_VCB Vcb)
             ExGetCurrentResourceThread() );
     }
 
-    RfsdCompleteIrpContext(IrpContext, STATUS_VOLUME_DISMOUNTED);
+    RfsdCompleteIrpContext(IrpContext, Status);
 
     if (bFree) {
         RfsdFreeVcb(Vcb);
     }
 
-    return STATUS_VOLUME_DISMOUNTED;
+    return Status;
 }
+
+#if RFSD_JOURNAL_WRITE
+/*
+ * The card can have been replaced while nothing was read: the names in memory would be shown as those of the new one.
+ * TRUE: the volume is no longer this one, and Windows must send the request to the new one.  The caller holds nothing.
+ */
+__drv_mustHoldCriticalRegion
+static BOOLEAN
+RfsdIsAnotherVolume (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_VCB Vcb)
+{
+    PDEVICE_OBJECT Device = Vcb->Vpb->RealDevice;
+
+    PAGED_CODE();
+
+    if (!IsMounted(Vcb) || FlagOn(Vcb->Flags, VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING) || !RfsdIsMediaReplaced(Vcb)) {
+        return FALSE;
+    }
+#pragma prefast( suppress: 28175, "allowed in file system drivers" )
+    if (Device->Vpb == Vcb->Vpb) {
+        SetFlag(Vcb->TargetDeviceObject->Flags, DO_VERIFY_VOLUME);      // For RfsdVerifyVolume
+        (VOID) IoVerifyVolume(Device, FALSE);
+    }
+#pragma prefast( suppress: 28175, "allowed in file system drivers" )
+    return IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING) && Device->Vpb != Vcb->Vpb &&
+           IoGetCurrentIrpStackLocation(IrpContext->Irp)->FileObject->RelatedFileObject == NULL;
+}
+#endif
 
 __drv_mustHoldCriticalRegion
 NTSTATUS
@@ -147,6 +178,13 @@ RfsdDispatchRequest (IN PRFSD_IRP_CONTEXT IrpContext)
 
         Vcb = (PRFSD_VCB) IrpContext->DeviceObject->DeviceExtension;
 
+#if RFSD_JOURNAL_WRITE
+        if (IrpContext->MajorFunction == IRP_MJ_CREATE && RfsdIsAnotherVolume(IrpContext, Vcb)) {
+            IrpContext->Irp->IoStatus.Information = IO_REMOUNT;
+            return RfsdFailDismounted(IrpContext, Vcb, STATUS_REPARSE);
+        }
+#endif
+
         if (IsFlagOn(Vcb->Flags, VCB_DISMOUNT_PENDING)) {
 
             switch (IrpContext->MajorFunction) {
@@ -159,7 +197,7 @@ RfsdDispatchRequest (IN PRFSD_IRP_CONTEXT IrpContext)
                 case IRP_MJ_SET_VOLUME_INFORMATION:
                 case IRP_MJ_DIRECTORY_CONTROL:
                 case IRP_MJ_LOCK_CONTROL:
-                    return RfsdFailDismounted(IrpContext, Vcb);
+                    return RfsdFailDismounted(IrpContext, Vcb, STATUS_VOLUME_DISMOUNTED);
             }
         }
     }

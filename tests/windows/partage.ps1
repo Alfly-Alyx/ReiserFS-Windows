@@ -48,7 +48,7 @@ public static class Partage {
   // l'ecriture. Pendant ce temps, d'autres creent et suppriment des dossiers. Personne ne doit rester fige
   public static string Lache(string ici) { string s = ""; int tours = 0, autres = 0; bool fin = false; var v = new object(); var fils = new Thread[8]; for (int i = 0; i < 8; i++) { int g = i; fils[i] = new Thread(() => { try { IntPtr p = VirtualAlloc(IntPtr.Zero, (IntPtr)65536, 0x3000, 4); for (int k = 0; !fin; k++) {
         if (g >= 4) { string q = ici + "u" + g + "_" + k % 20; Directory.CreateDirectory(q); Directory.Delete(q); Interlocked.Increment(ref autres); continue; }
-        string n = ici + "l" + g + "_" + k % 5; var b = Octets(g * 1000 + k, 65536 * (1 + k % 3)); File.WriteAllBytes(n, b); int f; var o = new NativeOverlapped(); Marshal.Copy(b, 100, p, 65536); Array.Copy(b, 100, b, 0, 65536);
+        string n = ici + "l" + g + "_" + k % 5; var b = Octets(g * 1000 + k, 65536 * (1 + k % 3) + 100); File.WriteAllBytes(n, b); int f; var o = new NativeOverlapped(); Marshal.Copy(b, 100, p, 65536); Array.Copy(b, 100, b, 0, 65536);
         using (var h = CreateFileW(n, 0xC0000000, 3, IntPtr.Zero, 3, 0x20000000, IntPtr.Zero)) if (h.IsInvalid || !WriteFile(h, p, 65536, out f, ref o)) throw new Exception("erreur " + Marshal.GetLastWin32Error());
         string e = Relit(n, b); if (e != "") throw new Exception(e); Interlocked.Increment(ref tours); } } catch (Exception x) { lock (v) s += x.Message + " ; "; } }); fils[i].IsBackground = true; fils[i].Start(); }
     Thread.Sleep(30000); fin = true; int figes = 0; foreach (var f in fils) if (!f.Join(figes == 0 ? 60000 : 100)) figes++; Dit = tours + " ecritures, " + autres + " dossiers"; return s + (figes > 0 ? figes + " programmes figes" : ""); }
