@@ -1212,8 +1212,11 @@ RfsdLuksOpenLower (IN PLUKS_ENTRY Entry)
     Entry->Lower = IoGetAttachedDevice(Entry->Lower);
     if (Entry->Removable) {
         Size = sizeof(Entry->MediaCount);
-        Entry->MediaKnown = NT_SUCCESS(RfsdDiskIoControl(Entry->Lower, IOCTL_DISK_CHECK_VERIFY, NULL, 0, &Entry->MediaCount, &Size)) &&
-                            Size == sizeof(Entry->MediaCount);
+        Status = RfsdAskDisk(Entry->Lower, IOCTL_DISK_CHECK_VERIFY, &Entry->MediaCount, &Size);
+        if (RfsdIsMemoryShort(Status)) {
+            return Status;                              // Another card would not be noticed
+        }
+        Entry->MediaKnown = NT_SUCCESS(Status) && Size == sizeof(Entry->MediaCount);
     }
 
     if (Entry->InLvm) {

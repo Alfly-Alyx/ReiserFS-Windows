@@ -627,6 +627,7 @@ typedef struct _RFSD_VCB {
     ULONG                       LoggedCount;
     ULONG                       LoggedLength;           // What they take in the journal
     BOOLEAN                     LoggedIdle;             // Nothing was added for a while
+    BOOLEAN                     Unwritten;              // Became read-only, and contents of files could not be written
     BOOLEAN                     GroupFailed;            // The disk refused them: nothing more is written
     BOOLEAN                     DataWritten;            // Contents of files since the last flush of the disk
     BOOLEAN                     CommitSent;             // The disk may still have the last commit block in its cache
@@ -1120,6 +1121,21 @@ RfsdFlushDisk(IN PRFSD_VCB Vcb);
 
 #endif // RFSD_JOURNAL_WRITE
 
+// Then a question to the disk has no answer yet: neither yes nor no
+#define RfsdIsMemoryShort(Status)   ((Status) == STATUS_INSUFFICIENT_RESOURCES || (Status) == STATUS_NO_MEMORY)
+
+#define RFSD_ASK_TRIES  20
+
+BOOLEAN
+RfsdAskAgain (IN NTSTATUS Status, IN OUT PULONG Try);
+
+NTSTATUS
+RfsdAskDisk (
+        IN PDEVICE_OBJECT   DeviceObject,
+        IN ULONG            IoctlCode,
+        OUT PVOID           Answer OPTIONAL,
+        IN OUT PULONG       Size OPTIONAL );
+
 NTSTATUS 
 RfsdDiskIoControl (
         IN PDEVICE_OBJECT   DeviceOjbect,
@@ -1501,8 +1517,9 @@ RfsdBelongsToOther(
 
 PRFSD_SUPER_BLOCK
 RfsdLoadSuper(
-        IN PRFSD_VCB Vcb,
-        IN BOOLEAN   bVerify
+        IN PRFSD_VCB  Vcb,
+        IN BOOLEAN    bVerify,
+        OUT PNTSTATUS Answer
         );
 
 BOOLEAN
@@ -2361,7 +2378,7 @@ NTSTATUS
 RfsdWaitForDisk (
         IN PRFSD_VCB                Vcb);
 
-BOOLEAN
+NTSTATUS
 RfsdIsSameDisk (
         IN PRFSD_VCB                Vcb);
 

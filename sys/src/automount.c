@@ -225,41 +225,53 @@ RfsdReadAt (IN PDEVICE_OBJECT Volume, IN LONGLONG Position, IN PVOID Buffer)
     LARGE_INTEGER   Offset;
     NTSTATUS        Status;
     PIRP            Irp;
+    ULONG           Try = 0;
 
     PAGED_CODE();
 
-    KeInitializeEvent(&Event, NotificationEvent, FALSE);
     Offset.QuadPart = Position;
-    IoStatus.Information = 0;
+    do {
+        KeInitializeEvent(&Event, NotificationEvent, FALSE);
+        IoStatus.Information = 0;
+        Status = STATUS_INSUFFICIENT_RESOURCES;
 
-    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_READ, Volume, Buffer, AUTOMOUNT_READ_SIZE, &Offset, &Event, &IoStatus);
-    if (!Irp) {
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-    SetFlag(IoGetNextIrpStackLocation(Irp)->Flags, SL_OVERRIDE_VERIFY_VOLUME);
-
-    Status = IoCallDriver(Volume, Irp);
-    if (Status == STATUS_PENDING) {
-        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
-        Status = IoStatus.Status;
-    }
+        Irp = IoBuildSynchronousFsdRequest(IRP_MJ_READ, Volume, Buffer, AUTOMOUNT_READ_SIZE, &Offset, &Event, &IoStatus);
+        if (Irp) {
+            SetFlag(IoGetNextIrpStackLocation(Irp)->Flags, SL_OVERRIDE_VERIFY_VOLUME);
+            Status = IoCallDriver(Volume, Irp);
+            if (Status == STATUS_PENDING) {
+                KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+                Status = IoStatus.Status;
+            }
+        }
+    } while (RfsdAskAgain(Status, &Try));
     return NT_SUCCESS(Status) && IoStatus.Information < AUTOMOUNT_READ_SIZE ? STATUS_END_OF_FILE : Status;
 }
 
+typedef struct { PDEVICE_OBJECT Disk; LONGLONG Start; BOOLEAN Short; } RFSD_PART;
+
 static int
-RfsdReadOther (void *Context, unsigned __int64 Offset, unsigned char *Page)
+RfsdReadPart (void *Context, unsigned __int64 Offset, unsigned char *Page)
 {
+    RFSD_PART   *Part = Context;
+    NTSTATUS    Status;
+
     PAGED_CODE();
 
-    return NT_SUCCESS(RfsdReadAt((PDEVICE_OBJECT) Context, (LONGLONG) Offset, Page));
+    Status = RfsdReadAt(Part->Disk, Part->Start + (LONGLONG) Offset, Page);
+    Part->Short |= RfsdIsMemoryShort(Status);
+    return NT_SUCCESS(Status);
 }
 
+/* As RfsdHoldsOther, or -2 when memory was missing: ask again later. */
 int
 RfsdBelongsToOther (IN PDEVICE_OBJECT Volume)
 {
     GET_LENGTH_INFORMATION  Length = { 0 };
     ULONG                   Size = sizeof(Length);
+    RFSD_PART               Part = { Volume };
     PUCHAR                  Page;
+    NTSTATUS                Status;
     int                     Other;
 
     C_ASSERT(AUTOMOUNT_READ_SIZE == RFSD_OTHER_PAGE);
@@ -268,29 +280,19 @@ RfsdBelongsToOther (IN PDEVICE_OBJECT Volume)
 
     Page = ExAllocatePoolWithTag(NonPagedPool, RFSD_OTHER_PAGE, RFSD_POOL_TAG);
     if (!Page) {
-        return -1;
+        return -2;
     }
-    if (!NT_SUCCESS(RfsdDiskIoControl(Volume, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &Length, &Size))) {
+    Status = RfsdAskDisk(Volume, IOCTL_DISK_GET_LENGTH_INFO, &Length, &Size);
+    if (!NT_SUCCESS(Status)) {
         Length.Length.QuadPart = 0;
+        Part.Short = RfsdIsMemoryShort(Status);
     }
-    Other = RfsdHoldsOther(RfsdReadOther, Volume, (ULONGLONG) Length.Length.QuadPart, Page);
+    Other = RfsdHoldsOther(RfsdReadPart, &Part, (ULONGLONG) Length.Length.QuadPart, Page);
     if (Other == 0 && Length.Length.QuadPart == 0) {
         Other = -1;                                 // The end, where some RAID arrays have their mark, was not seen
     }
     ExFreePool(Page);
-    return Other;
-}
-
-typedef struct { PDEVICE_OBJECT Disk; LONGLONG Start; } RFSD_PART;
-
-static int
-RfsdReadPart (void *Context, unsigned __int64 Offset, unsigned char *Page)
-{
-    RFSD_PART *Part = Context;
-
-    PAGED_CODE();
-
-    return NT_SUCCESS(RfsdReadAt(Part->Disk, Part->Start + (LONGLONG) Offset, Page));
+    return Other <= 0 && Part.Short ? -2 : Other;
 }
 
 /*
@@ -305,21 +307,31 @@ RfsdReadFveAreas (IN PRFSD_VCB Vcb, IN PUCHAR Page, OUT RFSD_FVE_AREA *Areas)
     WCHAR           Text[48];
     UNICODE_STRING  Name;
     PFILE_OBJECT    File;
-    ULONG           Size = sizeof(Disks);
+    ULONG           Size = sizeof(Disks), Try = 0;
+    NTSTATUS        Status;
     int             Count;
 
     PAGED_CODE();
 
     // Without a known disk below, as with VeraCrypt, this is not BitLocker
-    if (!NT_SUCCESS(RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &Disks, &Size)) ||
-        Disks.E.NumberOfDiskExtents == 0) {
+    Status = RfsdAskDisk(Vcb->TargetDeviceObject, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &Disks, &Size);
+    if (RfsdIsMemoryShort(Status)) {
+        return -1;
+    }
+    if (!NT_SUCCESS(Status) || Disks.E.NumberOfDiskExtents == 0) {
         return 0;
     }
     if (!NT_SUCCESS(RtlStringCbPrintfW(Text, sizeof(Text), L"\\GLOBAL??\\PhysicalDrive%lu", Disks.E.Extents[0].DiskNumber))) {
         return -1;
     }
     RtlInitUnicodeString(&Name, Text);
-    if (!NT_SUCCESS(IoGetDeviceObjectPointer(&Name, FILE_READ_ATTRIBUTES, &File, &Part.Disk))) {
+    do {
+        Status = IoGetDeviceObjectPointer(&Name, FILE_READ_ATTRIBUTES, &File, &Part.Disk);
+    } while (RfsdAskAgain(Status, &Try));
+    if (RfsdIsMemoryShort(Status)) {
+        return -1;
+    }
+    if (!NT_SUCCESS(Status)) {
         return 0;                                   // A volume without a disk of its own
     }
     Part.Start = Disks.E.Extents[0].StartingOffset.QuadPart;
@@ -418,7 +430,7 @@ RfsdFveRoomIsEncrypted (IN PRFSD_VCB Vcb, IN ULONGLONG From, IN ULONGLONG To, OU
     if (To <= From || !RfsdFveAllows(Vcb, From * RFSD_OTHER_PAGE)) {
         return STATUS_NOT_SUPPORTED;
     }
-    Status = RfsdDiskIoControl(Vcb->TargetDeviceObject, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &Extents, &Size);
+    Status = RfsdAskDisk(Vcb->TargetDeviceObject, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, &Extents, &Size);
     if (!NT_SUCCESS(Status) || Extents.NumberOfDiskExtents != 1) {
         return NT_SUCCESS(Status) ? STATUS_NOT_SUPPORTED : Status;
     }
@@ -463,6 +475,7 @@ RfsdFveRoomIsEncrypted (IN PRFSD_VCB Vcb, IN ULONGLONG From, IN ULONGLONG To, OU
         }
         FsRtlEnterFileSystem();
         ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
+        ExAcquireResourceExclusiveLite(&Vcb->TreeResource, TRUE);   // The volume cannot grow over this block meanwhile
         if (!IsMounted(Vcb) || FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED | VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING)) {
             Status = STATUS_MEDIA_WRITE_PROTECTED;
         } else if (At < (ULONGLONG) Vcb->SuperBlock->s_blocks_count * Vcb->BlockSize) {
@@ -470,6 +483,7 @@ RfsdFveRoomIsEncrypted (IN PRFSD_VCB Vcb, IN ULONGLONG From, IN ULONGLONG To, OU
         } else {
             Status = RfsdWriteDisk(Vcb, At, RFSD_OTHER_PAGE, Page);
         }
+        ExReleaseResourceLite(&Vcb->TreeResource);
         ExReleaseResourceLite(&Vcb->MainResource);
         FsRtlExitFileSystem();
     }
@@ -554,6 +568,7 @@ RfsdProbeVolume (IN PDEVICE_OBJECT Volume)
 {
     NTSTATUS        Status;
     PVOID           Buffer;
+    int             Other;
 
     PAGED_CODE();
 
@@ -566,9 +581,13 @@ RfsdProbeVolume (IN PDEVICE_OBJECT Volume)
 
     if (Status == STATUS_END_OF_FILE || Status == STATUS_INVALID_PARAMETER) {
         Status = STATUS_UNRECOGNIZED_VOLUME;        // Too small to hold a super block
-    } else if (NT_SUCCESS(Status) &&
-               (!SuperblockContainsMagicKey((PRFSD_SUPER_BLOCK) Buffer) || RfsdBelongsToOther(Volume) > 0)) {
+    } else if (NT_SUCCESS(Status) && !SuperblockContainsMagicKey((PRFSD_SUPER_BLOCK) Buffer)) {
         Status = STATUS_UNRECOGNIZED_VOLUME;
+    } else if (NT_SUCCESS(Status)) {
+        Other = RfsdBelongsToOther(Volume);
+        if (Other != 0 && Other != -1) {
+            Status = Other == -2 ? STATUS_INSUFFICIENT_RESOURCES : STATUS_UNRECOGNIZED_VOLUME;
+        }
     }
 
     ExFreePool(Buffer);

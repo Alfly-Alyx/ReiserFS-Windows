@@ -224,17 +224,17 @@ RfsdCheckDisk (IN PRFSD_VCB Vcb)
 }
 
 /* Windows asks whether the volume is still the one that is mounted.  The caller holds Vcb->MainResource exclusively. */
-BOOLEAN
+NTSTATUS
 RfsdIsSameDisk (IN PRFSD_VCB Vcb)
 {
-    BOOLEAN Same;
+    NTSTATUS Status;
 
     PAGED_CODE();
 
     ExAcquireResourceExclusiveLite(&Vcb->TreeResource, TRUE);
-    Same = Vcb->JournalReady && Vcb->DiskKnown && NT_SUCCESS(RfsdCompareDisk(Vcb));
+    Status = Vcb->JournalReady && Vcb->DiskKnown ? RfsdCompareDisk(Vcb) : STATUS_WRONG_VOLUME;
     ExReleaseResourceLite(&Vcb->TreeResource);
-    return Same;
+    return Status;
 }
 
 /*
@@ -1576,7 +1576,10 @@ RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction)
     Transaction->Released = 0;
 
     if (Vcb->GroupReleased > 0 && Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + Vcb->ShrinkLost + RFSD_FEW_BLOCKS) {
-        return RfsdCommitGroup(Vcb, TRUE);
+        Status = RfsdCommitGroup(Vcb, TRUE);
+
+        // The change is made: without memory the group only waits, and this is not a refusal
+        return Status == STATUS_INSUFFICIENT_RESOURCES ? STATUS_SUCCESS : Status;
     }
     return STATUS_SUCCESS;
 }

@@ -19,12 +19,17 @@ function Cle { Unlock-BitLocker $x -RecoveryPassword $cle -ErrorAction Continue 
 function Relu($quoi) { $c = "$([Proto]::Relit($r))$([Place]::Relit("${r}place"))"; Verifie "$quoi : fichiers et place ajoutee identiques" ($c -eq '') $c }
 foreach ($genre in 'place utilisee', 'tout chiffre') {
     $d = "$t\pendant.vhdx"; Dismount-DiskImage $d -ErrorAction SilentlyContinue | Out-Null; Remove-Item $d -ErrorAction SilentlyContinue
-    $null = Diskpart "create vdisk file=$d maximum=1700 type=expandable", 'attach vdisk', 'create partition primary size=400', 'format fs=ntfs quick', 'assign letter=V'
+    $null = Diskpart "create vdisk file=$d maximum=1800 type=expandable", 'attach vdisk', 'create partition primary size=400', 'format fs=ntfs quick', 'assign letter=V'
     Enable-BitLocker $x -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly:($genre -ne 'tout chiffre') -ErrorAction Continue | Out-Null
     $cle = (Add-BitLockerKeyProtector $x -RecoveryPasswordProtector -WarningAction SilentlyContinue).KeyProtector | Where-Object RecoveryPassword | Select-Object -First 1 -ExpandProperty RecoveryPassword
     for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ("$($s.VolumeStatus)" -like 'FullyEncrypted*' -and "$($s.ProtectionStatus)" -eq 'On') { break }; Start-Sleep 2 }
     Verifie "$genre : chiffre" ("$($s.VolumeStatus)" -like 'FullyEncrypted*' -and $cle); Zones $d; $dn = $numero; $pn = (Get-Partition -DriveLetter V).PartitionNumber
     $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Attend; Note "[$genre] $([Proto]::Remplit($r, 60, 30))"; $null = Demandes 'avant'; $mo = 400
+    # Plusieurs agrandissements de suite, sans attendre entre eux, pendant des ecritures
+    [Proto]::Travaille($r); foreach ($k in 1..5) { Dit (Diskpart 'select volume V', 'extend size=24'); $mo += 24; Note "           agrandissement $k : ReiserFS $([Proto]::Volume($x)) Mo" }; Attends $mo; $e = [Proto]::Cesse($r)
+    Verifie "$genre, cinq agrandissements de suite, pendant des ecritures" ($e -eq '') $e; Demandes 'de suite'; $q = "$genre, cinq de suite"; $n = [Place]::Remplit("${r}place"); Tout $q $mo; Relu $q
+    $z = Get-Partition -DiskNumber $dn -PartitionNumber $pn; $c = [Clair]::Cherche($dn, $z.Offset, $z.Size); Verifie "$q : rien en clair sur le disque ($n Mo ecrits)" ($n -gt 50 -and $c -like '0 blocs en clair, 0 textes*') $c
+    $k = Ferme; $k = "$k $(Cle)"; Verifie "$q : rouvert avec la cle de recuperation" ($k -eq '0 0') $k; Relu "$q, cle de recuperation"; $c = Fsck; Verifie "$q, rouvert : reiserfsck" ($c -eq '') $c; [IO.File]::Delete("${r}place")
     foreach ($ms in 0, 1000, 2500) {
         $q = "$genre, disque parti $ms ms apres"; Note "           avant : $(Etat2)"
         Dit (Diskpart 'select volume V', 'extend size=300'); Start-Sleep -Milliseconds $ms; $mo += 300; Dismount-DiskImage $d | Out-Null

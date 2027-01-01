@@ -206,7 +206,7 @@ RfsdEndChange (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
         if (!CommitThread) {
             NTSTATUS SyncStatus = RfsdSyncVolume(Vcb);
 
-            if (NT_SUCCESS(Status)) {
+            if (NT_SUCCESS(Status) && !RfsdIsMemoryShort(SyncStatus)) {      // Then it only waits
                 Status = SyncStatus;
             }
         } else if (!KeReadStateEvent(&CommitWake)) {
@@ -984,6 +984,7 @@ RfsdSuspendWriting (IN PRFSD_VCB Vcb, IN BOOLEAN ForGood)
 
         // A program can still be writing: once its file is flushed, nothing more may wait
         Vcb->NoAhead = TRUE;
+        Vcb->Unwritten = FALSE;
         RfsdFlushFiles(Vcb, FALSE);
 
         InterlockedOr((LONG *) &Vcb->Flags, VCB_READ_ONLY);
@@ -3091,24 +3092,28 @@ RfsdToolShrink (IN PRFSD_VCB Vcb, IN PIRP Irp)
 static VOID
 RfsdGrowUnderFve (IN PRFSD_VCB Vcb)
 {
+    ULONG       Blocks = Vcb->FveGrowBlocks;
     ULONGLONG   To = Vcb->FveGrowTo;
     BOOLEAN     Encrypted = FALSE;
     NTSTATUS    Status;
 
     PAGED_CODE();
 
-    if (!To) {
+    if (!To || (ULONGLONG) Blocks * Vcb->BlockSize > To) {  // Being replaced by a larger one
         return;
     }
     Status = RfsdFveRoomIsEncrypted(Vcb, (ULONGLONG) Vcb->SuperBlock->s_blocks_count * Vcb->BlockSize, To, &Encrypted);
-    if (NT_SUCCESS(Status) && !Encrypted) {
-        return;
+    if ((NT_SUCCESS(Status) && !Encrypted) || RfsdIsMemoryShort(Status) || Status == STATUS_DEVICE_BUSY) {
+        return;                                             // Asked again in a second
     }
     if (InterlockedCompareExchange64((LONGLONG *) &Vcb->FveGrowTo, 0, (LONGLONG) To) != (LONGLONG) To) {
         return;                                             // Larger again in the meantime
     }
     if (Encrypted) {
-        Status = RfsdResizeToEnd(Vcb, Vcb->FveGrowBlocks, NULL);
+        Status = Blocks > Vcb->SuperBlock->s_blocks_count ? RfsdResizeToEnd(Vcb, Blocks, NULL) : STATUS_SUCCESS;
+        if (RfsdIsMemoryShort(Status)) {
+            InterlockedCompareExchange64((LONGLONG *) &Vcb->FveGrowTo, (LONGLONG) To, 0);
+        }
     }
     EtudeDit("agrandi apres attente", Vcb->SuperBlock->s_blocks_count, Status);
 }
@@ -3122,6 +3127,7 @@ RfsdToolExtend (IN PRFSD_VCB Vcb, IN PIRP Irp)
     ULONG                   Size = sizeof(Length);
     ULONGLONG               Blocks;
     BOOLEAN                 Encrypted;
+    ULONG                   Try = 0;
     NTSTATUS                Status;
 
     PAGED_CODE();
@@ -3145,8 +3151,10 @@ RfsdToolExtend (IN PRFSD_VCB Vcb, IN PIRP Irp)
             Status = STATUS_INVALID_PARAMETER;
         }
         if (NT_SUCCESS(Status)) {                           // Writes the known text
-            Status = RfsdFveRoomIsEncrypted(Vcb, (ULONGLONG) Vcb->SuperBlock->s_blocks_count * Vcb->BlockSize,
-                                            (ULONGLONG) Length.Length.QuadPart, &Encrypted);
+            do {                                            // Busy: the volume has just taken the room added before
+                Status = RfsdFveRoomIsEncrypted(Vcb, (ULONGLONG) Vcb->SuperBlock->s_blocks_count * Vcb->BlockSize,
+                                                (ULONGLONG) Length.Length.QuadPart, &Encrypted);
+            } while (Status == STATUS_DEVICE_BUSY && ++Try < 10);
         }
         if (NT_SUCCESS(Status)) {
             Vcb->FveGrowBlocks = (ULONG) Blocks;

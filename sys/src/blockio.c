@@ -56,6 +56,8 @@ RfsdMediaEjectControlCompletion (
 #pragma alloc_text(PAGE, RfsdReadSync)
 #pragma alloc_text(PAGE, RfsdReadDisk)
 #pragma alloc_text(PAGE, RfsdDiskIoControl)
+#pragma alloc_text(PAGE, RfsdAskAgain)
+#pragma alloc_text(PAGE, RfsdAskDisk)
 #if RFSD_JOURNAL_WRITE
 #pragma alloc_text(PAGE, RfsdWriteDisk)
 #pragma alloc_text(PAGE, RfsdPrepareReserve)
@@ -837,6 +839,45 @@ RfsdDiskIoControl (
         *OutputBufferSize = (ULONG) IoStatus.Information;
     }
     
+    return Status;
+}
+
+/* A question to the disk failed: TRUE, after a short wait, when it was only for lack of memory.  One second at most. */
+BOOLEAN
+RfsdAskAgain (IN NTSTATUS Status, IN OUT PULONG Try)
+{
+    LARGE_INTEGER Delay;
+
+    PAGED_CODE();
+
+    if (!RfsdIsMemoryShort(Status) || ++*Try > RFSD_ASK_TRIES) {
+        return FALSE;
+    }
+    Delay.QuadPart = -50 * 1000 * 10;
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    return TRUE;
+}
+
+/* For a question whose lack of answer must not be taken for a "no". */
+NTSTATUS
+RfsdAskDisk (
+    IN PDEVICE_OBJECT   DeviceObject,
+    IN ULONG            IoctlCode,
+    OUT PVOID           Answer OPTIONAL,
+    IN OUT PULONG       Size OPTIONAL
+    )
+{
+    ULONG       Room = Size ? *Size : 0, Try = 0;
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    do {
+        if (Size) {
+            *Size = Room;
+        }
+        Status = RfsdDiskIoControl(DeviceObject, IoctlCode, NULL, 0, Answer, Size);
+    } while (RfsdAskAgain(Status, &Try));
     return Status;
 }
 

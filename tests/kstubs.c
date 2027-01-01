@@ -179,7 +179,7 @@ static long done(long Status)
     if (Status == (long) 0xC0000102) Damage++;      /* STATUS_FILE_CORRUPT_ERROR, comme RfsdEndChange */
     long Sync = Grouped == 2 ? RfsdSendVolume(&TestVcb) : Grouped ? 0 : k_sync();
     k_sleep();
-    return Status < 0 ? Status : Sync < 0 ? Sync : Status;
+    return Status < 0 ? Status : Sync < 0 && Sync != STATUS_INSUFFICIENT_RESOURCES ? Sync : Status;    /* Sans memoire, c'est fait et cela attend */
 }
 
 /* Le bloc tel que les operations groupees l'ont laisse, ou NULL s'il est sur le disque */
@@ -262,7 +262,7 @@ void k_trim_freed(int On) { TestVcb.TrimFreed = (BOOLEAN) On; }
 
 int k_mount(void)
 {
-    static int Ready = 0;
+    static int Ready = 0; NTSTATUS Status;
     if (!Ready++) { RfsdInitializeTrims(); }
     TestVcb.JournalReady = TestVcb.GroupFailed = FALSE;
     TestVcb.ChangeCount = (ULONG) MediaCount;
@@ -275,7 +275,7 @@ int k_mount(void)
     if (TestVcb.SuperBlock)
         ExFreePool(TestVcb.SuperBlock);
     host_left();            /* Demonte : tout doit etre rendu, meme apres un refus du disque */
-    TestVcb.SuperBlock = RfsdLoadSuper(&TestVcb, FALSE);
+    TestVcb.SuperBlock = RfsdLoadSuper(&TestVcb, FALSE, &Status);
     if (!TestVcb.SuperBlock || !SuperblockContainsMagicKey(TestVcb.SuperBlock))
         return 0;
     TestVcb.BlockSize = TestVcb.SuperBlock->s_blocksize;

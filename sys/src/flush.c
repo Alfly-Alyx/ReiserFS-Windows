@@ -68,6 +68,7 @@ RfsdFlushInList (IN PRFSD_VCB Vcb, IN PRFSD_FCB Fcb, IN BOOLEAN Tell, OUT PLIST_
 #if RFSD_JOURNAL_WRITE
     if (Tell && !NT_SUCCESS(Status) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
         RfsdTellLoss(Vcb, Fcb);         // Many callers have nobody to tell
+        Vcb->Unwritten = TRUE;          // For RfsdFlush, if the volume becomes read-only
     }
 #endif
     ExReleaseResourceLite(&Fcb->MainResource);
@@ -235,7 +236,7 @@ RfsdFlush (IN PRFSD_IRP_CONTEXT IrpContext)
         if ( IsFlagOn(Vcb->Flags, VCB_READ_ONLY) ||
              IsFlagOn(Vcb->Flags, VCB_WRITE_PROTECTED)) {
             // After a failure, what was written before is not all on the disk
-            Status = Vcb->GroupFailed ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
+            Status = Vcb->GroupFailed || Vcb->Unwritten ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
             __leave;
         }
 

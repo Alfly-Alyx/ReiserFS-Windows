@@ -77,7 +77,8 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 PRFSD_SUPER_BLOCK
 RfsdLoadSuper(IN PRFSD_VCB      Vcb,
-              IN BOOLEAN        bVerify )
+              IN BOOLEAN        bVerify,
+              OUT PNTSTATUS     Answer )
 {
     NTSTATUS          Status;
     PRFSD_SUPER_BLOCK RfsdSb = NULL;
@@ -87,6 +88,7 @@ RfsdLoadSuper(IN PRFSD_VCB      Vcb,
     RfsdSb = (PRFSD_SUPER_BLOCK) ExAllocatePoolWithTag(PagedPool, 
                                                  SUPER_BLOCK_SIZE, RFSD_POOL_TAG);
     if (!RfsdSb) {
+        *Answer = STATUS_INSUFFICIENT_RESOURCES;
         return NULL;
     }
 
@@ -96,6 +98,7 @@ RfsdLoadSuper(IN PRFSD_VCB      Vcb,
                 SUPER_BLOCK_SIZE,
                 (PVOID) RfsdSb,
                 bVerify );
+    *Answer = Status;
 
     if (!NT_SUCCESS(Status)) {
 
