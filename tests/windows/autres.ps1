@@ -66,11 +66,14 @@ foreach ($c in @(-8, 'reduite'), @(64, 'agrandie')) {
 . "$here\fenetre.ps1"
 
 # Une partition de type Linux, que Windows cache, formatee en ReiserFS : une lettre au rebranchement, comme NTFS, et le meme type
+Add-Type -TypeDefinition 'using System.Runtime.InteropServices; using System.Text; public static class Nom { [DllImport("kernel32", CharSet=CharSet.Unicode)] static extern uint QueryDosDeviceW(string n, StringBuilder b, int c); public static string Cible(string n) { var b = new StringBuilder(1000); return QueryDosDeviceW(n, b, 1000) == 0 ? "" : b.ToString(); } }'
 [IO.File]::WriteAllBytes("$t\nu.img", (New-Object byte[] (64MB)))
 foreach ($style in 'gpt', 'mbr') {
     $d = Attache "$t\nu.img" @($style); Start-Sleep 3; $p = Partition1 $d; $type = "$($p.GptType)$($p.MbrType)"
     Verifie "$style Linux vide : pas de lettre" (-not [int]$p.DriveLetter) "$($p.DriveLetter)"
-    $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', "\\.\Harddisk$($p.DiskNumber)Partition$($p.PartitionNumber)"); Verifie "$style Linux : formate" ($LASTEXITCODE -eq 0) $o
+    # Le programme veut le nom du volume, pas celui de la partition
+    $nom = [Nom]::Cible("Harddisk$($p.DiskNumber)Partition$($p.PartitionNumber)"); Note "         $nom"
+    $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $nom); Verifie "$style Linux : formate" ($LASTEXITCODE -eq 0) $o
     Note "         lettre sans rebrancher : '$(Lettre $d)'"
     Detache $d; $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite; $l = Lettre $d; Verifie "$style Linux, rebranche : une lettre" $l
     if ($l) { Essaie "$style Linux : se lit et s'ecrit" { [IO.File]::WriteAllText("${l}:\x", 'x'); if ([IO.File]::ReadAllText("${l}:\x") -ne 'x') { throw 'contenu' } } }
