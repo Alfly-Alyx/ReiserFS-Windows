@@ -81,6 +81,18 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
 
     *RfsdMcb = NULL;
 
+    // The object of the parent itself: the server of a shared folder opens its root so
+    if (FullFileName->Length == 0) {
+        if (!ParentMcb) {
+            return STATUS_OBJECT_PATH_NOT_FOUND;
+        }
+        Status = RfsdLoadStatData(Vcb, &(ParentMcb->Key), Inode);
+        if (!NT_SUCCESS(Status)) {
+            return RfsdNotLoaded(Vcb, Status, STATUS_OBJECT_NAME_NOT_FOUND);
+        }
+        *RfsdMcb = ParentMcb;
+        return STATUS_SUCCESS;
+    }
 
 	// Determine the parent node
     if (ParentMcb) {
@@ -95,11 +107,6 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
     }
 
 	RtlZeroMemory(&DirectoryEntry, sizeof(RFSD_DENTRY_HEAD));
-
-	// Sanity check that the filename is valid
-    if (FullFileName->Length == 0) {
-        return Status;
-    }
 
 	// Only if we're looking up *exactly* the root node, load it, and return it
     if (FullFileName->Length == 2 && FullFileName->Buffer[0] == L'\\') {		
@@ -579,6 +586,10 @@ RfsdCreateFile(PRFSD_IRP_CONTEXT IrpContext, PRFSD_VCB Vcb)
 
             RfsdMcb = NULL;
 
+            if (PathName.Length == 0) {
+                Status = STATUS_OBJECT_NAME_NOT_FOUND;
+                __leave;
+            }
             if (PathName.Buffer[PathName.Length/2 - 1] == L'\\') {
                 if (DirectoryFile || OpenTargetDirectory) {     // See RfsdChangeInformation
                     PathName.Length -=2;

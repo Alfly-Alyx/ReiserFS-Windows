@@ -26,6 +26,8 @@ public static class Partage {
         if (f >= 2) { var r = new byte[taille]; k = Passe(h, false, r, morceau, out e); string p = k == taille ? Pareil(v, r) : "lu " + k + ", erreur " + e; if (p != "") s += q + ", relu : " + p + "; "; } }
       foreach (var d in new[] { loin, ici }) { string p = Relit(d + n, v); if (p != "") s += q + " : " + p + "; "; } }
     return s; }
+  public static string Racine(string loin) { foreach (string n in new[] { loin, loin.TrimEnd('\\') }) using (var h = CreateFileW(n, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) if (h.IsInvalid) return n + " : erreur " + Marshal.GetLastWin32Error();
+    try { File.WriteAllText(loin + "liste", "x"); if (Array.IndexOf(Directory.GetFiles(loin), loin + "liste") < 0) return "liste incomplete"; File.Delete(loin + "liste"); } catch (Exception x) { return "liste : " + x.Message; } return ""; }
   public static string Change(string loin, string ici) { string s = ""; var v = Octets(900, 3000000); File.WriteAllBytes(loin + "c", v);
     using (var f = new FileStream(loin + "c", FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 1)) { f.Position = 1000001; f.Write(v, 0, 700000); Array.Copy(v, 0, v, 1000001, 700000); f.SetLength(2000003); Array.Resize(ref v, 2000003); f.SetLength(2600000); Array.Resize(ref v, 2600000);
       f.Position = f.Length; f.Write(v, 5, 300000); int l = v.Length; Array.Resize(ref v, l + 300000); Array.Copy(v, 5, v, l, 300000); f.Flush(true); string p = Relit(ici + "c", v); if (p != "") s += "encore ouvert : " + p + "; "; }
@@ -46,9 +48,10 @@ foreach ($s in 'NTFS', 'ReiserFS') {
     $null = Diskpart "create vdisk file=$f maximum=500 type=expandable", 'attach vdisk', 'convert gpt', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'; Start-Sleep 2
     if ($s -eq 'ReiserFS') { $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Attend }
     Note "[partage] $s : $([Vol]::Systeme($r))"
-    $nom = "rfsd$s"       # Windows pourrait garder un moment ce qu'il sait d'un partage supprime : pas deux fois le meme nom
+    $nom = "rfsd$s"
     Essaie "$s partage : ouvrir le partage" { $null = New-SmbShare -Name $nom -Path $r -FullAccess 'Everyone' -ErrorAction Stop; if (-not (Test-Path "\\localhost\$nom\")) { throw 'pas de dossier' } }
     $l = "\\localhost\$nom\"
+    $c = [Partage]::Racine($l); Verifie "$s partage : la racine s'ouvre et se liste" ($c -eq '') $c
     foreach ($q in 'Ecrit', 'Change', 'Ensemble') { $c = try { [Partage]::$q($l, $r) } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_ })" }; Verifie "$s partage : $q" ($c -eq '') $c }
     Note "         $([Partage]::Retient($r))"; $null = Remove-SmbShare $nom -Force
     Dismount-DiskImage $f | Out-Null; Start-Sleep 1; $null = Mount-DiskImage $f; Start-Sleep 3

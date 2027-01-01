@@ -492,14 +492,13 @@ Fsck $d 'corrige par chkdsk'
 }
 
 $comptees = $script:reussis + $script:echecs
-if ($env:ETAPE -eq 'ecriture') { . "$here\partage.ps1"; . "$here\fin.ps1" }
 if ($env:ETAPE -eq 'abime') { . "$here\abime.ps1"; . "$here\manque.ps1" }
 if ($env:ETAPE -eq 'autres') { . "$here\autres.ps1" }
 if ($env:ETAPE -eq 'arrachage') { . "$here\lecture.ps1" }
 if ($env:ETAPE -in 'chiffre', 'arrachage') { . "$here\chiffre.ps1" }
 if ($env:ETAPE -in 'bitlocker', 'plein') { . "$here\bitlocker.ps1" }
 if ($env:ETAPE -eq 'luks') { . "$here\luks.ps1" }
-if ($env:ETAPE -eq 'vitesse') { . "$here\photo.ps1" }      # ETUDE : a la place de vitesse.ps1
+if ($env:ETAPE -eq 'vitesse') { . "$here\partage.ps1"; . "$here\fin.ps1" }      # ETUDE : a la place de vitesse.ps1, comme photo.ps1 avant
 if ($env:ETAPE -eq 'coupe') { . "$here\coupe.ps1" }
 if ($env:ETAPE -eq 'refus') { . "$here\refus.ps1" }
 if ($env:ETAPE -eq 'taille') { . "$here\taille.ps1" }
