@@ -2382,8 +2382,8 @@ RfsdAskMedia (
         IN PRFSD_VCB                Vcb,
         OUT PULONG                  ChangeCount);
 
-BOOLEAN
-RfsdIsMediaReplaced (IN PRFSD_VCB Vcb);
+NTSTATUS
+RfsdCheckMedia (IN PRFSD_VCB Vcb);
 
 NTSTATUS
 RfsdWriteAnywhere (
