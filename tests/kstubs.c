@@ -121,6 +121,7 @@ NTSTATUS NTAPI KeWaitForSingleObject(PVOID Object, KWAIT_REASON Reason, KPROCESS
     return STATUS_SUCCESS;
 }
 NTSTATUS NTAPI KeDelayExecutionThread(KPROCESSOR_MODE Mode, BOOLEAN Alertable, PLARGE_INTEGER Interval) { UNREFERENCED_PARAMETER(Mode); UNREFERENCED_PARAMETER(Alertable); UNREFERENCED_PARAMETER(Interval); return STATUS_SUCCESS; }
+BOOLEAN RfsdTryPagesAgain(NTSTATUS Status, PULONG Try) { return RfsdIsMemoryShort(Status) && ++*Try <= RFSD_PAGE_TRIES; }
 BOOLEAN RfsdStartTrims(PRFSD_VCB Vcb) { UNREFERENCED_PARAMETER(Vcb); return TRUE; }
 /* Un pas du fil qui envoie les TRIM. All : jusqu'au bout. */
 void k_trims(int All)

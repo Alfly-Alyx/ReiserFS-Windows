@@ -8,7 +8,7 @@
 #undef main
 void p_map(int, unsigned long, void *, unsigned long), p_start(void), p_lazy(int), p_close(int), p_room(void); int p_open(const unsigned long *), p_ahead(int);
 long p_write(int, unsigned long, void *, unsigned long), p_flush(int); unsigned long p_size(int), p_promised(void);
-extern unsigned long Lost, Promises;
+extern unsigned long Lost, Promises; extern long MemoryAsked, MemoryFails, MemoryShort; extern int Forgets;
 #define FULL ((long) 0xC000007F)
 enum { MANY = 300, PART = 1 << 20 };
 static struct { int slot; unsigned long key[2], size, seed; } F[MANY];
@@ -58,6 +58,31 @@ static int sparse(unsigned long t, int mapped)
     for (at = 0; at < sizeof(want); at += PART) { got = 0; if (k_read(key[0], key[1], at, back, PART, &size, &got) < 0 || size != sizeof(want) || memcmp(back, want + at, got)) { for (i = 0; i < got && back[i] == want[at + i]; i++) ; printf("  projection %d : %lu octets sur %lu, octet %lu : %d au lieu de %d\n", mapped, got, (unsigned long) size, at + i, back[i], want[at + i]); return bad("creux, relecture", at); } }
     return check_tree("creux") && k_resize(full, 0, t) >= 0 && k_sync() >= 0;
 }
+/* La memoire manque pendant que le cache ecrit : courte, rien n'est perdu ; longue, le vidage suivant le dit, une fois */
+static int starved(unsigned long t)
+{
+    unsigned long root[2] = { 1, 2 }, key[2], i, again = 0, hit = 0; long st; char name[40];
+    sprintf(name, "faim %lu", t); if (k_create(root, name, 0, t, key) < 0) return bad("faim", 0);
+    F[0].key[0] = key[0]; F[0].key[1] = key[1]; F[0].size = 0; F[0].seed = next_random(); if ((F[0].slot = p_open(key)) < 0) return bad("faim, ouvrir", 0);
+    Forgets = 1;
+    for (i = 0; i < 300; i++) {
+        if (!append(0, 1 + next_random() % 60000)) return 0;
+        MemoryFails = MemoryAsked + 1 + next_random() % 40; MemoryShort = 1 + next_random() % 60;
+        if (next_random() % 3) p_lazy(F[0].slot); else if ((st = p_flush(F[0].slot)) < 0) return bad("FAIM COURTE REFUSEE", st);
+        again += MemoryAsked >= MemoryFails; MemoryFails = 0;
+        if (Lost) return bad("PAGE OUBLIEE", i);
+    }
+    if (p_flush(F[0].slot) < 0) return bad("faim, vidage", 0);
+    k_sync(); if (!same(0) || !check_tree("faim")) return 0;
+    for (i = 0; i < 20; i++) {
+        if (!append(0, 1 + next_random() % 60000)) return 0;
+        MemoryFails = MemoryAsked + 1; MemoryShort = 100000000; p_lazy(F[0].slot); MemoryFails = 0;
+        if (Lost) { hit++; Lost = 0; if (p_flush(F[0].slot) >= 0) return bad("PERTE CACHEE", i); if ((st = p_flush(F[0].slot)) < 0) return bad("perte dite deux fois", st); }
+    }
+    if (again < 50 || hit < 10) return bad("faim jamais rencontree", again);
+    Forgets = 0; p_close(F[0].slot); printf("  faim : %lu manques courts sans perte, %lu longs, tous dits\n", again, hit);
+    return check_tree("faim longue") && k_resize(key, 0, t) >= 0 && k_sync() >= 0;
+}
 int main(int argc, char **argv)
 {
     unsigned long root[2] = { 1, 2 }, big[2], dir[2], key[2], turns = atoi(argv[3]), t, n, at, cached, most = 0, promised, names = 0, refused = 0; unsigned long long hold; int i, files, small; char target[4000], name[300], out[200]; long st;
@@ -66,7 +91,7 @@ int main(int argc, char **argv)
     if (!load_image(argv[1]) || !check_tree("depart") || k_start() < 0) { printf("  ECHEC depart\n"); return 2; }
     KeepLog = 0; p_start(); memset(target, 't', sizeof(target)); target[min(3900, BlockSize - 300)] = 0;
     for (t = 1; t <= turns; t++) {
-        if (!sparse(t, 0) || !sparse(t, 1)) return 1;
+        if (!starved(t) || !sparse(t, 0) || !sparse(t, 1)) return 1;
         Step = t; small = t % 3 == 0; files = small ? MANY : 1 + next_random() % 6;
         cached = (small ? 2u << 20 : t % 3 == 1 ? (getenv("RFSD_CACHE") ? atoi(getenv("RFSD_CACHE")) : 60u) << 20 : 4u << 20) + next_random() % (1u << 20);
         sprintf(name, "tour %lu", t); if (k_create(root, name, 1, t, dir) < 0 || k_create(dir, "gros", 0, t, big) < 0) return bad("depart du tour", 0), 1;

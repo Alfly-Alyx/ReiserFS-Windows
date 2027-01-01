@@ -17,6 +17,7 @@ typedef struct { RFSD_FCB Fcb; RFSD_MCB Mcb; RFSD_INODE Inode; FILE_OBJECT File;
 static SLOT Slot[SLOTS];
 static NTSTATUS Last;
 unsigned long Lost = 0, Promises = 0;      /* blocs refuses a l'ecrivain differe ; ecritures acceptees d'avance */
+int Forgets = 0;                           /* 1 : et le vidage dit alors que tout va bien */
 static SLOT *of_section(PSECTION_OBJECT_POINTERS S) { return CONTAINING_RECORD(S, SLOT, Fcb.SectionObject); }
 static SLOT *of_file(PFILE_OBJECT F) { return CONTAINING_RECORD(F, SLOT, File); }
 
@@ -73,7 +74,8 @@ static NTSTATUS flush_some(SLOT *s, ULONG Most)
     for (p = 0; p < Pages && Most; p++) if (s->Dirty[p]) {
         for (n = 1; n < 256 && p + n < Pages && s->Dirty[p + n]; n++) ;
         One = write_irp(s, p * PAGE_SIZE, s->Data + p * PAGE_SIZE, n * PAGE_SIZE, TRUE);
-        if (NT_SUCCESS(One)) memset(s->Dirty + p, 0, n); else { Status = One; Lost += n; }
+        memset(s->Dirty + p, 0, n);                         /* Refusee ou non, Windows peut oublier la page */
+        if (!NT_SUCCESS(One)) { Lost += n; if (!Forgets) Status = One; }
         p += n - 1; Most--;
     }
     return Status;

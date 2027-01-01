@@ -568,11 +568,13 @@ VOID
 RfsdFlushContents (IN PRFSD_FCB Fcb)
 {
     IO_STATUS_BLOCK IoStatus;
+    NTSTATUS        Lost;
 
     PAGED_CODE();
 
     CcFlushCache(&Fcb->SectionObject, NULL, 0, &IoStatus);
-    if (!NT_SUCCESS(IoStatus.Status) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+    Lost = InterlockedExchange(&Fcb->PagesLost, STATUS_SUCCESS);
+    if ((!NT_SUCCESS(IoStatus.Status) || !NT_SUCCESS(Lost)) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
         RfsdTellLoss(Fcb->Vcb, Fcb);
     }
 }
@@ -1349,7 +1351,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
     IO_STATUS_BLOCK     IoStatus;
     LARGE_INTEGER       First;
     LONGLONG            OldSize, NewSize, Range;
-    ULONG               Written = 0, OldBlocks;
+    ULONG               Written = 0, Try = 0, OldBlocks;
     PUCHAR              Buffer;
     NTSTATUS            Status = STATUS_SUCCESS;
 
@@ -1390,9 +1392,14 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
             Status = STATUS_PENDING;
             __leave;
         }
-        Buffer = RfsdGetUserBuffer(Irp);
+        do {
+            Buffer = RfsdGetUserBuffer(Irp);
+        } while (!Buffer && PagingIo && RfsdTryPagesAgain(STATUS_INSUFFICIENT_RESOURCES, &Try));
         if (!Buffer) {
             Status = STATUS_INSUFFICIENT_RESOURCES;
+            if (PagingIo) {
+                InterlockedExchange(&Fcb->PagesLost, Status);
+            }
             __leave;
         }
 
@@ -1405,15 +1412,21 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
             // Such a write never makes the file longer
             OldSize = Fcb->Header.FileSize.QuadPart;
             if (Offset.QuadPart < OldSize && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
-                ULONG Time;
+                ULONG Time, Most = (ULONG) min((LONGLONG) Length, OldSize - Offset.QuadPart), Part;
 
                 // The cache writes whole pages.  In a file to which nothing was promised, what a page has beside
                 // the blocks that were written must not take room, whose lack would lose those blocks too
                 Ahead = BooleanFlagOn(Fcb->Flags, FCB_AHEAD);
                 Time = Ahead ? Fcb->AheadTime : 0;
 
-                Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, (ULONG) min((LONGLONG) Length, OldSize - Offset.QuadPart),
-                                        Time ? Time : RfsdNow(), CommitThread != NULL, !Ahead, &Written);
+                do {
+                    Status = RfsdWriteParts(Fcb, Offset.QuadPart + Written, Buffer + Written, Most - Written,
+                                            Time ? Time : RfsdNow(), CommitThread != NULL, !Ahead, &Part);
+                    Written += Part;
+                } while (RfsdTryPagesAgain(Status, &Try));
+                if (RfsdIsMemoryShort(Status)) {
+                    InterlockedExchange(&Fcb->PagesLost, Status);
+                }
                 if (Written > 0) {
                     RfsdCatchUp(Fcb, Ahead ? Offset.QuadPart : MAXLONGLONG, Offset.QuadPart + Written);
                 }
