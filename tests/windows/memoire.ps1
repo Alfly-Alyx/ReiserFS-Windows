@@ -114,6 +114,9 @@ foreach ($cas in 'temoin sans systeme', 'superbloc', 'journal', 'racine') {
         $g2 = Genres; Note "         identifiants en plus, par genre : $(($g2.N.Keys | Where-Object { $g2.N[$_] - [int]$genres.N[$_] -ge 8 } | ForEach-Object { "$_ +$($g2.N[$_] - [int]$genres.N[$_])" }) -join ', ')"
         $plus = @($g2.L | Where-Object { $_ -notin $genres.L } | Group-Object { $_ -replace ' [0-9a-f]+$' } | Where-Object Count -ge 8 | ForEach-Object { $_.Group | Select-Object -Last 4 }); $null = [Noyau]::Image("$t\noyau.dmp")
         if ($plus) { Kd (@('.echo DEBUT') + @($plus | ForEach-Object { ".echo == $_"; "!object $($_ -replace '^.* ')"; if ($_ -match '^Thread') { "!thread $($_ -replace '^.* ') 16" } })) 120 | Select-Object -First 160 | ForEach-Object { Note "           $_" } } }
+    if ($cas -eq 'racine') {      # L'alerte seule, le volume restant branche : deux annonces de Windows a chaque fois
+        $null = Mount-DiskImage $abime -StorageType VHD -Access ReadWrite; Start-Sleep 3; $g1 = Genres; foreach ($i in 1..20) { $o = Lance "$outils\rfsdopt.exe" @('/ALERTNOW') }; Start-Sleep 5; $g2 = Genres
+        Note "         20 alertes ($o) : $(($g2.N.Keys | Where-Object { $g2.N[$_] - [int]$g1.N[$_] -ge 8 } | ForEach-Object { "$_ +$($g2.N[$_] - [int]$g1.N[$_])" }) -join ', ')"; Dismount-DiskImage $abime | Out-Null }
     Remove-Item $abime
 }
 
