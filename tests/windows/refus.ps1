@@ -21,7 +21,7 @@ function Evenements { @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Sta
 # Un disque qui refuse ne doit pas etre assailli : ce qu'il recoit en cinq secondes, une fois la copie finie
 function Assaut($n) { $l = { $s = [uint64]0; Get-CimInstance Win32_PerfRawData_PerfDisk_PhysicalDisk | Where-Object { $_.Name -match "^$n( |$)" } | ForEach-Object { $s += $_.DiskWritesPersec }; $s }; $a = & $l; Start-Sleep 5; (& $l) - $a }
 function Dit($e) { "$($e.ProviderName) $($e.Id) : $(@($e.Properties | ForEach-Object { if ($_.Value -is [string]) { $_.Value } }) -join ' | ')$(if ($e.Id -eq 50) { ' ; etat ' + (@($e.Properties | ForEach-Object { if ($_.Value -is [byte[]]) { [BitConverter]::ToString($_.Value) } }) -join ' ') })" }
-foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, journal', 'USB, journal') {
+foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'NTFS, direct', 'interne, direct', 'USB, direct', 'interne, journal', 'USB, journal') {
     $mode, $quoi = $cas -split ', '; Note "[refus] $cas"
     Remove-Item H:\bourre, H:\petit.vhd* -ErrorAction SilentlyContinue
     if ($mode -eq 'NTFS') {
@@ -35,25 +35,32 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'interne, 
         $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite
     }
     $r = "$(Lettre $d):\"; $x = $r.Substring(0, 2)
-    if ($quoi -eq 'contenu') { [IO.File]::WriteAllBytes("${r}ajout", (New-Object byte[] 100000)); $f = [IO.File]::Create("${r}trous"); $f.SetLength(30MB); $f.Dispose() }
+    if ($quoi -eq 'direct') { [IO.File]::WriteAllBytes("${r}ajout", (New-Object byte[] 100000)); $f = [IO.File]::Create("${r}trous"); $f.SetLength(30MB); $f.Dispose(); $null = [Perte]::Vide("${r}ajout"); $avant = '' }
     Bourre
     $depuis = Get-Date; [Perte]::Dit.Clear(); Start-Sleep 1
     if ($quoi -eq 'contenu') { foreach ($i in 1..8) { [Perte]::Ecrit($r, "g$i"); [Perte]::Ecrit($r, "v$i"); [Perte]::Ecrit($r, "p$i") } }
-    else { foreach ($i in 1..1500) { [Perte]::Ecrit($r, "p$i"); if ([Perte]::Dit["p$i"]) { break }; if ($mode -eq 'interne' -and $i % 3 -eq 0) { if ([Perte]::Vide("${r}p$i")) { break } } elseif ($i % 50 -eq 0) { Start-Sleep -Milliseconds 1200 } } }
-    # Ecritures directes refusees : un ajout rend la taille d'avant, un trou reste a zero
-    if ($quoi -eq 'contenu') {
-        $z = New-Object byte[] 12MB; for ($i = 0; $i -lt $z.Length; $i += 1000) { $z[$i] = 90 }
-        foreach ($q in @('ajout', 100000), @('trous', 10MB)) {
-            # NTFS peut demonter lui-meme un volume dont le disque refuse tout : le temoin s'arrete alors la
+    elseif ($quoi -eq 'journal') { foreach ($i in 1..1500) { [Perte]::Ecrit($r, "p$i"); if ([Perte]::Dit["p$i"]) { break }; if ($mode -eq 'interne' -and $i % 3 -eq 0) { if ([Perte]::Vide("${r}p$i")) { break } } elseif ($i % 50 -eq 0) { Start-Sleep -Milliseconds 1200 } } }
+    # Ecritures directes refusees : un ajout rend la taille d'avant, un trou reste a zero. Seules dans leur tour : Windows retire
+    # parfois le disque virtuel (NTFS y perd aussi sa lettre) quelques secondes apres les premiers refus
+    if ($quoi -eq 'direct') {
+        $z = New-Object byte[] 12MB; for ($i = 0; $i -lt $z.Length; $i += 1000) { $z[$i] = 90 }; $non = 0
+        $deux = @('ajout', 100000), @('trous', 10MB); if ($mode -eq 'USB') { $deux = $deux[1], $deux[0] }
+        foreach ($q in $deux) {
             $m = ''; $f = try { New-Object IO.FileStream "${r}$($q[0])", 'Open', 'ReadWrite', 'ReadWrite', 1, 'WriteThrough' } catch { Note "         $($q[0]) : ouverture $_"; $null }
-            if (-not $f) { Verifie "$cas : $($q[0]) s'ouvre" ($mode -eq 'NTFS'); continue }
-            try { $null = $f.Seek($q[1], 'Begin'); $f.Write($z, 0, $z.Length) } catch { $m = "$($_.Exception.InnerException.Message)" }; try { $f.Dispose() } catch { }
-            $l = (Get-Item "${r}$($q[0])").Length; Note "         $($q[0]) : '$m', taille $l"
-            if ($m -and $mode -ne 'NTFS') {
+            if (-not $f) { $la = Test-Path $r; Note "         volume encore la : $la"; if ($la -and $mode -ne 'NTFS') { Verifie "$cas : $($q[0]) s'ouvre" $false }; continue }
+            try { $null = $f.Seek($q[1], 'Begin'); $f.Write($z, 0, $z.Length) } catch { $m = "$($_.Exception.InnerException.Message)"; $non++ }; try { $f.Dispose() } catch { }
+            $l = try { (Get-Item "${r}$($q[0])").Length } catch { -1 }; Note "         $($q[0]) : '$m', taille $l"; if ($q[0] -eq 'ajout') { $avant = $l }
+            if ($m -and $l -ge 0 -and $mode -ne 'NTFS') {
                 Verifie "$cas : $($q[0]) refuse, meme taille qu'avant" ($l -eq $(if ($q[0] -eq 'ajout') { 100000 } else { 30MB })) $l
                 try { $lu = [IO.File]::ReadAllBytes("${r}$($q[0])"); $k = 0; for ($i = [int]$q[1]; $i -lt [Math]::Min($lu.Length, $q[1] + $z.Length); $i += 100) { if ($lu[$i] -ne 0 -and $lu[$i] -ne $z[$i - $q[1]]) { $k++ } }; Verifie "$cas : $($q[0]) refuse, rien d'etranger dedans" ($k -eq 0) $k } catch { Note "         relecture : $_" }
             }
         }
+        if ($mode -ne 'NTFS') { Verifie "$cas : le disque a bien refuse" ($non -gt 0) $non }
+        Detache $d; Start-Sleep 2; Remove-Item H:\bourre
+        if ($mode -ne 'NTFS') { $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite; $r = "$(Lettre $d):\"
+            $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $r.Substring(0, 2)); Verifie "$cas : reiserfsck apres un nouveau branchement" ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
+            $l = (Get-Item "${r}ajout").Length; if ($avant -ge 100000) { Verifie "$cas : taille gardee apres un nouveau branchement" ($l -eq $avant) "$avant, $l" }; Detache $d }
+        continue
     }
     Start-Sleep 25
     $refus = @([Perte]::Dit.GetEnumerator() | Where-Object Value); $v = @([Perte]::Dit.GetEnumerator() | Where-Object { -not $_.Value })
