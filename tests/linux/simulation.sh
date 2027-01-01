@@ -41,7 +41,7 @@ for turn in 1 2 3 4 5 6 7 8; do
     for s in $names; do echo "void $s(void) { absent(\"$s\"); }"; done >> absents2.c
 done
 bad=0
-for size in 1024 2048 4096 8192; do
+for size in ${TAILLES:-1024 2048 4096 8192}; do
     rm -f v.img; truncate -s 128M v.img; mkreiserfs -f -f -q -b $size v.img > /dev/null 2>&1
     for test in ${ESSAIS:-raccourcir plein remplace manque promesse}; do for group in $([ $test = promesse ] && echo 1 || echo 0 1 2); do for draw in 1 2; do
         env -i HOME="$HOME" PATH="$PATH" WINEDEBUG=-all RFSD_GROUPE=$group /usr/lib/wine/wine64 ./$test.exe v.img $draw $(case $test in promesse) echo 3;; remplace) echo 25;; manque) echo 1;; *) echo $n;; esac) image || bad=1

@@ -27,7 +27,7 @@ static void work(unsigned long t)
     say("mettre en place", k_place());
 }
 static int gone(const unsigned long *dir, const char *name, unsigned long t) { unsigned long k[2]; long st; return k_lookup(dir, name, k) < 0 || (st = k_remove(dir, name, t)) >= 0 || (printf("  ECHEC  retirer %s %08lx\n", name, st), 0); }
-static int clean(unsigned long t) { unsigned long dir[2]; if (k_lookup(root, "essai", dir) >= 0 && (!gone(dir, "un", t) || !gone(dir, "deux", t))) return 0; return gone(root, "essai un", t) && gone(root, "essai", t) && k_sync() >= 0 && k_place() >= 0; }
+static int clean(unsigned long t) { unsigned long dir[2]; if (k_lookup(root, "essai", dir) >= 0 && (!gone(dir, "un", t) || !gone(dir, "deux", t))) return 0; long a, b = 0; if (!gone(root, "essai un", t) || !gone(root, "essai", t)) return 0; if ((a = k_sync()) < 0 || (b = k_place()) < 0) printf("  ECHEC  valider %08lx %08lx\n", a, b); return a >= 0 && b >= 0; }
 int main(int argc, char **argv)
 {
     unsigned long keep[2], got, free, tries = 0, refused = 0, step = atoi(argv[3]); unsigned __int64 size; long at, start; char out[200]; FILE *f; int bad = 0, i;
