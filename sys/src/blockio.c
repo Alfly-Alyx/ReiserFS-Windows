@@ -492,7 +492,7 @@ RfsdReadDisk(
                             Lba,
                             Length,
                             Buf,
-                            FALSE );
+                            bVerify );
 
     if (!NT_SUCCESS(Status)) {
         RfsdPrint((DBG_ERROR, "RfsdReadDisk: Read Block Device error.\n"));
@@ -512,6 +512,57 @@ errorout:
 }
 
 #if RFSD_JOURNAL_WRITE
+
+#define MEDIA_DELAY     2500000     // A quarter of a second: nobody changes a card faster
+
+/*
+ * How many times the reader has seen its card change.  The next write would go to the new one before Windows
+ * asks what it is.  Another disk than a card is asked nothing, and the answer is kept for a short while.
+ */
+NTSTATUS
+RfsdAskMedia (IN PRFSD_VCB Vcb, OUT PULONG ChangeCount)
+{
+    LONGLONG            Now = (LONGLONG) KeQueryInterruptTime();
+    KEVENT              Event;
+    PIO_STACK_LOCATION  Stack;
+    PULONG              Count;
+    NTSTATUS            Status;
+    PIRP                Irp;
+
+    *ChangeCount = Vcb->ChangeCount;
+    if (!IsFlagOn(Vcb->Flags, VCB_REMOVABLE_MEDIA) || Now - ReadNoFence64(&Vcb->MediaAsked) < MEDIA_DELAY) {
+        return STATUS_SUCCESS;
+    }
+    Count = ExAllocatePoolWithTag(NonPagedPool, sizeof(ULONG), RFSD_POOL_TAG);
+    Irp = IoAllocateIrp(Vcb->TargetDeviceObject->StackSize, FALSE);
+    if (!Count || !Irp) {
+        if (Count) ExFreePool(Count);
+        if (Irp) IoFreeIrp(Irp);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    // Not with IoBuildDeviceIoControlRequest: see RfsdSendSync
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Irp->AssociatedIrp.SystemBuffer = Count;
+    Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+    Stack = IoGetNextIrpStackLocation(Irp);
+    Stack->MajorFunction = IRP_MJ_DEVICE_CONTROL;
+    Stack->Parameters.DeviceIoControl.IoControlCode = IOCTL_DISK_CHECK_VERIFY;
+    Stack->Parameters.DeviceIoControl.OutputBufferLength = sizeof(ULONG);
+    IoSetCompletionRoutine(Irp, RfsdSendSyncCompletion, &Event, TRUE, TRUE, TRUE);
+    (VOID) IoCallDriver(Vcb->TargetDeviceObject, Irp);
+    KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+    Status = Irp->IoStatus.Status;
+    if (NT_SUCCESS(Status)) {
+        if (Irp->IoStatus.Information >= sizeof(ULONG)) {
+            *ChangeCount = *Count;
+        }
+        WriteNoFence64(&Vcb->MediaAsked, Now);
+    }
+    IoFreeIrp(Irp);
+    ExFreePool(Count);
+    return Status;
+}
 
 /* Writes whole sectors, and drops them from the cache that the reads go through. */
 NTSTATUS

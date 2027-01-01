@@ -637,6 +637,9 @@ typedef struct _RFSD_VCB {
     PULONG                      GatherBlock;            // Where each one goes
     ULONG                       GatherCount;
     BOOLEAN                     DiskKnown;              // The next three are set
+    ULONG                       LastCommit;             // Commit block of the last transaction that only the journal has
+    ULONG                       LastCommitLength;
+    LONGLONG                    MediaAsked;             // When the card was last known to be in its reader
     LONGLONG                    DiskSleep;              // RfsdSleepTime when the disk was last known to be ours
     struct _RFSD_JOURNAL_HEADER *DiskHeader;            // As we left them on the disk
     PRFSD_SUPER_BLOCK           DiskSuper;
@@ -2316,6 +2319,15 @@ RfsdGetSuperToChange (
 NTSTATUS
 RfsdWaitForDisk (
         IN PRFSD_VCB                Vcb);
+
+BOOLEAN
+RfsdIsSameDisk (
+        IN PRFSD_VCB                Vcb);
+
+NTSTATUS
+RfsdAskMedia (
+        IN PRFSD_VCB                Vcb,
+        OUT PULONG                  ChangeCount);
 
 NTSTATUS
 RfsdWriteAnywhere (
