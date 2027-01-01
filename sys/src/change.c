@@ -1485,6 +1485,18 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
 
         if (NT_SUCCESS(Status) && (IsFlagOn(FileObject->Flags, FO_WRITE_THROUGH) || IsFlagOn(IrpSp->Flags, SL_WRITE_THROUGH))) {
             Status = RfsdSyncChanges(Vcb);
+
+            // The disk kept the old file: programs must not see the size that it refused
+            if (!NT_SUCCESS(Status) && NewSize > OldSize) {
+                RfsdSetSizeAhead(Fcb, OldSize);
+                __try {
+                    if (Fcb->SectionObject.DataSectionObject) {
+                        CcSetFileSizes(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize);
+                    }
+                } __except (FsRtlIsNtstatusExpected(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+                    NOTHING;
+                }
+            }
         } else if (NT_SUCCESS(Status) && Vcb->SyncAppends && (NewSize != OldSize || Fcb->Inode->sd_blocks != OldBlocks)) {
             Status = RfsdSendChanges(Vcb);
             if (!NT_SUCCESS(Status) && !Vcb->GroupFailed) {     // It is only late
