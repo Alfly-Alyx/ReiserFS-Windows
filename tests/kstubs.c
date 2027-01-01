@@ -155,7 +155,8 @@ long k_place(void) { return RfsdPutInPlace(&TestVcb); }
 static LONGLONG SleepTime = 0;
 LONGLONG RfsdSleepTime(VOID) { return SleepTime; }
 
-void k_sleep(void) { if (!TestVcb.Trims) SleepTime += 20000000; }     /* un TRIM d'avant la veille ne part plus */
+long Awake = 0;              /* il ne dort pas : seul le lecteur de cartes dit alors que le disque a change */
+void k_sleep(void) { if (!Awake && !TestVcb.Trims) SleepTime += 20000000; }     /* un TRIM d'avant la veille ne part plus */
 
 /* Le pilote passe alors en lecture seule et demande une reparation : jamais sur un volume sain */
 unsigned long Damage = 0;

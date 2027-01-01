@@ -6,7 +6,7 @@
 #define main host_main
 #include "host.c"
 #undef main
-extern long MediaCount;
+extern long MediaCount, Awake;
 static unsigned char Content[60000];
 static int bad(const char *what, unsigned long turn, long st) { printf("  ECHEC  tour %lu : %s %08lx\n", turn, what, st); return 1; }
 /* Cree, ecrit, et laisse selon le tirage : dans le groupe, dans le journal, ou a sa place */
@@ -27,7 +27,7 @@ int main(int argc, char **argv)
     RandomState += atoi(argv[2]) * 7919; Grouped = getenv("RFSD_GROUPE") ? atoi(getenv("RFSD_GROUPE")) : 1; FewBlocks = 512;
     for (i = 0; i < sizeof(Content); i++) Content[i] = (unsigned char) next_random();
     if (!load_image(argv[1])) return 2;
-    KeepLog = 0; size = (unsigned long) MemorySize; first = malloc(size); old = malloc(size); other = malloc(size); card = malloc(size);
+    KeepLog = 0; Awake = 1; size = (unsigned long) MemorySize; first = malloc(size); old = malloc(size); other = malloc(size); card = malloc(size);
     if (!first || !old || !other || !card) return 2;
     memcpy(first, Memory, size);
     for (turn = 1; turn <= turns; turn++) {
@@ -37,6 +37,8 @@ int main(int argc, char **argv)
         if (k_sync() < 0) return bad("depart, journal", turn, 0);
         memcpy(old, Memory, size);                              /* la copie est faite ici */
         if ((st = work(1000 + turn, 1 + next_random() % 6)) < 0) return bad("ecrire", turn, st);
+        /* Une copie faite au moment exact du dernier journal ne se distingue pas : seuls des contenus y manquent */
+        if (kind == 2 && (st = k_sync()) < 0) return bad("journal", turn, st);
         before = k_logged(); memcpy(card, Memory, size);
         if (kind == 0) { memset(other, 0xE5, size); }           /* vierge */
         else if (kind == 1) { memcpy(other, first, size); }     /* le meme volume, avant le montage */
