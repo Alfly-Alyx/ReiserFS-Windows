@@ -64,19 +64,27 @@ RfsdGetInfoLength(IN FILE_INFORMATION_CLASS  FileInformationClass)
     switch (FileInformationClass) {
 
     case FileDirectoryInformation:
-        return sizeof(FILE_DIRECTORY_INFORMATION);
+        return FIELD_OFFSET(FILE_DIRECTORY_INFORMATION, FileName);
         break;
         
     case FileFullDirectoryInformation:
-        return sizeof(FILE_FULL_DIR_INFORMATION);
+        return FIELD_OFFSET(FILE_FULL_DIR_INFORMATION, FileName);
+        break;
+        
+    case FileIdFullDirectoryInformation:
+        return FIELD_OFFSET(FILE_ID_FULL_DIR_INFORMATION, FileName);
         break;
         
     case FileBothDirectoryInformation:
-        return sizeof(FILE_BOTH_DIR_INFORMATION);
+        return FIELD_OFFSET(FILE_BOTH_DIR_INFORMATION, FileName);
+        break;
+        
+    case FileIdBothDirectoryInformation:        // A folder seen through the network is listed so
+        return FIELD_OFFSET(FILE_ID_BOTH_DIR_INFORMATION, FileName);
         break;
         
     case FileNamesInformation:
-        return sizeof(FILE_NAMES_INFORMATION);
+        return FIELD_OFFSET(FILE_NAMES_INFORMATION, FileName);
         break;
         
     default:
@@ -121,7 +129,7 @@ RfsdProcessDirEntry(
     NameLength = pName->Length;
     InfoLength = RfsdGetInfoLength(FileInformationClass);
 
-    if (!InfoLength || InfoLength + NameLength - sizeof(WCHAR) > Length)  {
+    if (!InfoLength || InfoLength + NameLength > Length)  {
         RfsdPrint((DBG_INFO, "RfsdPricessDirEntry: Buffer is not enough.\n"));
         return 0;
     }
@@ -192,10 +200,11 @@ RfsdProcessDirEntry(
 
         FDI->FileNameLength = NameLength;
         RtlCopyMemory(FDI->FileName, pName->Buffer, NameLength);
-        dwBytes = InfoLength + NameLength - sizeof(WCHAR); 
+        dwBytes = InfoLength + NameLength;
         break;
         
     case FileFullDirectoryInformation:
+    case FileIdFullDirectoryInformation:            // The same, then the number of the file
 
         FFI = (PFILE_FULL_DIR_INFORMATION) ((PUCHAR)Buffer + UsedLength);
         FFI->NextEntryOffset = 0;
@@ -221,12 +230,18 @@ RfsdProcessDirEntry(
             FFI->EaSize = IO_REPARSE_TAG_SYMLINK;       // Where Windows expects the tag
 
         FFI->FileNameLength = NameLength;
-        RtlCopyMemory(FFI->FileName, pName->Buffer, NameLength);
-        dwBytes = InfoLength + NameLength - sizeof(WCHAR); 
+        if (FileInformationClass == FileIdFullDirectoryInformation) {
+            // As FileInternalInformation
+            ((PFILE_ID_FULL_DIR_INFORMATION) FFI)->FileId.LowPart = Key_ParentDirectoryID;
+            ((PFILE_ID_FULL_DIR_INFORMATION) FFI)->FileId.HighPart = Key_ObjectID;
+        }
+        RtlCopyMemory((PUCHAR) FFI + InfoLength, pName->Buffer, NameLength);
+        dwBytes = InfoLength + NameLength;
 
         break;
         
     case FileBothDirectoryInformation:
+    case FileIdBothDirectoryInformation:            // The same, then the number of the file
 
         FBI = (PFILE_BOTH_DIR_INFORMATION) ((PUCHAR)Buffer + UsedLength);
         FBI->NextEntryOffset = 0;
@@ -253,8 +268,13 @@ RfsdProcessDirEntry(
             FBI->EaSize = IO_REPARSE_TAG_SYMLINK;       // Where Windows expects the tag
 
         FBI->FileNameLength = NameLength;
-        RtlCopyMemory(FBI->FileName, pName->Buffer, NameLength);
-        dwBytes = InfoLength + NameLength - sizeof(WCHAR); 
+        if (FileInformationClass == FileIdBothDirectoryInformation) {
+            // As FileInternalInformation
+            ((PFILE_ID_BOTH_DIR_INFORMATION) FBI)->FileId.LowPart = Key_ParentDirectoryID;
+            ((PFILE_ID_BOTH_DIR_INFORMATION) FBI)->FileId.HighPart = Key_ObjectID;
+        }
+        RtlCopyMemory((PUCHAR) FBI + InfoLength, pName->Buffer, NameLength);
+        dwBytes = InfoLength + NameLength;
 
         break;
         
@@ -265,7 +285,7 @@ RfsdProcessDirEntry(
 
         FNI->FileNameLength = NameLength;
         RtlCopyMemory(FNI->FileName, pName->Buffer, NameLength);
-        dwBytes = InfoLength + NameLength - sizeof(WCHAR); 
+        dwBytes = InfoLength + NameLength;
 
         break;
         
@@ -420,6 +440,15 @@ RfsdQueryDirectory (IN PRFSD_IRP_CONTEXT IrpContext)
             ProbeForWrite(Irp->UserBuffer, Length, 1);
         }
 */
+
+        if (RfsdGetInfoLength(FileInformationClass) == 0) {
+            Status = STATUS_INVALID_INFO_CLASS;
+            __leave;
+        }
+        if (Length < RfsdGetInfoLength(FileInformationClass)) {
+            Status = STATUS_INFO_LENGTH_MISMATCH;
+            __leave;
+        }
 
         // While the tree is locked, a page fault on this buffer could wait for a writer that
         // waits for the tree.
@@ -589,6 +618,8 @@ RfsdQueryDirectory (IN PRFSD_IRP_CONTEXT IrpContext)
             if (Status == STATUS_INVALID_HANDLE || Status == STATUS_INSUFFICIENT_RESOURCES) {
                 // A block could not be read: the end of the directory is missing, and programs must know it
                 Status = RfsdReadError(Vcb);
+            } else if (Status == STATUS_EVENT_DONE) {
+                Status = STATUS_BUFFER_OVERFLOW;        // There is a name, and no room for it
             } else if (FirstQuery) {
                 Status = STATUS_NO_SUCH_FILE;
             } else {
@@ -1120,13 +1151,16 @@ RfsdDirectoryCallback(
 				                
 						{
 				ULONG dwBytesWritten;
+				// Every entry starts at a multiple of 8: the network refuses the list otherwise
+				ULONG Start = min((*(pCallbackContext->pUsedLength) + 7) & ~7UL, pCallbackContext->BufferLength);
+
 				dwBytesWritten = RfsdProcessDirEntry(
                     pCallbackContext->Vcb, pCallbackContext->FileInformationClass,
                     pCurrentDentry->deh_dir_id,
 					pCurrentDentry->deh_objectid,
                     pCallbackContext->Buffer,
-                    *(pCallbackContext->pUsedLength),
-					pCallbackContext->BufferLength - *(pCallbackContext->pUsedLength),		// The remaining length in the user's buffer
+                    Start,
+					pCallbackContext->BufferLength - Start,		// The remaining length in the user's buffer
 					offsetDentry_toSequentialSpan,
                     &InodeFileName,
                     pCallbackContext->ReturnSingleEntry,
@@ -1140,8 +1174,8 @@ RfsdDirectoryCallback(
 					Status = STATUS_EVENT_DONE;
                     bRun = FALSE;
                 } else {
-                    pCallbackContext->pPreviousEntry = (PUCHAR) (pCallbackContext->Buffer) + *(pCallbackContext->pUsedLength);
-                    *(pCallbackContext->pUsedLength) += dwBytesWritten;
+                    pCallbackContext->pPreviousEntry = (PUCHAR) (pCallbackContext->Buffer) + Start;
+                    *(pCallbackContext->pUsedLength) = Start + dwBytesWritten;
                 }
 						}
             }

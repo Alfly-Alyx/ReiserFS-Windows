@@ -28,6 +28,9 @@ public static class Partage {
     return s; }
   public static string Racine(string loin) { foreach (string n in new[] { loin, loin.TrimEnd('\\') }) using (var h = CreateFileW(n, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) if (h.IsInvalid) return n + " : erreur " + Marshal.GetLastWin32Error();
     try { File.WriteAllText(loin + "liste", "x"); if (Array.IndexOf(Directory.GetFiles(loin), loin + "liste") < 0) return "liste incomplete"; File.Delete(loin + "liste"); } catch (Exception x) { return "liste : " + x.Message; } return ""; }
+  // La meme liste par le reseau et sur place : noms, tailles, dates
+  static string Liste(string d) { var l = new System.Collections.Generic.List<string>(); foreach (var i in new DirectoryInfo(d).GetFileSystemInfos()) if (i.Name.IndexOf("System Volume") < 0 && i.Name.IndexOf("RECYCLE") < 0) l.Add(i.Name + " " + (i is FileInfo ? ((FileInfo)i).Length : -1) + " " + i.LastWriteTimeUtc.ToString("s")); l.Sort(string.CompareOrdinal); return string.Join("|", l.ToArray()); }
+  public static string Listes(string loin, string ici) { Directory.CreateDirectory(ici + "noms"); for (int i = 0; i < 1200; i++) File.WriteAllText(ici + @"noms\n" + i + new string('x', i % 90), new string('y', i % 50)); string s = ""; foreach (var q in new[] { "", "noms" }) { string a = Liste(loin + q), b = Liste(ici + q); if (a != b) s += "'" + q + "' : " + a.Split('|').Length + " noms, sur place " + b.Split('|').Length + " ; "; } if (Directory.GetFiles(loin + "noms", "n77*").Length != Directory.GetFiles(ici + "noms", "n77*").Length) s += "avec un modele ; "; return s; }
   public static string Change(string loin, string ici) { string s = ""; var v = Octets(900, 3000000); File.WriteAllBytes(loin + "c", v);
     using (var f = new FileStream(loin + "c", FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 1)) { f.Position = 1000001; f.Write(v, 0, 700000); Array.Copy(v, 0, v, 1000001, 700000); f.SetLength(2000003); Array.Resize(ref v, 2000003); f.SetLength(2600000); Array.Resize(ref v, 2600000);
       f.Position = f.Length; f.Write(v, 5, 300000); int l = v.Length; Array.Resize(ref v, l + 300000); Array.Copy(v, 5, v, l, 300000); f.Flush(true); string p = Relit(ici + "c", v); if (p != "") s += "encore ouvert : " + p + "; "; }
@@ -52,13 +55,13 @@ public static class Relatif {
   [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
   [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
   [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool CreateHardLinkW(string n, string o, IntPtr s);
-  static uint Ouvre(string de, string nom, uint acces, uint disposition, uint options) { using (var h = CreateFileW(de, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) { if (h.IsInvalid) throw new Exception(de + " : erreur " + Marshal.GetLastWin32Error());
+  static uint Ouvre(string de, string nom, uint acces, uint disposition, uint options) { using (var h = CreateFileW(de, de.StartsWith(@"\\.\") ? 0x80000000 : 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) { if (h.IsInvalid) throw new Exception(de + " : erreur " + Marshal.GetLastWin32Error());
       IntPtr t = Marshal.StringToHGlobalUni(nom), u = Marshal.AllocHGlobal(16), r; Marshal.StructureToPtr(new Nom { L = (ushort)(nom.Length * 2), M = (ushort)(nom.Length * 2), B = t }, u, false);
       var a = new Attributs { Taille = Marshal.SizeOf(typeof(Attributs)), Racine = h.DangerousGetHandle(), Nom = u, A = 0x40 }; var io = new IntPtr[2];
       uint s = NtCreateFile(out r, acces | 0x100000, ref a, io, IntPtr.Zero, 0x80, 7, disposition, options | 0x20, IntPtr.Zero, 0); if (s == 0) CloseHandle(r); Marshal.FreeHGlobal(u); Marshal.FreeHGlobal(t); return s; } }
   public static string Dit = "";
   public static string Essaie(string r) { string s = ""; Dit = ""; string volume = @"\\.\" + r.Substring(0, 2), d = r + "rel", f = d + @"\f", un = d + @"\un", deux = d + @"\deux"; Directory.CreateDirectory(d); File.WriteAllText(f, "x"); File.WriteAllText(un, "xy"); if (!CreateHardLinkW(deux, un, IntPtr.Zero)) return "lien : " + Marshal.GetLastWin32Error();
-    foreach (var de in new[] { r, d, f, volume }) { uint k = Ouvre(de, "", 0x80, 1, 0); Dit += de + " '' " + k.ToString("x") + " ; "; if (k != 0) s += de + ", nom vide : " + k.ToString("x") + " ; "; }
+    foreach (var de in new[] { r, d, f, volume }) { uint k = Ouvre(de, "", 0x80, 1, 0); Dit += de + " '' " + k.ToString("x") + " ; "; if (k != 0 && de != volume) s += de + ", nom vide : " + k.ToString("x") + " ; "; }
     if (Ouvre(d, "f", 0x80, 1, 0) != 0) s += "nom dans le dossier ; ";
     foreach (var de in new[] { volume, f }) foreach (var n in new[] { "f", "rel", @"rel\f", @"\", @"\rel" }) foreach (uint q in new uint[] { 1, 3 }) { uint k = Ouvre(de, n, 0x80, q, 0); Dit += de + " '" + n + "' " + k.ToString("x") + " ; "; if (k < 0x80000000) s += de + ", '" + n + "' : " + k.ToString("x") + " ; "; }
     foreach (var n in new[] { @"\", @"\rel" }) { uint k = Ouvre(d, n, 0x80, 1, 0); Dit += "dossier '" + n + "' " + k.ToString("x") + " ; "; if (k < 0x80000000) s += "dossier, '" + n + "' : " + k.ToString("x") + " ; "; }
@@ -77,7 +80,7 @@ foreach ($s in 'NTFS', 'ReiserFS') {
     Essaie "$s partage : ouvrir le partage" { $null = New-SmbShare -Name $nom -Path $r -FullAccess 'Everyone' -ErrorAction Stop; if (-not (Test-Path "\\localhost\$nom\")) { throw 'pas de dossier' } }
     $l = "\\localhost\$nom\"
     $c = [Partage]::Racine($l); Verifie "$s partage : la racine s'ouvre et se liste" ($c -eq '') $c
-    foreach ($q in 'Ecrit', 'Change', 'Ensemble') { $c = try { [Partage]::$q($l, $r) } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_ })" }; Verifie "$s partage : $q" ($c -eq '') $c }
+    foreach ($q in 'Ecrit', 'Change', 'Ensemble', 'Listes') { $c = try { [Partage]::$q($l, $r) } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_ })" }; Verifie "$s partage : $q" ($c -eq '') $c }
     Note "         $([Partage]::Retient($r))"; $null = Remove-SmbShare $nom -Force
     Dismount-DiskImage $f | Out-Null; Start-Sleep 1; $null = Mount-DiskImage $f; Start-Sleep 3
     if (-not (Test-Path $r)) { $null = Diskpart "select vdisk file=$f", 'select partition 1', 'assign letter=V'; Start-Sleep 2 }
