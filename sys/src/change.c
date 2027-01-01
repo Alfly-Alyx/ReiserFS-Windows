@@ -2898,11 +2898,15 @@ static NTSTATUS
 RfsdResizeToEnd (IN PRFSD_VCB Vcb, IN ULONG Blocks, IN PFILE_OBJECT FileObject)
 {
     RFSD_OPTIMIZE   Optimize = { 0 };
+    ULONG           Rest = 0;           // Study: time to copy the disk between two steps
+    LARGE_INTEGER   Pause;
     NTSTATUS        Status = STATUS_SUCCESS;
 
     PAGED_CODE();
 
     Optimize.Block = Blocks;
+    { RTL_QUERY_REGISTRY_TABLE T[2] = { 0 }; T[0].Flags = RTL_QUERY_REGISTRY_DIRECT; T[0].Name = L"Repos"; T[0].EntryContext = &Rest;
+      RtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Parameters", T, NULL, NULL); Pause.QuadPart = -10000LL * min(Rest, 1000); }
     RfsdPauseTrims(Vcb);
     while (NT_SUCCESS(Status) && !Optimize.Done) {
         FsRtlEnterFileSystem();
@@ -2915,6 +2919,9 @@ RfsdResizeToEnd (IN PRFSD_VCB Vcb, IN ULONG Blocks, IN PFILE_OBJECT FileObject)
         }
         ExReleaseResourceLite(&Vcb->MainResource);
         FsRtlExitFileSystem();
+        if (Rest) {
+            KeDelayExecutionThread(KernelMode, FALSE, &Pause);
+        }
     }
     RfsdAllowTrims(Vcb);
     if (NT_SUCCESS(Status)) {

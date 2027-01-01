@@ -497,7 +497,7 @@ if ($env:ETAPE -eq 'autres') { . "$here\autres.ps1" }
 if ($env:ETAPE -in 'chiffre', 'arrachage') { . "$here\chiffre.ps1" }
 if ($env:ETAPE -in 'bitlocker', 'plein') { . "$here\bitlocker.ps1" }
 if ($env:ETAPE -eq 'luks') { . "$here\luks.ps1" }
-if ($env:ETAPE -eq 'vitesse') { . "$here\vitesse.ps1" }
+if ($env:ETAPE -eq 'vitesse') { . "$here\photo.ps1" }      # ETUDE : a la place de vitesse.ps1
 if ($env:ETAPE -eq 'coupe') { . "$here\coupe.ps1" }
 if ($env:ETAPE -eq 'refus') { . "$here\refus.ps1" }
 if ($env:ETAPE -eq 'taille') { . "$here\taille.ps1" }
