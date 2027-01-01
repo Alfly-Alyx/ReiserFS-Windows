@@ -72,6 +72,28 @@ $o = [Reste]::Ferme(); Start-Sleep 4; $c = Empreinte; Verifie 'apres ces ecritur
 Attend; Controle 'demonte de force, remonte' ([Proto]::Volume($x))
 Verifie 'demonte de force : rien n''a ete supprime' ((Test-Path "${r}parti") -and (Test-Path "${r}efface") -and (Test-Path "${r}attend"))
 
+Note '[reste ouvert] volume invalide, comme quand Windows perd le disque'
+# Cette demande est reservee a SYSTEM : une tache planifiee l'envoie au driver, avec le volume pour argument
+[IO.File]::WriteAllText("$t\invalide.ps1", @"
+Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles; public static class Inv {
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  [DllImport("kernel32", SetLastError=true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int ni, byte[] o, int no, out int r, IntPtr v);
+  [DllImport("ntdll")] static extern int RtlAdjustPrivilege(int p, bool a, bool t, out bool avant);
+  public static string Va(string v) { bool b; int n, e = RtlAdjustPrivilege(7, true, false, out b); using (var d = CreateFileW(@"\\.\Rfsd", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) using (var h = CreateFileW(@"\\.\" + v, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+    if (d.IsInvalid || h.IsInvalid) return "ouverture " + d.IsInvalid + h.IsInvalid + " " + Marshal.GetLastWin32Error();
+    return DeviceIoControl(d, 0x90054, BitConverter.GetBytes(h.DangerousGetHandle().ToInt64()), 8, null, 0, out n, IntPtr.Zero) ? "0" : "erreur " + Marshal.GetLastWin32Error() + ", privilege " + e; } } }'
+[IO.File]::WriteAllText('$t\invalide.txt', [Inv]::Va('$x'))
+"@)
+function Invalide { Remove-Item "$t\invalide.txt" -ErrorAction SilentlyContinue
+    $null = Register-ScheduledTask -TaskName 'rfsd-invalide' -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -ExecutionPolicy Bypass -File $t\invalide.ps1") -User SYSTEM -RunLevel Highest -Force
+    Start-ScheduledTask 'rfsd-invalide'; for ($i = 0; $i -lt 60 -and -not (Test-Path "$t\invalide.txt"); $i++) { Start-Sleep -Milliseconds 500 }; Start-Sleep 1; Unregister-ScheduledTask 'rfsd-invalide' -Confirm:$false; if (Test-Path "$t\invalide.txt") { [IO.File]::ReadAllText("$t\invalide.txt") } else { 'pas de reponse' } }
+Neuf 200; $null = [Proto]::Remplit($r, 60, 10); [Reste]::Ouvre($r); [IO.File]::WriteAllBytes("${r}attend", (New-Object byte[] 3000000)); $k = Invalide; Verifie 'invalide' ($k -eq '0') $k
+Start-Sleep 4; $a = Empreinte; Start-Sleep 3; $b = Empreinte; Verifie 'invalide, temoin : le disque ne change pas' ($a -eq $b) "$a $b"
+$o = [Reste]::Ecrit($r, $false); Note "           $o"; Verifie 'invalide : ce qui etait ouvert ne s''ecrit plus' ($o -notmatch '(cache|direct|fin|dossier) 0') $o; Start-Sleep 4; $c = Empreinte; Verifie 'invalide : aucun octet du disque n''a change' ($b -eq $c) "$b $c"
+Attend; Essaie 'invalide, fichiers encore ouverts : le volume est remonte et s''ecrit' { [IO.File]::WriteAllText("${r}neuf", 'x') }
+$o = [Reste]::Ferme(); Start-Sleep 2; Controle 'invalide, remonte' ([Proto]::Volume($x)); Verifie 'invalide : rien n''a ete supprime' ((Test-Path "${r}parti") -and (Test-Path "${r}efface"))
+Rouvre; Controle 'invalide, rebranche' ([Proto]::Volume($x))
+
 Note '[reste ouvert] demontage force, puis volume formate'
 Neuf 200; $null = [Proto]::Remplit($r, 60, 10); [Reste]::Ouvre($r); $k = [Reste]::Demonte($x); $o = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Verifie 'formate a la place' ($LASTEXITCODE -eq 0) $o
 Attend; Note "         $([Proto]::Remplit($r, 60, 10))"; $o = [Reste]::Ecrit($r); Note "           $o"; $o = [Reste]::Ferme(); Start-Sleep 3

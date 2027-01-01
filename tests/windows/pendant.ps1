@@ -17,7 +17,7 @@ function Chiffree { @($zones[0..2] | ForEach-Object { [Math]::Round([BitConverte
 function Etat2 { "$(Chiffrement) ; chiffre jusqu'a $(Chiffree) Mo ; ReiserFS $([Proto]::Volume($x)) Mo, partition $(Partition) Mo" }
 function Cle { Unlock-BitLocker $x -RecoveryPassword $cle -ErrorAction Continue | Out-Null; Start-Sleep 1; Attend; if ((Verrou) -eq 'Unlocked') { 0 } else { 1 } }
 function Relu($quoi) { $c = "$([Proto]::Relit($r))$([Place]::Relit("${r}place"))"; Verifie "$quoi : fichiers et place ajoutee identiques" ($c -eq '') $c }
-foreach ($genre in 'place utilisee', 'tout chiffre') {
+foreach ($genre in 'tout chiffre', 'place utilisee') {
     $d = "$t\pendant.vhdx"; Dismount-DiskImage $d -ErrorAction SilentlyContinue | Out-Null; Remove-Item $d -ErrorAction SilentlyContinue
     $null = Diskpart "create vdisk file=$d maximum=1800 type=expandable", 'attach vdisk', 'create partition primary size=400', 'format fs=ntfs quick', 'assign letter=V'
     Enable-BitLocker $x -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -UsedSpaceOnly:($genre -ne 'tout chiffre') -ErrorAction Continue | Out-Null

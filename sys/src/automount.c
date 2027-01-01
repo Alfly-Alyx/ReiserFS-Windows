@@ -420,6 +420,7 @@ RfsdFveRoomIsEncrypted (IN PRFSD_VCB Vcb, IN ULONGLONG From, IN ULONGLONG To, OU
     PUCHAR              Page;
     ULONGLONG           At, Step;
     ULONG               Size = sizeof(Extents), Count, Clear = 0, Lost = 0, i, j;
+    BOOLEAN             InClear;
     NTSTATUS            Status;
 
     PAGED_CODE();
@@ -458,16 +459,18 @@ RfsdFveRoomIsEncrypted (IN PRFSD_VCB Vcb, IN ULONGLONG From, IN ULONGLONG To, OU
         if (!NT_SUCCESS(Status)) {
             break;
         }
-        if (RfsdIsFveProbe(Page, At)) {
-            Clear++;
-            continue;
-        }
+        InClear = RfsdIsFveProbe(Page, At);
         Status = RfsdReadAt(Vcb->TargetDeviceObject, (LONGLONG) At, Page);
-        if (!NT_SUCCESS(Status) || RfsdIsFveProbe(Page, At)) {
+        if (!NT_SUCCESS(Status)) {
+            break;
+        }
+        if (RfsdIsFveProbe(Page, At)) {
+            Clear += InClear;
             continue;
         }
 
-        // Never written, or BitLocker has just taken it over
+        // Never written, or BitLocker has just taken it over.  In clear on the disk and not through the volume: left
+        // by a cut before BitLocker took the room, which it did not rewrite.  The text written again tells.
         Lost++;
         for (j = 0; j < RFSD_OTHER_PAGE; j += 16) {
             RtlCopyMemory(Page + j, "ReiserFS", 8);
