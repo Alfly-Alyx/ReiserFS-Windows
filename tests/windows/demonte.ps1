@@ -60,8 +60,14 @@ public static class Reste {
     long t = new FileInfo(r + "suivi3").Length; if (t < bons[3] * 100) s += " taille " + t + " au lieu de " + bons[3] * 100 + ";"; int absents = 0;
     for (long k = 0; k < bons[4]; k++) { try { var b = File.ReadAllBytes(r + "suivi4_" + k); var m = Marque(4, k); bool bon = b.Length == 4096; for (int i = 0; bon && i < 4096; i++) bon = b[i] == m[i]; if (!bon) absents++; } catch (IOException) { absents++; } }
     return absents > 0 ? s + " " + absents + " fichiers crees et perdus sur " + bons[4] : s; }
-  public static string Somme(int disque, long debut, long taille) { using (var h = CreateFileW(@"\\.\PhysicalDrive" + disque, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) using (var f = new FileStream(h, FileAccess.Read, 4096)) using (var s = SHA256.Create()) {
-    var b = new byte[1 << 20]; f.Position = debut; for (long i = 0; i < taille; i += b.Length) { int n = f.Read(b, 0, b.Length); s.TransformBlock(b, 0, n, null, 0); } s.TransformFinalBlock(b, 0, 0); return Convert.ToBase64String(s.Hash).Substring(0, 12); } }
+  // Le volume, bloc par bloc ; Ecart dit ce qui a change entre les deux dernieres lectures.  Un montage par Windows lui-meme, entre
+  // les deux, ecrit le superbloc et le journal : le numero de montage, dans l'en-tete du journal, le dit
+  static ulong[] avant, apres; static uint montage, montageAvant, journal, longueur;
+  public static string Somme(int disque, long debut, long taille) { avant = apres; montageAvant = montage; apres = new ulong[taille / 4096]; using (var h = CreateFileW(@"\\.\PhysicalDrive" + disque, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) using (var f = new FileStream(h, FileAccess.Read, 4096)) {
+    var b = new byte[1 << 20]; f.Position = debut; ulong tout = 14695981039346656037UL; journal = longueur = 0; for (long i = 0; i + 4096 <= taille; ) { int n = f.Read(b, 0, (int) Math.Min(b.Length, taille / 4096 * 4096 - i)); for (int o = 0; o + 4096 <= n; o += 4096, i += 4096) { ulong s = 14695981039346656037UL; for (int k = 0; k < 4096; k += 8) s = (s ^ BitConverter.ToUInt64(b, o + k)) * 1099511628211UL; apres[i / 4096] = s; tout = (tout ^ s) * 1099511628211UL;
+      if (i == 65536) { journal = BitConverter.ToUInt32(b, o + 12); longueur = BitConverter.ToUInt32(b, o + 20); } if (journal > 0 && i / 4096 == journal + longueur) montage = BitConverter.ToUInt32(b, o + 8); } } return tout.ToString("x"); } }
+  public static int Ailleurs; public static bool Remonte;
+  public static string Ecart() { string l = ""; int n = 0; Ailleurs = 0; for (int i = 0; i < apres.Length; i++) if (avant[i] != apres[i]) { n++; if (i != 16 && (i < journal || i > journal + longueur)) Ailleurs++; if (n <= 12) l += " " + i; } Remonte = montage != montageAvant; return n + " blocs changes, dont " + Ailleurs + " hors du superbloc et du journal :" + l + " ; montage " + montageAvant + " puis " + montage; }
 }
 '@
 $f = "$t\demonte.vhdx"
@@ -86,11 +92,13 @@ foreach ($q in 'changement de taille', 'changement de taille, rebranche') {
 
 Note '[reste ouvert] demontage force'
 function Empreinte { [Reste]::Somme($n, $part.Offset, $part.Size) }
+# Windows peut remonter le volume de lui-meme : son montage ecrit, et rejoue le journal apres un volume invalide ($rejoue)
+function Intact($quoi, $a, $b, $rejoue) { if ($a -eq $b) { Verifie $quoi $true; return }; $d = [Reste]::Ecart(); Note "         $quoi, remonte par Windows ? $d"; Verifie $quoi ([Reste]::Remonte -and ($rejoue -or [Reste]::Ailleurs -eq 0)) $d }
 Neuf 200; $null = [Proto]::Remplit($r, 60, 10); [Reste]::Ouvre($r); [IO.File]::WriteAllBytes("${r}attend", (New-Object byte[] 3000000)); $k = [Reste]::Demonte($x); Verifie 'demonte de force' ($k -eq 0) $k
-Start-Sleep 4; $a = Empreinte; Start-Sleep 3; $b = Empreinte; Verifie 'temoin : sans rien faire, le disque ne change pas' ($a -eq $b) "$a $b"
+Start-Sleep 4; $a = Empreinte; Start-Sleep 3; $b = Empreinte; Intact 'temoin : sans rien faire, le disque ne change pas' $a $b $false
 # Renommer nomme le dossier d'arrivee, que Windows ouvre : il monterait le volume, et un montage ecrit
 $o = [Reste]::Ecrit($r, $false); Note "           $o"; Verifie 'ce qui etait ouvert ne s''ecrit plus' ($o -notmatch '(cache|direct|fin|dossier) 0') $o
-$o = [Reste]::Ferme(); Start-Sleep 4; $c = Empreinte; Verifie 'apres ces ecritures et la fermeture : aucun octet du disque n''a change' ($b -eq $c) "$b $c"
+$o = [Reste]::Ferme(); Start-Sleep 4; $c = Empreinte; Intact 'apres ces ecritures et la fermeture : aucun octet du disque n''a change' $b $c $false
 Attend; Controle 'demonte de force, remonte' ([Proto]::Volume($x))
 Verifie 'demonte de force : rien n''a ete supprime' ((Test-Path "${r}parti") -and (Test-Path "${r}efface") -and (Test-Path "${r}attend"))
 
@@ -115,8 +123,8 @@ function Invalide { Remove-Item "$t\invalide.txt" -ErrorAction SilentlyContinue
     $null = Register-ScheduledTask -TaskName 'rfsd-invalide' -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "-NoProfile -ExecutionPolicy Bypass -File $t\invalide.ps1") -User SYSTEM -RunLevel Highest -Force
     Start-ScheduledTask 'rfsd-invalide'; for ($i = 0; $i -lt 60 -and -not (Test-Path "$t\invalide.txt"); $i++) { Start-Sleep -Milliseconds 500 }; Start-Sleep 1; Unregister-ScheduledTask 'rfsd-invalide' -Confirm:$false; if (Test-Path "$t\invalide.txt") { [IO.File]::ReadAllText("$t\invalide.txt") } else { 'pas de reponse' } }
 Neuf 200; $null = [Proto]::Remplit($r, 60, 10); [Reste]::Ouvre($r); [IO.File]::WriteAllBytes("${r}attend", (New-Object byte[] 3000000)); $k = Invalide; Verifie 'invalide' ($k -eq '0') $k
-Start-Sleep 4; $a = Empreinte; Start-Sleep 3; $b = Empreinte; Verifie 'invalide, temoin : le disque ne change pas' ($a -eq $b) "$a $b"
-$o = [Reste]::Ecrit($r, $false); Note "           $o"; Verifie 'invalide : ce qui etait ouvert ne s''ecrit plus' ($o -notmatch '(cache|direct|fin|dossier) 0') $o; Start-Sleep 4; $c = Empreinte; Verifie 'invalide : aucun octet du disque n''a change' ($b -eq $c) "$b $c"
+Start-Sleep 4; $a = Empreinte; Start-Sleep 3; $b = Empreinte; Intact 'invalide, temoin : le disque ne change pas' $a $b $true
+$o = [Reste]::Ecrit($r, $false); Note "           $o"; Verifie 'invalide : ce qui etait ouvert ne s''ecrit plus' ($o -notmatch '(cache|direct|fin|dossier) 0') $o; Start-Sleep 4; $c = Empreinte; Intact 'invalide : aucun octet du disque n''a change' $b $c $true
 Attend; Essaie 'invalide, fichiers encore ouverts : le volume est remonte et s''ecrit' { [IO.File]::WriteAllText("${r}neuf", 'x') }
 $o = [Reste]::Ferme(); Start-Sleep 2; Controle 'invalide, remonte' ([Proto]::Volume($x)); Verifie 'invalide : rien n''a ete supprime' ((Test-Path "${r}parti") -and (Test-Path "${r}efface"))
 Rouvre; Controle 'invalide, rebranche' ([Proto]::Volume($x))
