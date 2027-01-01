@@ -43,7 +43,7 @@ BOOLEAN NTAPI CcCopyWrite(PFILE_OBJECT F, PLARGE_INTEGER O, ULONG Length, BOOLEA
 {
     SLOT *s = of_file(F); ULONG p, End = O->LowPart + Length;
     if (End > s->Room) {
-        ULONG Room = max(End, s->Room * 2) + PAGE_SIZE; PUCHAR d = host_alloc(Room), m = host_alloc(Room / PAGE_SIZE + 1);
+        ULONG Room = (max(End, s->Room * 2) + 2 * PAGE_SIZE) & ~(PAGE_SIZE - 1); PUCHAR d = host_alloc(Room), m = host_alloc(Room / PAGE_SIZE + 1);
         memset(d, 0, Room); memset(m, 0, Room / PAGE_SIZE + 1);
         if (s->Data) { memcpy(d, s->Data, s->Room); memcpy(m, s->Dirty, s->Room / PAGE_SIZE); host_free(s->Data); host_free(s->Dirty); }
         s->Data = d; s->Dirty = m; s->Room = Room;
@@ -110,6 +110,8 @@ long p_write(int i, unsigned long Offset, void *Buffer, unsigned long Length)
     }
     return Status;
 }
+/* Une projection en memoire : les pages changent sans que le driver le sache */
+void p_map(int i, unsigned long Offset, void *Buffer, unsigned long Length) { LARGE_INTEGER O; O.QuadPart = Offset; Slot[i].Fcb.SectionObject.DataSectionObject = &Slot[i].File; CcCopyWrite(&Slot[i].File, &O, Length, TRUE, Buffer); Promises--; }
 unsigned long p_size(int i) { return Slot[i].Fcb.Header.FileSize.LowPart; }
 int  p_ahead(int i) { return Slot[i].Used && IsFlagOn(Slot[i].Fcb.Flags, FCB_AHEAD) != 0; }
 long p_flush(int i) { return RfsdFlushFile(&Slot[i].Fcb); }

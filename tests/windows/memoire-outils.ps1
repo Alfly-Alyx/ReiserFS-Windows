@@ -27,6 +27,10 @@ public static class Mem {
     for (int i = 0; i < 12; i++) { var b = new byte[1 + (i * 7919 + tour * 131) % 90000]; b[0] = (byte)i; File.WriteAllBytes(d + "a" + i, b); if (File.ReadAllBytes(d + "a" + i).Length != b.Length) return "a" + i; }
     if (!CreateHardLinkW(d + "dur", d + "a1", IntPtr.Zero)) return "lien " + Marshal.GetLastWin32Error();
     if (CreateSymbolicLinkW(d + "sym", c, 2) == 0) return "symbolique " + Marshal.GetLastWin32Error(); File.ReadAllBytes(d + "sym");
+    // Un lien vers un dossier, ouvert avec une barre a la fin et a travers lui : Windows garde de la memoire si le reste du nom lui est mal rendu
+    Directory.CreateDirectory(d + "vrai\\bas"); if (CreateSymbolicLinkW(d + "symd", "vrai", 3) == 0) return "symbolique, dossier " + Marshal.GetLastWin32Error();
+    for (int i = 0; i < 3; i++) foreach (var q in new[] { "symd\\", "symd", "symd\\bas", "symd\\bas\\", "sym\\" }) using (var h = CreateFileW(d + q, 0x80000000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) if (h.IsInvalid && q != "sym\\") return q + " " + Marshal.GetLastWin32Error();
+    Directory.Delete(d + "symd");
     Directory.CreateDirectory(d + "sous\\deux"); File.Move(d + "a2", d + "sous\\deux\\b"); Directory.Move(d + "sous", d + "autre"); File.Delete(d + "a3"); File.Move(d + "a4", d + "a3");
     using (var s = new FileStream(d + "a5", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)) { s.Lock(0, 10); s.SetLength(200000); s.Flush(true); s.SetLength(10); s.Unlock(0, 10); }
     using (var m = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateFromFile(d + "a6", FileMode.Open, null, 131072)) using (var v = m.CreateViewAccessor()) v.Write(5000, tour);
@@ -72,9 +76,9 @@ function Series($quoi, $fois, $bloc, $chauffe = 5, $admis = 0) {
     Note "  $quoi : 2 x $fois tours en $duree s ; $($k -join ' ; ') ; identifiants du noyau $($a.P) > $($b.P) > $($c.P) ; IoFc $(Combien $a 'IoFc') > $(Combien $b 'IoFc') > $(Combien $c 'IoFc') blocs"
     if ($l) { Note "         grossissent : $($l -join ' | ')" }
     $script:fuite = @($notre | Where-Object { (Combien $c $_) - (Combien $b $_) -ge [Math]::Max(2, $fois / 4) -and (Combien $b $_) -ge (Combien $a $_) }) -join ' '
-    $script:parTour = [Math]::Max(0, [Math]::Min($c.P - $b.P, $b.P - $a.P) / $fois); $script:garde = $script:parTour - $admis -ge 0.5; $script:grossit = @($l)
+    $script:iofc = (Combien $c 'IoFc') - (Combien $b 'IoFc'); $script:parTour = [Math]::Max(0, [Math]::Min($c.P - $b.P, $b.P - $a.P) / $fois); $script:garde = $script:parTour - $admis -ge 0.5; $script:grossit = @($l)
 }
 function Fuit($quoi, $fois, $bloc, $chauffe = 5, $admis = 0) {      # $admis : identifiants que Windows garde par tour sans nous
     Series $quoi $fois $bloc $chauffe $admis
-    Verifie "$quoi : les operations passent" ($script:souci -eq '') $script:souci; Verifie "$quoi : le driver rend sa memoire" ($script:fuite -eq '') $script:fuite; Verifie "$quoi : pas d'identifiant garde" (-not $script:garde) "$($script:parTour) par tour, temoin $admis"
+    Verifie "$quoi : les operations passent" ($script:souci -eq '') $script:souci; Verifie "$quoi : le driver rend sa memoire" ($script:fuite -eq '') $script:fuite; Verifie "$quoi : IoFc ne grossit pas" ($script:iofc -lt $fois / 2) $script:iofc; Verifie "$quoi : pas d'identifiant garde" (-not $script:garde) "$($script:parTour) par tour, temoin $admis"
 }

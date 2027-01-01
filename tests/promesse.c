@@ -6,7 +6,7 @@
 #define main host_main
 #include "host.c"
 #undef main
-void p_start(void), p_lazy(int), p_close(int), p_room(void); int p_open(const unsigned long *), p_ahead(int);
+void p_map(int, unsigned long, void *, unsigned long), p_start(void), p_lazy(int), p_close(int), p_room(void); int p_open(const unsigned long *), p_ahead(int);
 long p_write(int, unsigned long, void *, unsigned long), p_flush(int); unsigned long p_size(int), p_promised(void);
 extern unsigned long Lost, Promises;
 #define FULL ((long) 0xC000007F)
@@ -34,6 +34,30 @@ static int same(int i)
     }
     return 1;
 }
+/* Fichier creux, un bloc par page de 4 Kio, ecrit par le cache ou par une projection, sur un volume qui n'a que la place de ces blocs */
+static int sparse(unsigned long t, int mapped)
+{
+    enum { PAGES = 300 }; static unsigned char want[PAGES * 4096 + 3]; unsigned long root[2] = { 1, 2 }, key[2], full[2], i, n, got, before, at; unsigned __int64 size = 0; int s; long st; char name[40];
+    sprintf(name, "creux %lu %d", t, mapped); if (k_create(root, name, 0, t, key) < 0 || k_resize(key, sizeof(want), t) < 0) return bad("creux", 0);
+    sprintf(name, "autour %lu %d", t, mapped); if (k_create(root, name, 0, t, full) < 0) return bad("creux", 1);
+    memset(want, 0, sizeof(want)); if ((s = p_open(key)) < 0) return bad("creux, ouvrir", 0);
+    /* Un premier bloc par morceau d'arbre, pour que l'arbre soit deja la */
+    for (i = 0; i < PAGES; i += 20) { memset(buffer, 1 + i % 200, BlockSize); memcpy(want + i * 4096, buffer, BlockSize); if (k_write(key[0], key[1], i * 4096, buffer, BlockSize, t) < 0) return bad("creux, debut", i); }
+    p_close(s); s = p_open(key); k_sync(); before = k_free(); memset(buffer, 0xA5, PART);
+    if (mapped) for (at = 0; k_free() > PAGES + 40; at += n) { n = (unsigned long) min((unsigned long long) PART, (k_free() - PAGES - 40ull) * BlockSize); if ((st = k_write(full[0], full[1], at, buffer, n, t)) < 0) return bad("creux, remplir", st); }
+    k_sync();
+    for (i = 0; i < PAGES; i++) if (i % 20) {
+        unsigned long in = BlockSize * (next_random() % (4096 / BlockSize ? 4096 / BlockSize : 1)); at = i * 4096 + in; n = BlockSize; if (n > 4096) n = 4096; memset(buffer, 1 + i % 200, n);
+        if (mapped) p_map(s, at, buffer, n); else if ((st = p_write(s, at, buffer, n)) < 0) return bad("creux, ecrire", st);
+        memcpy(want + at, buffer, n);
+    }
+    /* La projection part de ce que le disque avait */
+    if (mapped) for (i = 0; i < PAGES; i += 20) p_map(s, i * 4096, want + i * 4096, 4096);
+    if ((st = p_flush(s)) < 0 || Lost) return bad(mapped ? "PROJECTION PERDUE" : "CREUX PERDU", st);
+    p_close(s); k_sync();
+    for (at = 0; at < sizeof(want); at += PART) { got = 0; if (k_read(key[0], key[1], at, back, PART, &size, &got) < 0 || size != sizeof(want) || memcmp(back, want + at, got)) { for (i = 0; i < got && back[i] == want[at + i]; i++) ; printf("  projection %d : %lu octets sur %lu, octet %lu : %d au lieu de %d\n", mapped, got, (unsigned long) size, at + i, back[i], want[at + i]); return bad("creux, relecture", at); } }
+    return check_tree("creux") && k_resize(full, 0, t) >= 0 && k_sync() >= 0;
+}
 int main(int argc, char **argv)
 {
     unsigned long root[2] = { 1, 2 }, big[2], dir[2], key[2], turns = atoi(argv[3]), t, n, at, cached, most = 0, promised, names = 0, refused = 0; unsigned long long hold; int i, files, small; char target[4000], name[300], out[200]; long st;
@@ -42,6 +66,7 @@ int main(int argc, char **argv)
     if (!load_image(argv[1]) || !check_tree("depart") || k_start() < 0) { printf("  ECHEC depart\n"); return 2; }
     KeepLog = 0; p_start(); memset(target, 't', sizeof(target)); target[min(3900, BlockSize - 300)] = 0;
     for (t = 1; t <= turns; t++) {
+        if (!sparse(t, 0) || !sparse(t, 1)) return 1;
         Step = t; small = t % 3 == 0; files = small ? MANY : 1 + next_random() % 6;
         cached = (small ? 2u << 20 : t % 3 == 1 ? (getenv("RFSD_CACHE") ? atoi(getenv("RFSD_CACHE")) : 60u) << 20 : 4u << 20) + next_random() % (1u << 20);
         sprintf(name, "tour %lu", t); if (k_create(root, name, 1, t, dir) < 0 || k_create(dir, "gros", 0, t, big) < 0) return bad("depart du tour", 0), 1;

@@ -86,6 +86,8 @@ int main(int argc, char **argv)     /* image tirage etapes sortie */
         else if (n < 18) { do i = next_random() % count; while (O[i].kind != 2); if (!append(i, s)) return 1; }
         else if (n < 19 && at > 4 * BlockSize) { at -= (1 + next_random() % 3) * BlockSize; if (k_resize(big, at, s) < 0) return bad("raccourcir", "gros", 0); }     /* un peu de place */
         else { do i = next_random() % count; while (O[i].kind != 2); long st = k_remove(parent_key(O[i].parent), O[i].name, s); if (st < 0 && st != FULL) return bad("supprimer", O[i].name, st); if (st >= 0) O[i].kind = 0; else printf("  note : suppression refusee faute de place\n"); }
+        /* Un attribut et des dates ne demandent aucune place */
+        do i = next_random() % count; while (!O[i].kind); if (k_readonly(O[i].key, s % 2, s) < 0) return bad("attribut", O[i].name, 0);
         if (Grouped && next_random() % 9 == 0) k_sync();
         if (s % 25 == 0 && !reread("plein")) return 1;
         if (s % (steps / 4) == 0) {

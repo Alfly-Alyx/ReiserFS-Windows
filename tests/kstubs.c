@@ -394,6 +394,12 @@ long k_resize(const unsigned long *Object, unsigned __int64 Size, unsigned long 
     return done(RfsdSetFileSize(&TestVcb, &Key, Size, Time));
 }
 
+long k_readonly(const unsigned long *Object, int On, unsigned long Time)
+{
+    RFSD_KEY_IN_MEMORY Key = KEY_OF(Object);
+    return done(RfsdSetObjectInfo(&TestVcb, &Key, (BOOLEAN) (On != 0), (BOOLEAN) (On == 0), Time, Time, Time));
+}
+
 /* FSCTL_MOVE_FILE de BitLocker, comme RfsdMoveOpenFile */
 long k_move(const unsigned long *Object, unsigned long Index, unsigned long Target, unsigned long Count)
 {
