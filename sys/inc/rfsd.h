@@ -634,6 +634,7 @@ typedef struct _RFSD_VCB {
     struct _RFSD_JOURNAL_HEADER *DiskHeader;            // As we left them on the disk
     PRFSD_SUPER_BLOCK           DiskSuper;
     BOOLEAN                     SyncOnClose;            // The disk may be unplugged at any time
+    BOOLEAN                     SyncAppends;    // Study: what makes a file longer is sent at once
     BOOLEAN                     NoAhead;                // Writing is about to stop: nothing more waits in the cache
     BOOLEAN                     CanTrim;                // The disk wants to know which blocks are free
     BOOLEAN                     TrimFreed;              // At once, as Windows does by default

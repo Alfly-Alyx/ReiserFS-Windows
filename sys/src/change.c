@@ -929,6 +929,7 @@ RfsdAllowWriting (IN PRFSD_VCB Vcb)
 
     // 0: never, 1: always, otherwise as the disk is.  Read at each mount.
     Vcb->SyncOnClose = RfsdGetSetting(RTL_REGISTRY_SERVICES, L"rfsd\\Parameters", L"SyncOnClose", RfsdCanBeUnplugged(Vcb)) != 0;
+    Vcb->SyncAppends = Vcb->SyncOnClose && RfsdGetSetting(RTL_REGISTRY_SERVICES, L"rfsd\\Parameters", L"SyncAppends", 0) != 0;
     Vcb->IsHardDisk = RfsdDiskSays(Vcb, StorageDeviceSeekPenaltyProperty);
     Vcb->CanTrim = RfsdDiskSays(Vcb, StorageDeviceTrimProperty);
 
@@ -1284,7 +1285,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
     IO_STATUS_BLOCK     IoStatus;
     LARGE_INTEGER       First;
     LONGLONG            OldSize, NewSize, Range;
-    ULONG               Written = 0;
+    ULONG               Written = 0, OldBlocks;
     PUCHAR              Buffer;
     NTSTATUS            Status = STATUS_SUCCESS;
 
@@ -1436,6 +1437,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
         ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
         PagingIoAcquired = TRUE;
 
+        OldBlocks = Fcb->Inode->sd_blocks;
         Status = RfsdWriteParts(Fcb, Offset.QuadPart, Buffer, Length, RfsdNow(), FALSE, &Written);
 
         // After a failure, part of it may be written: the file gets its size back, as with NTFS
@@ -1482,6 +1484,11 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
 
         if (NT_SUCCESS(Status) && (IsFlagOn(FileObject->Flags, FO_WRITE_THROUGH) || IsFlagOn(IrpSp->Flags, SL_WRITE_THROUGH))) {
             Status = RfsdSyncChanges(Vcb);
+        } else if (NT_SUCCESS(Status) && Vcb->SyncAppends && (NewSize != OldSize || Fcb->Inode->sd_blocks != OldBlocks)) {
+            Status = RfsdSendChanges(Vcb);
+            if (!NT_SUCCESS(Status) && !Vcb->GroupFailed) {     // It is only late
+                Status = STATUS_SUCCESS;
+            }
         }
 
         if (NT_SUCCESS(Status)) {

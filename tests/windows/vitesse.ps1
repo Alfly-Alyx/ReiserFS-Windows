@@ -60,6 +60,8 @@ $q = Get-DiskImage $f | Get-Disk; $dis = "\\.\PhysicalDrive$($q.Number)"
 Note "         disque virtuel VHD fixe de 1500 Mo, bus $($q.BusType), sur le disque $((Get-Partition -DriveLetter $env:SystemDrive[0] | Get-Disk).FriendlyName) ; antivirus actif : $((Get-MpComputerStatus -ErrorAction SilentlyContinue).RealTimeProtectionEnabled)"
 $gros = 256; $mesures = @{}
 function Garde($cle, $x) { if (-not $mesures.ContainsKey($cle)) { $mesures[$cle] = New-Object Collections.ArrayList }; $null = $mesures[$cle].Add($x) }
+# Etude, sur cette branche seulement : ce cas a la place des vitesses habituelles
+. "$here\ajouts.ps1"; return
 Note '[un fichier cree, pas encore ferme : son nom est-il sur le disque ?]'
 [Vit]::Retirable($dis, $true); Note "         $([Vit]::Reglage($dis))"
 foreach ($fs in 'FAT32', 'exFAT', 'ReiserFS') {
