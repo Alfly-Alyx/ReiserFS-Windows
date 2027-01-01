@@ -1619,9 +1619,9 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
 }
 
 /*
- * The cache could not give back the page that holds the old end of the file.  What it has after that end was never
- * part of the file, and now it is: it must read as zeros, as on the disk.  The caller holds Fcb->MainResource
- * exclusively, catches exceptions, and has told the cache the new size.
+ * The cache could not give back the page that holds the end of the file, when it was cut there or before it grows.
+ * What this page has after that end is not part of the file, and must read as zeros once it is, as on the disk.
+ * The caller holds Fcb->MainResource exclusively, catches exceptions, and has told the cache the new size.
  */
 static VOID
 RfsdZeroOldEnd (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG OldSize, IN LONGLONG Next)
@@ -1644,7 +1644,8 @@ RfsdZeroOldEnd (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG OldSiz
 /*
  * The caller holds Fcb->MainResource.  ForSection: Windows makes the file longer while it creates a section on
  * it, in this thread.  DataSectionObject may already be there, but unfinished: a cache made now would wait for
- * it, that is for us, for ever.  Without a cache there is nothing to tell either.
+ * it, that is for us, for ever.  Without a cache there is nothing to tell either.  With one, it learns the new
+ * size and nothing else: after the end, its last page already has zeros.
  */
 NTSTATUS
 RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size, IN BOOLEAN ForSection)
@@ -1670,7 +1671,7 @@ RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size, 
     }
 
     if (Fcb->SectionObject.DataSectionObject &&
-        (!ForSection || Fcb->SectionObject.SharedCacheMap || IsFlagOn(Fcb->Flags, FCB_AHEAD))) {
+        (!ForSection || IsFlagOn(Fcb->Flags, FCB_AHEAD))) {
         Status = RfsdFlushFile(Fcb);
         if (!NT_SUCCESS(Status)) {
             return Status;
@@ -1700,12 +1701,12 @@ RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size, 
 
             // The page with the end of the file: what followed it must read as zeros
             First.QuadPart = min(Size, OldSize) & ~((LONGLONG) PAGE_SIZE - 1);
-            if (!CcPurgeCacheSection(&Fcb->SectionObject, &First, 0, FALSE) && NT_SUCCESS(Status) && Size > OldSize) {
+            if (!ForSection && !CcPurgeCacheSection(&Fcb->SectionObject, &First, 0, FALSE) && NT_SUCCESS(Status)) {
                 if (!FileObject->PrivateCacheMap) {
                     CcInitializeCacheMap(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize, FALSE,
                                          &RfsdGlobal->CacheManagerCallbacks, Fcb);
                 }
-                RfsdZeroOldEnd(Fcb, FileObject, OldSize, Size);
+                RfsdZeroOldEnd(Fcb, FileObject, min(Size, OldSize), Size > OldSize ? Size : MAXLONGLONG);
             }
 
             if (Initialized) {
