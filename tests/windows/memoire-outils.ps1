@@ -45,6 +45,16 @@ public static class Mem {
     using (var h = CreateFileW(@"\\.\" + x, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { foreach (uint c in new uint[] { 0x90064, 0x9006F, 0x9EEE0, 0x9FFF0 }) if (Ctl(h, c) != 0) n++; }
     CreateSymbolicLinkW(d + "casse", "nulle\\part", 2); n += Refuse(() => File.ReadAllText(d + "casse")); CreateSymbolicLinkW(d + "rond", "rond", 2); n += Refuse(() => File.ReadAllText(d + "rond"));
     Directory.Delete(d, true); return n; }
+  // Ecrire sans fin dans deux fichiers, par le cache, jusqu'au premier refus ; garde : fermer seulement apres Arrete
+  static Thread[] ecrit; static volatile bool assez; static int erreurs; static List<FileStream> tenus = new List<FileStream>();
+  public static void Commence(string x, int garde) { assez = false; erreurs = 0; ecrit = new Thread[2]; var pret = new CountdownEvent(2);
+    for (int k = 0; k < 2; k++) { int q = k; ecrit[k] = new Thread(() => { FileStream s = null; var b = new byte[q == 0 ? 1 << 20 : 5000]; bool dit = false; for (int i = 0; i < b.Length; i += 512) b[i] = 77;
+      try { s = new FileStream(x + "\\pendant" + q, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite, 4096); while (!assez) { if (s.Position > 60 << 20) s.Position = 0; s.Write(b, 0, b.Length); if (!dit) { dit = true; pret.Signal(); } } }
+      catch (Exception) { Interlocked.Increment(ref erreurs); if (!dit) pret.Signal(); }
+      if (s != null) { if (garde != 0) lock (tenus) tenus.Add(s); else Ferme(s); } }); ecrit[k].IsBackground = true; ecrit[k].Start(); } pret.Wait(20000); }
+  static void Ferme(FileStream s) { try { s.Dispose(); } catch (Exception) { } try { s.SafeFileHandle.Dispose(); } catch (Exception) { } }
+  // Rend le nombre d'ecritures refusees
+  public static int Arrete() { Thread.Sleep(300); assez = true; foreach (var f in ecrit) if (!f.Join(60000)) return -1; foreach (var s in tenus) Ferme(s); tenus.Clear(); return erreurs; }
   public static int Prepare() { using (var h = CreateFileW(@"\\.\Rfsd", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) return h.IsInvalid ? 100000 + Marshal.GetLastWin32Error() : Ctl(h, 0x22A003); }
   public static int Poignees() { return System.Diagnostics.Process.GetProcessById(4).HandleCount; }
 }
