@@ -160,7 +160,7 @@ def refus(quoi, N, M, genre='reiserfs', duree=0):
     NTFS est un temoin : ce qu'il fait est note, pas verifie."""
     note('[%s]' % quoi); x = Disque(disque('ancien', genre)); x.hasard = genre == 'ntfs'; notre = genre == 'reiserfs'; juge = verifie if notre else lambda q, ok, d='': note('  temoin', q, 'oui' if ok else 'NON', d)
     invite("$depuis = Get-Date; $null = New-ItemProperty %s SyncOnClose -PropertyType DWord -Value 0 -Force; 'ok'" % CLE)
-    k, l = branche('nbd+unix:///?socket=' + x.nom, ',werror=report'); x.bon = DEBUT + (36 << 20) if notre else 0
+    k, l = branche('nbd+unix:///?socket=' + x.nom, ',werror=report'); x.bon = DEBUT + (33 << 20) if notre else 0
     P = "'%s:\\', %d, %d)" % (l, N, M)
     try:
         t = time.time(); r = invite('[Charge]::Promet(' + P, 400 if notre else 900); note('pendant le refus :', r, ';', x.refuses, 'ecritures refusees par le disque, en %d s' % (time.time() - t)); verifie(quoi + ' : le disque a refuse', x.refuses > 0)

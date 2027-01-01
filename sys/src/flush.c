@@ -65,7 +65,7 @@ RfsdFlushInList (IN PRFSD_VCB Vcb, IN PRFSD_FCB Fcb, IN BOOLEAN Tell, OUT PLIST_
 
     InterlockedIncrement((LONG *) &Fcb->ReferenceCount);
     ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
-    Status = RfsdFlushFileAnd(Fcb, Tell);
+    Status = RfsdFlushFileAnd(Fcb, Tell && Fcb->OpenHandleCount == 0);      // Otherwise a program can still ask for it
 #if RFSD_JOURNAL_WRITE
     if (Tell && !NT_SUCCESS(Status) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
         RfsdTellLoss(Vcb, Fcb);         // Many callers have nobody to tell

@@ -116,6 +116,7 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdTellLoss)
 #pragma alloc_text(PAGE, RfsdNotePages)
 #pragma alloc_text(PAGE, RfsdNotePagesRead)
+#pragma alloc_text(PAGE, RfsdIsRefused)
 #pragma alloc_text(PAGE, RfsdTakeLoss)
 #pragma alloc_text(PAGE, RfsdFlushContents)
 #pragma alloc_text(PAGE, RfsdFindPdo)
@@ -653,7 +654,28 @@ RfsdNotePagesRead (IN PRFSD_FCB Fcb, IN LONGLONG Start, IN LONGLONG End)
     ExReleaseFastMutex(&Fcb->Vcb->AheadMutex);
 }
 
-/* The status of the pages that were refused and never written since; it is told only once. */
+/* Was one of these bytes refused and never written since?  The disk then has something older there. */
+BOOLEAN
+RfsdIsRefused (IN PRFSD_FCB Fcb, IN LONGLONG Start, IN LONGLONG End)
+{
+    BOOLEAN Found = FALSE;
+    ULONG   i;
+
+    PAGED_CODE();
+
+    if (!NT_SUCCESS(Fcb->PagesLost)) {
+        ExAcquireFastMutex(&Fcb->Vcb->AheadMutex);
+        for (i = 0; i < RTL_NUMBER_OF(Fcb->Refused); i++) {
+            if (Start < Fcb->Refused[i].End && End > Fcb->Refused[i].Start) {
+                Found = TRUE;
+            }
+        }
+        ExReleaseFastMutex(&Fcb->Vcb->AheadMutex);
+    }
+    return Found;
+}
+
+/* The status of the pages that were refused and never written since; it is told only once, to a program that waits for it. */
 NTSTATUS
 RfsdTakeLoss (IN PRFSD_FCB Fcb)
 {
@@ -683,7 +705,7 @@ RfsdFlushContents (IN PRFSD_FCB Fcb)
     PAGED_CODE();
 
     CcFlushCache(&Fcb->SectionObject, NULL, 0, &IoStatus);
-    Lost = RfsdTakeLoss(Fcb);
+    Lost = Fcb->OpenHandleCount > 0 ? Fcb->PagesLost : RfsdTakeLoss(Fcb);       // A program can still ask
     if (IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
         return STATUS_SUCCESS;
     }
@@ -1631,7 +1653,9 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
                 Status = IoStatus.Status;
                 __leave;
             }
-            Purged = Range ? RfsdPurgeRange(&Fcb->SectionObject, First.QuadPart, First.QuadPart + Range) : RfsdPurgeCache(Fcb);
+            // What the disk refused can be a page that the cache holds and no longer knows to be changed: the only copy
+            Purged = !RfsdIsRefused(Fcb, First.QuadPart, Range ? First.QuadPart + Range : MAXLONGLONG) &&
+                     (Range ? RfsdPurgeRange(&Fcb->SectionObject, First.QuadPart, First.QuadPart + Range) : RfsdPurgeCache(Fcb));
         }
 
         ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
@@ -1649,6 +1673,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
             Fcb->Inode->i_size = OldSize;       // Even if the disk refuses that too
             Written = 0;
         }
+        RfsdNotePages(Fcb, Offset.QuadPart, Offset.QuadPart + Written, STATUS_SUCCESS);
         NewSize = (LONGLONG) Fcb->Inode->i_size;
         RfsdSetSizes(Fcb, NewSize);
 
