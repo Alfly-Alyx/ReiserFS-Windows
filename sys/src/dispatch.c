@@ -22,10 +22,6 @@ extern PRFSD_GLOBAL RfsdGlobal;
 #pragma alloc_text(PAGE, RfsdQueueRequest)
 #pragma alloc_text(PAGE, RfsdDeQueueRequest)
 #pragma alloc_text(PAGE, RfsdDispatchRequest)
-#pragma alloc_text(PAGE, RfsdFailDismounted)
-#if RFSD_JOURNAL_WRITE
-#pragma alloc_text(PAGE, RfsdIsAnotherVolume)
-#endif
 #pragma alloc_text(PAGE, RfsdBuildRequest)
 #endif
 
