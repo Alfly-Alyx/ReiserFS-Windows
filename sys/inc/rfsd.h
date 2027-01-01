@@ -2558,6 +2558,9 @@ VOID
 RfsdSuspendWriting (IN PRFSD_VCB Vcb, IN BOOLEAN ForGood);
 
 VOID
+RfsdAbandonWriting (IN PRFSD_VCB Vcb);
+
+VOID
 RfsdResumeWriting (IN PRFSD_VCB Vcb);
 
 NTSTATUS
