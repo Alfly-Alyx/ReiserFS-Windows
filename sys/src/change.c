@@ -2702,8 +2702,11 @@ RfsdIsSizeTool (IN PIRP Irp)
         return NotSizeTool;
     }
     Name = (PCSTR) PsGetProcessImageFileName(Process);
-    if (_stricmp(Name, "vds.exe") == 0) {
-        return DiskService;
+    if (_stricmp(Name, "vds.exe") == 0) {       // Anyone can give this name to a program: the token says more
+        Token = PsReferencePrimaryToken(Process);
+        Found = SeTokenIsAdmin(Token);          // Not a privilege: the service does not enable it
+        PsDereferencePrimaryToken(Token);
+        return Found ? DiskService : NotSizeTool;
     }
     if (_stricmp(Name, "svchost.exe") != 0) {
         return NotSizeTool;
