@@ -103,9 +103,10 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
 
 	// Only if we're looking up *exactly* the root node, load it, and return it
     if (FullFileName->Length == 2 && FullFileName->Buffer[0] == L'\\') {		
-        if (!RfsdLoadInode(Vcb, &(ParentMcb->Key), Inode))  {
+        Status = RfsdLoadStatData(Vcb, &(ParentMcb->Key), Inode);
+        if (!NT_SUCCESS(Status)) {
             if (!Vcb->Damaged) {
-                return Status;
+                return RfsdNotLoaded(Vcb, Status, STATUS_OBJECT_NAME_NOT_FOUND);
             }
             // Windows opens the root to ask for the name of the file system, and offers no
             // repair without it.  With this size, listing the root is tried, and fails.
@@ -168,8 +169,9 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
 				
                 // Load the parent directory's inode / stat data structure
 				// For ReiserFS, I'd need the parent's key.  This has to be a key leading to a directory... I'm just getting it to pass it to scan.				
-				if (!RfsdLoadInode(Vcb, &(ParentMcb->Key), &in)) {
-                    Status = Vcb->Damaged ? STATUS_FILE_CORRUPT_ERROR : STATUS_OBJECT_NAME_NOT_FOUND;
+				Status = RfsdLoadStatData(Vcb, &(ParentMcb->Key), &in);
+				if (!NT_SUCCESS(Status)) {
+                    Status = RfsdNotLoaded(Vcb, Status, STATUS_OBJECT_NAME_NOT_FOUND);
                     break;
                 }
 
@@ -227,9 +229,10 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
 						key.k_dir_id = DirectoryEntry.deh_dir_id;
 						key.k_objectid = DirectoryEntry.deh_objectid;
 
-                        if (!RfsdLoadInode(Vcb, &key, &in)) {
+                        Status = RfsdLoadStatData(Vcb, &key, &in);
+                        if (!NT_SUCCESS(Status)) {
                             ExFreePool(FoundName.Buffer);
-                            Status = Vcb->Damaged ? STATUS_FILE_CORRUPT_ERROR : STATUS_OBJECT_NAME_NOT_FOUND;
+                            Status = RfsdNotLoaded(Vcb, Status, STATUS_OBJECT_NAME_NOT_FOUND);
                             break;
                         }
                         if (S_ISDIR(in.i_mode)) {
@@ -245,7 +248,7 @@ RfsdLookupFileName (IN PRFSD_VCB    Vcb,
                     ExFreePool(FoundName.Buffer);
 
                     if (!Mcb) {
-                        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+                        Status = STATUS_INSUFFICIENT_RESOURCES;     // The file exists
                         break;
                     }
 
