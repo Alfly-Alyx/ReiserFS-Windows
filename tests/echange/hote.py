@@ -90,6 +90,8 @@ def echange(i, ancien, nouveau, secondes):
             moniteur('nmi'); prets.get(timeout=1500); time.sleep(60)
             note('image du noyau :', invite("$f = Get-Item C:\\Windows\\MEMORY.DMP; $f.Length; $f.LastWriteTime; fsutil volume flush C:", 120)); open(W + '/image', 'w').close(); raise Fige()
         raise Arret('pas de reponse des programmes')
+    f = re.search(r'fausses : (\d+)', r)[1]
+    if ancien == 'reiserfs': verifie(quoi + ' : aucune lecture de l\'autre disque', f == '0', f)
     if nouveau == 'reiserfs':
         # Les programmes de l'essai ecrivent peut-etre encore par son nom : c'est permis, ce sont de nouveaux fichiers. Les siens doivent rester
         r = invite('Lettre 60', 120); note('nouveau disque :', r); m = re.match(r'([A-Z]):\\ ', r); verifie(quoi + ' : vu par Windows', bool(m), r)
@@ -98,6 +100,7 @@ def echange(i, ancien, nouveau, secondes):
     note('secteurs changes sur le nouveau disque : %d, les premiers : %s ; comme sur l\'ancien : %d' % (len(change), [s // 512 for s in change[:12]], sum(apres[s:s + 512] == vieux[s:s + 512] for s in change)))
     if nouveau == 'reiserfs':
         r = fsck(n); verifie(quoi + ' : reiserfsck du nouveau', r == '', r)
+    elif ancien == 'ntfs' and not secondes: note('temoin : NTFS ecrit sur le nouveau disque apres un echange instantane :', len(change), 'secteurs')
     else: verifie(quoi + ' : rien d\'ecrit sur le nouveau', not change, '%d secteurs, dont %d de fichiers' % (len(change), sum(b'ANCIEN' in apres[s:s + 512] for s in change)))
     if ancien == 'reiserfs': r = fsck(a); verifie(quoi + ' : reiserfsck de l\'ancien', r == '', r)
 

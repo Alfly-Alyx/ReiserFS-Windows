@@ -7,13 +7,20 @@ public static class Charge {
   [DllImport("kernel32")] static extern uint SetErrorMode(uint m); static Charge() { SetErrorMode(1); }
   static volatile bool fin; static Thread[] fils; static int ecrits, refus; static string premier;
   static byte[] Ancien(int n, int k) { var b = new byte[n]; for (int i = 0; i < n; i++) b[i] = (byte) (i * 31 + k); var m = System.Text.Encoding.ASCII.GetBytes("ANCIEN"); for (int i = 0; i + m.Length <= n; i += 512) Array.Copy(m, 0, b, i, m.Length); return b; }
-  public static void Commence(string r, int combien) { fin = false; ecrits = refus = 0; premier = ""; fils = new Thread[combien];
+  public static void Commence(string r, int combien) { fin = false; ecrits = refus = lus = autres = 0; premier = ""; fils = new Thread[combien + 1]; Lecteur(r + "temoin", combien);
     for (int t = 0; t < combien; t++) { int u = t; fils[t] = new Thread(() => { var g = new Random(u + 1); string d = r + "ancien" + u + "\\";
       for (int k = 0; !fin; k++) { try { Directory.CreateDirectory(d); string f = d + "ancien" + g.Next(40);
           if (g.Next(5) == 0) File.Delete(f); else using (var s = new FileStream(f, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, 1)) { var b = Ancien(1 + g.Next(4) * g.Next(60000), k); if (g.Next(2) == 0) s.Position = s.Length; if (s.Length > 600000) s.SetLength(0); s.Write(b, 0, b.Length); if (g.Next(4) == 0) s.Flush(true); }
           Interlocked.Increment(ref ecrits); } catch (Exception e) { if (Interlocked.Increment(ref refus) == 1) premier = e.Message; Thread.Sleep(20); } } }); fils[t].IsBackground = true; fils[t].Start(); } }
+  // Un fichier ouvert avant l'echange, lu sans cache : apres, une erreur ou les bonnes donnees, jamais celles de l'autre disque
+  [DllImport("kernel32", SetLastError=true)] static extern bool ReadFile(SafeFileHandle h, IntPtr p, int n, out int f, ref NativeOverlapped o);
+  [DllImport("kernel32")] static extern IntPtr VirtualAlloc(IntPtr a, IntPtr n, uint t, uint p);
+  static int lus, autres;
+  static void Lecteur(string n, int t) { var b = Ancien(1 << 20, 7); using (var s = new FileStream(n, FileMode.Create)) { s.Write(b, 0, b.Length); s.Flush(true); } var h = CreateFileW(n, 0x80000000, 3, IntPtr.Zero, 3, 0x20000000, IntPtr.Zero);
+    fils[t] = new Thread(() => { var g = new Random(99); var a = new byte[65536]; var p = VirtualAlloc(IntPtr.Zero, (IntPtr) 65536, 0x3000, 4); while (!fin) { int o = g.Next(16) * 65536, f; var v = new NativeOverlapped(); v.OffsetLow = o;
+        if (!ReadFile(h, p, 65536, out f, ref v) || f != 65536) { Thread.Sleep(20); continue; } Marshal.Copy(p, a, 0, 65536); bool bon = true; for (int i = 0; bon && i < 65536; i++) bon = a[i] == b[o + i]; if (bon) lus++; else autres++; Thread.Sleep(2); } h.Close(); }); fils[t].IsBackground = true; fils[t].Start(); }
   public static string Ou() { return ecrits + " ecritures, " + refus + " refus " + premier; }
-  public static string Finit() { fin = true; int reste = 0; foreach (var f in fils) if (!f.Join(60000)) reste++; return Ou() + " ; fils bloques : " + reste; }
+  public static string Finit() { fin = true; int reste = 0; foreach (var f in fils) if (!f.Join(60000)) reste++; return Ou() + " ; lectures : " + lus + ", fausses : " + autres + " ; fils bloques : " + reste; }
   // L'etat du noyau pendant qu'il tourne, pour le debogueur de Windows
   [StructLayout(LayoutKind.Sequential)] struct Ctl { public uint Version, Code; public IntPtr A, B, D, E, Fichier, Arret; public uint Options, Pages; }
   [DllImport("ntdll")] static extern int NtSystemDebugControl(int c, ref Ctl i, int n, IntPtr o, int m, out int r);
