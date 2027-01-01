@@ -1261,6 +1261,9 @@ RfsdCheckDismount (
         // below, long after the dismount.
         //
 
+#if RFSD_JOURNAL_WRITE
+        Vcb->NoAhead = TRUE;        // Nor may a program still fill the cache behind the purge: see RfsdWriteFile
+#endif
         RfsdPurgeVolume(Vcb, FALSE);
     }
 
