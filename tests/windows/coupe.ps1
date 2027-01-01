@@ -80,7 +80,14 @@ foreach ($mode in 'interne', 'USB') {
     Essaie "$mode : 800 operations comme sur NTFS" { $null = [Miroir]::Hasard("${r}hasard\", $m, 11, 800) }
     foreach ($essai in 'Dossier', 'SansCache') { $c = try { [Coupe]::$essai("$r$(if ($essai -eq 'SansCache') { 'sans' })") } catch { "$_" }; Verifie "$mode : $essai" ($c -eq '') $c }
     $n = [Coupe]::Plein("${r}plein"); Note "         disque plein apres $n octets : $([Coupe]::Erreur)"
+    # Dossiers et fichiers crees quand il ne reste presque rien : ce qui est refuse ne laisse rien, ce qui est accepte reste
+    $la = New-Object Collections.ArrayList; $non = 0; $traces = 0
+    foreach ($i in 0..1499) { $q = "${r}sous$([Math]::Floor($i / 40))"; $k = "$q\un nom assez long pour que l'arbre doive se diviser $i"
+        try { if ($i % 40 -eq 0) { $k = $q; $null = [IO.Directory]::CreateDirectory($q) } elseif ($i % 5 -eq 0) { $null = [IO.Directory]::CreateDirectory($k) } else { [IO.File]::WriteAllText($k, "contenu $i") }; $null = $la.Add(@($k, $i)) }
+        catch { $non++; if ((Test-Path -LiteralPath $k) -and -not ((Test-Path -LiteralPath $k -PathType Leaf) -and (Get-Item -LiteralPath $k).Length -eq 0)) { $traces++ } } }
+    Note "         disque plein : $($la.Count) dossiers et fichiers acceptes, $non refuses"; Verifie "$mode, disque plein : un refus ne laisse rien" ($non -gt 0 -and $traces -eq 0) "$non refus, $traces"
     [Coupe]::Vide($v); Detache $d; Fsck $d "$mode, disque plein"; $r = Rattache $d
+    $k = @($la | Where-Object { $p = $_[0]; -not ((Test-Path -LiteralPath $p -PathType Container) -or $(try { [IO.File]::ReadAllText($p) -ceq "contenu $($_[1])" } catch { $false })) }).Count; Verifie "$mode, disque plein : tout ce qui a ete accepte se relit" ($k -eq 0) $k
     $c = [Coupe]::RelitPlein("${r}plein", $n); Verifie "$mode : tout ce que le disque plein a accepte est la" ($n -gt 50MB -and $c -eq '') $c
     $c = [Coupe]::Date($r); Verifie "$mode : la date choisie par le programme reste" ($c -eq '') $c
     [IO.File]::Delete("${r}plein"); [Coupe]::Vide($v)

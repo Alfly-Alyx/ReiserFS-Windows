@@ -18,22 +18,23 @@ kernel="-fms-compatibility-version=19.30 -DRFSD_JOURNAL_WRITE=1 -DRFSD_FEW_BLOCK
 for f in tests/kstubs sys/src/{rfsd,rfsdblock,read,create,memory,misc,journal,transact,tree,object,link,optimize,resize}; do
     clang $common $kernel "-I$root/sys/inc" -I/usr/share/mingw-w64/include/ddk -include pre.h -include "$root/tests/seuil.h" "-I$root/tests" -c "$root/$f.c" -o "obj/$(basename $f).o"
 done
-clang $common -D_CRT_SECURE_NO_WARNINGS "-I$root/tests" -c "$root/tests/raccourcir.c" -o obj/essai.o
+mkdir -p essais; for e in raccourcir plein; do clang $common -D_CRT_SECURE_NO_WARNINGS "-I$root/tests" -c "$root/tests/$e.c" -o essais/$e.o; done; rm -f obj/essai.o
 # Les services du noyau que l'essai n'appelle pas : s'ils le sont quand meme, l'essai s'arrete
 printf '#include <stdio.h>\n#include <stdlib.h>\nstatic void absent(const char *n) { printf("  ECHEC  service absent %%s\\n", n); fflush(stdout); exit(9); }\n' > absents.c
 for turn in 1 2 3 4 5 6 7 8; do
     x86_64-w64-mingw32-gcc -w -fno-builtin -c absents.c -o obj/absents.o
-    x86_64-w64-mingw32-gcc -static -o raccourcir.exe obj/*.o -Wl,--gc-sections,--allow-multiple-definition -lntdll 2> lien.txt && break
+    x86_64-w64-mingw32-gcc -static -o raccourcir.exe essais/raccourcir.o obj/*.o -Wl,--gc-sections,--allow-multiple-definition -lntdll 2> lien.txt && break
     names=$(grep -oE "undefined reference to \`[^']*" lien.txt | sed 's/.*`//' | sort -u) || { cat lien.txt; exit 1; }
     # Aucune demande ne vient ici d'un programme de Windows
     for s in $names; do [ $s = RfsdIsSizeTool ] && echo "int $s(void *p) { return 0; }" || echo "void $s(void) { absent(\"$s\"); }"; done >> absents.c
 done
+x86_64-w64-mingw32-gcc -static -o plein.exe essais/plein.o obj/*.o -Wl,--gc-sections,--allow-multiple-definition -lntdll 2> lien.txt || { cat lien.txt; exit 1; }
 bad=0
 for size in 1024 2048 4096 8192; do
     rm -f v.img; truncate -s 128M v.img; mkreiserfs -f -f -q -b $size v.img > /dev/null 2>&1
-    for group in '' 1 2; do for draw in 1 2; do
-        env -i HOME="$HOME" PATH="$PATH" WINEDEBUG=-all ${group:+RFSD_GROUPE=$group} /usr/lib/wine/wine64 ./raccourcir.exe v.img $draw $n image || bad=1
+    for test in ${ESSAIS:-raccourcir plein}; do for group in '' 1 2; do for draw in 1 2; do
+        env -i HOME="$HOME" PATH="$PATH" WINEDEBUG=-all ${group:+RFSD_GROUPE=$group} /usr/lib/wine/wine64 ./$test.exe v.img $draw $n image || bad=1
         for i in image.*; do reiserfsck --check --yes $i < /dev/null > fsck.txt 2>&1 || { echo "  ECHEC  reiserfsck, blocs de $size"; bad=1; }; done; rm -f image.*
-    done; done
+    done; done; done
 done
 [ $bad = 0 ] && echo 'Tout est correct.'; exit $bad
