@@ -785,6 +785,12 @@ RfsdReadFile(IN PRFSD_IRP_CONTEXT IrpContext)
             }
         }
 
+        // The journal has failed, and what the cache held for this file will never be on the disk
+        if (Nocache && !PagingIo && IsFlagOn(Fcb->Flags, FCB_AHEAD) && IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
+            Status = STATUS_IO_DEVICE_ERROR;
+            __leave;
+        }
+
         // Whoever reads the disk itself must find there what the cache still holds
         if (Nocache && !PagingIo && Fcb->SectionObject.DataSectionObject && !IsFlagOn(Vcb->Flags, VCB_READ_ONLY)) {
             IO_STATUS_BLOCK Flushed;

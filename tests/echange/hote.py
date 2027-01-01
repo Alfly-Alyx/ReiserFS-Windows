@@ -109,7 +109,7 @@ def echange(i, ancien, nouveau, secondes):
 # ---- un refus qui ne dure pas
 # Un disque sans place est retire par Windows, avec tout ce qui attendait. Celui-ci rend une erreur d'ecriture, comme un cable qui lache
 class Disque:
-    """Un disque tenu par ce programme (protocole NBD). Les ecritures qui commencent apres `bon` sont refusees."""
+    """Un disque tenu par ce programme (protocole NBD). Apres `bon`, il refuse le contenu des fichiers, mais pas les noeuds de l'arbre."""
     def __init__(self, f):
         self.d = bytearray(open(f, 'rb').read()); self.bon = None; self.refuses = 0; self.nom = D + '/nbd'
         if os.path.exists(self.nom): os.unlink(self.nom)
@@ -143,7 +143,8 @@ class Disque:
             if t == 0: b = bytes(self.d[p:p + n])
             elif t == 1:
                 x = lit(n)
-                if self.bon is not None and p + n > self.bon: e = 5; self.refuses += 1
+                noeud = 1 <= x[0] <= 5 and x[1] == 0 and x[3] < 2       # Niveau, nombre d'elements
+                if self.bon is not None and p + n > self.bon and not noeud: e = 5; self.refuses += 1
                 else: self.d[p:p + n] = x
             elif t == 2: return
             c.sendall(struct.pack('>II8s', 0x67446698, e, h) + b)
