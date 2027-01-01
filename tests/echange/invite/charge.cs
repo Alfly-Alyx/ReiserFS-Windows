@@ -14,6 +14,11 @@ public static class Charge {
           Interlocked.Increment(ref ecrits); } catch (Exception e) { if (Interlocked.Increment(ref refus) == 1) premier = e.Message; Thread.Sleep(20); } } }); fils[t].IsBackground = true; fils[t].Start(); } }
   public static string Ou() { return ecrits + " ecritures, " + refus + " refus " + premier; }
   public static string Finit() { fin = true; int reste = 0; foreach (var f in fils) if (!f.Join(60000)) reste++; return Ou() + " ; fils bloques : " + reste; }
+  // L'etat du noyau pendant qu'il tourne, pour le debogueur de Windows
+  [StructLayout(LayoutKind.Sequential)] struct Ctl { public uint Version, Code; public IntPtr A, B, D, E, Fichier, Arret; public uint Options, Pages; }
+  [DllImport("ntdll")] static extern int NtSystemDebugControl(int c, ref Ctl i, int n, IntPtr o, int m, out int r);
+  [DllImport("ntdll")] static extern int RtlAdjustPrivilege(int p, bool e, bool t, out bool a);
+  public static string Image(string f) { bool a; int r; RtlAdjustPrivilege(20, true, false, out a); using (var s = new FileStream(f, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.WriteThrough)) { var c = new Ctl(); c.Version = 1; c.Code = 0x161; c.Fichier = s.SafeFileHandle.DangerousGetHandle(); return NtSystemDebugControl(37, ref c, Marshal.SizeOf(typeof(Ctl)), IntPtr.Zero, 0, out r).ToString("x") + " " + s.Length; } }
   static byte[] Neuf(int k) { var b = new byte[1 + k * 7919 % 200000]; new Random(k).NextBytes(b); return b; }
   public static string Remplit(string r, int n) { Directory.CreateDirectory(r + "neuf"); for (int k = 0; k < n; k++) using (var s = new FileStream(r + "neuf\\neuf" + k, FileMode.Create)) { var b = Neuf(k); s.Write(b, 0, b.Length); s.Flush(true); } return "ok"; }
   public static string Relit(string r, int n) { int faux = 0; string un = ""; for (int k = 0; k < n; k++) { try { var a = File.ReadAllBytes(r + "neuf\\neuf" + k); var b = Neuf(k); bool bon = a.Length == b.Length; for (int i = 0; bon && i < a.Length; i++) bon = a[i] == b[i]; if (!bon) { faux++; un = "contenu de " + k; } } catch (Exception e) { faux++; un = e.Message; } }

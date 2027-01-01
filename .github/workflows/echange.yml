@@ -44,3 +44,30 @@ jobs:
           enableCrossOsArchive: true
           fail-on-cache-miss: true
       - run: sudo bash tests/echange/prepare.sh pilote/rfsd.sys
+      - if: ${{ failure() && hashFiles('image/noyau.dmp') != '' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: image
+          key: echange-image-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+  # Un programme fige : le debogueur de Windows dit ou
+  lecture:
+    needs: echange
+    if: failure()
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: image
+          key: echange-image-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: pilote
+          key: echange-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+      - shell: cmd
+        run: |
+          "%ProgramFiles(x86)%\Windows Kits\10\Debuggers\x64\kd.exe" -z image\noyau.dmp -y "srv*C:\sym*https://msdl.microsoft.com/download/symbols;%CD%\pilote" -c ".reload /f rfsd.sys; !stacks 2 rfsd; !locks; !process 0 17 powershell.exe; q"

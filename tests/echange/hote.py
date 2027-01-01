@@ -30,6 +30,7 @@ def fsck(f):
 
 # ---- machine
 class Arret(Exception): pass
+class Fige(Exception): pass     # L'image du noyau est prise : un autre travail la lit, rien de plus a apprendre ici
 def moniteur(c):
     s = socket.socket(socket.AF_UNIX); s.settimeout(10); s.connect(W + '/mon'); o = b''; tours = 0
     while tours < 2:
@@ -83,7 +84,10 @@ def echange(i, ancien, nouveau, secondes):
     if secondes: moniteur('eject -f d' + k); time.sleep(secondes)
     moniteur('change d%s %s raw' % (k, n)); time.sleep(6)
     r = invite('[Charge]::Finit()', 240); note('apres :', r); verifie(quoi + ' : aucun programme fige', r.endswith('bloques : 0'), r)
-    if not r.endswith('bloques : 0'): raise Arret('pas de reponse des programmes')
+    if not r.endswith('bloques : 0'):
+        if not os.path.exists(W + '/image'):
+            note('image du noyau :', invite("[Charge]::Image('C:\\echange\\noyau.dmp'); Write-VolumeCache C", 600)); open(W + '/image', 'w').close(); raise Fige()
+        raise Arret('pas de reponse des programmes')
     if nouveau == 'reiserfs':
         # Les programmes de l'essai ecrivent peut-etre encore par son nom : c'est permis, ce sont de nouveaux fichiers. Les siens doivent rester
         r = invite('Lettre 60', 120); note('nouveau disque :', r); m = re.match(r'([A-Z]):\\ ', r); verifie(quoi + ' : vu par Windows', bool(m), r)
@@ -110,6 +114,7 @@ try:
     for i, t in enumerate(plan, 1):
         if time.time() - debut > 3600: note('plus le temps'); break
         try: echange(i, *t)
+        except Fige: break
         except Arret as e:
             verifie('tour %d' % i, False, str(e)); moniteur('device_del l%d' % prises); moniteur('system_reset') if 'reponse' in str(e) else None
             try: prets.get(timeout=900)

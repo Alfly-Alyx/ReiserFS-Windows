@@ -12,4 +12,10 @@ mkdir -p $w/m; ntfs-3g -o remove_hiberfile $partition $w/m
 mkdir -p $w/m/echange $w/m/Windows/Panther; cp "$ici"/invite/* "$pilote" $w/m/echange/; cp "$ici/invite/reponses.xml" $w/m/Windows/Panther/unattend.xml
 [ ! -d $w/m/Windows/System32/Sysprep ] || cp "$ici/invite/reponses.xml" $w/m/Windows/System32/Sysprep/unattend.xml
 umount $w/m; fdisk -l $w/win.raw | grep -q 'type: gpt' && cp /usr/share/OVMF/OVMF_VARS_4M.fd $w/vars.fd; losetup -d $boucle; sync
-timeout -k 30 70m python3 -u "$ici/hote.py" $w
+code=0; timeout -k 30 70m python3 -u "$ici/hote.py" $w || code=$?
+if [ -e $w/image ]; then
+    sync; sleep 5; boucle=$(losetup -rfP --show $w/win.raw); udevadm settle; sleep 2
+    partition=/dev/$(lsblk -bnro NAME,SIZE ${boucle}p* | sort -k2 -n | tail -1 | cut -d' ' -f1)
+    ntfs-3g -o ro,norecover $partition $w/m; mkdir -p image; cp $w/m/echange/noyau.dmp image/; umount $w/m; chmod -R a+rX image; ls -l image
+fi
+exit $code
