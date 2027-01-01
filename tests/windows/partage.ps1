@@ -1,0 +1,57 @@
+# Le volume partage sur le reseau, vu de la meme machine : ecrire, allonger, raccourcir, renommer, supprimer, relire
+# par le partage et sur place.  NTFS passe d'abord par le meme chemin : il dit ce que la machine permet. ASCII seulement.
+. "$here\taille-outils.ps1"
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Threading; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class Partage {
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  [DllImport("kernel32", SetLastError=true)] static extern bool WriteFile(SafeFileHandle h, IntPtr b, int n, out int f, ref NativeOverlapped o);
+  [DllImport("kernel32", SetLastError=true)] static extern bool ReadFile(SafeFileHandle h, IntPtr b, int n, out int f, ref NativeOverlapped o);
+  [DllImport("kernel32")] static extern IntPtr VirtualAlloc(IntPtr a, IntPtr n, uint t, uint p);
+  [DllImport("kernel32")] static extern bool VirtualFree(IntPtr a, IntPtr n, uint t);
+  static byte[] Octets(int g, int n) { var b = new byte[n]; new Random(g).NextBytes(b); return b; }
+  static string Pareil(byte[] a, byte[] b) { if (a.Length != b.Length) return "longueur " + b.Length + " au lieu de " + a.Length; for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return "octet " + i; return ""; }
+  static string Relit(string n, byte[] v) { try { byte[] b; using (var f = new FileStream(n, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { b = new byte[f.Length]; int k = 0, l; while (k < b.Length && (l = f.Read(b, k, b.Length - k)) > 0) k += l; } string e = Pareil(v, b); return e == "" ? "" : n + " : " + e; } catch (Exception x) { return n + " : " + x.Message; } }
+  static int Passe(SafeFileHandle h, bool ecrit, byte[] v, int morceau, out int erreur) { IntPtr p = VirtualAlloc(IntPtr.Zero, (IntPtr)morceau, 0x3000, 4); int fait = 0; erreur = 0;
+    while (fait < v.Length) { int n, t = Math.Min(morceau, v.Length - fait); var o = new NativeOverlapped(); o.OffsetLow = fait; if (ecrit) Marshal.Copy(v, fait, p, t);
+      if (!(ecrit ? WriteFile(h, p, t, out n, ref o) : ReadFile(h, p, t, out n, ref o)) || n == 0) { erreur = Marshal.GetLastWin32Error(); break; } if (!ecrit) Marshal.Copy(p, v, fait, n); fait += n; }
+    VirtualFree(p, IntPtr.Zero, 0x8000); return fait; }
+  // Chaque facon d'ouvrir et chaque taille de demande.  Avec un fichier encore ouvert, ecrit sans attendre, le disque a deja tout
+  public static string Ecrit(string loin, string ici) { int numero = 0; string s = ""; var noms = new[] { "simple", "tout de suite", "sans cache", "sans cache ni attente" }; var facons = new uint[] { 0, 0x80000000, 0x20000000, 0xA0000000 };
+    for (int f = 0; f < 4; f++) foreach (int morceau in new[] { 4096, 65536, 262144, 1048576, 4194304 }) foreach (int taille in f < 2 ? new[] { 1, 5000, 65537, 3000001 } : new[] { 4096, 65536, 5242880 }) {
+      string n = "f" + numero, q = noms[f] + ", " + taille + " par " + morceau; var v = Octets(numero++, taille); int e, k;
+      using (var h = CreateFileW(loin + n, 0xC0000000, 3, IntPtr.Zero, 2, facons[f], IntPtr.Zero)) { if (h.IsInvalid) return q + " : ouverture " + Marshal.GetLastWin32Error();
+        k = Passe(h, true, v, morceau, out e); if (k != taille) { s += q + " : ecrit " + k + ", erreur " + e + "; "; continue; }
+        if (f == 3) { string p = Relit(ici + n, v); if (p != "") s += q + ", encore ouvert, sur place : " + p + "; "; }
+        if (f >= 2) { var r = new byte[taille]; k = Passe(h, false, r, morceau, out e); string p = k == taille ? Pareil(v, r) : "lu " + k + ", erreur " + e; if (p != "") s += q + ", relu : " + p + "; "; } }
+      foreach (var d in new[] { loin, ici }) { string p = Relit(d + n, v); if (p != "") s += q + " : " + p + "; "; } }
+    return s; }
+  public static string Change(string loin, string ici) { string s = ""; var v = Octets(900, 3000000); File.WriteAllBytes(loin + "c", v);
+    using (var f = new FileStream(loin + "c", FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 1)) { f.Position = 1000001; f.Write(v, 0, 700000); Array.Copy(v, 0, v, 1000001, 700000); f.SetLength(2000003); Array.Resize(ref v, 2000003); f.SetLength(2600000); Array.Resize(ref v, 2600000);
+      f.Position = f.Length; f.Write(v, 5, 300000); int l = v.Length; Array.Resize(ref v, l + 300000); Array.Copy(v, 5, v, l, 300000); f.Flush(true); string p = Relit(ici + "c", v); if (p != "") s += "encore ouvert : " + p + "; "; }
+    foreach (var d in new[] { loin, ici }) s += Relit(d + "c", v);
+    Directory.CreateDirectory(loin + "d\\e"); File.Move(loin + "c", loin + "d\\e\\C2"); Directory.Move(loin + "d", loin + "D3"); s += Relit(ici + "D3\\e\\C2", v); File.SetLastWriteTimeUtc(loin + "D3\\e\\C2", new DateTime(2011, 2, 3, 4, 5, 6, DateTimeKind.Utc));
+    if (File.GetLastWriteTimeUtc(ici + "D3\\e\\C2").Year != 2011) s += "date; "; File.Copy(loin + "D3\\e\\C2", loin + "copie"); s += Relit(ici + "copie", v); File.Delete(loin + "copie"); if (File.Exists(ici + "copie")) s += "pas supprime; "; return s; }
+  // Quatre programmes, chacun son fichier, et un cinquieme ecrit sur place en meme temps
+  public static string Ensemble(string loin, string ici) { string s = ""; var v = new object(); var fils = new Thread[5]; for (int i = 0; i < 5; i++) { int g = i; fils[i] = new Thread(() => { string e = ""; try { for (int k = 0; k < 12 && e == ""; k++) { var b = Octets(g * 100 + k, 1 + (k * 7919 + g) % 9 * 300000); string n = "e" + g + "_" + k % 3; File.WriteAllBytes((g == 4 ? ici : loin) + n, b); e = Relit((g == 4 ? loin : ici) + n, b); } } catch (Exception x) { e = x.Message; } lock (v) s += e; }); fils[i].Start(); }
+    foreach (var f in fils) if (!f.Join(120000)) return s + " fige"; return s; }
+  static System.Collections.Generic.SortedDictionary<string, string> vu = new System.Collections.Generic.SortedDictionary<string, string>();
+  public static string Retient(string d) { vu.Clear(); foreach (var n in Directory.GetFiles(d, "*", SearchOption.AllDirectories)) if (n.IndexOf("System Volume") < 0) using (var h = System.Security.Cryptography.SHA256.Create()) vu[n] = Convert.ToBase64String(h.ComputeHash(File.ReadAllBytes(n))); return vu.Count + " fichiers"; }
+  public static string Compare() { string s = ""; foreach (var p in vu) try { using (var h = System.Security.Cryptography.SHA256.Create()) if (Convert.ToBase64String(h.ComputeHash(File.ReadAllBytes(p.Key))) != p.Value) s += p.Key + " faux; "; } catch (Exception x) { s += p.Key + " " + x.Message + "; "; } return s; }
+}
+'@
+$f = "$t\partage.vhdx"; Start-Service LanmanServer, LanmanWorkstation
+foreach ($s in 'NTFS', 'ReiserFS') {
+    if (Test-Path $f) { Dismount-DiskImage $f | Out-Null; Remove-Item $f }
+    $null = Diskpart "create vdisk file=$f maximum=500 type=expandable", 'attach vdisk', 'convert gpt', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'; Start-Sleep 2
+    if ($s -eq 'ReiserFS') { $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Attend }
+    Note "[partage] $s : $([Vol]::Systeme($r))"
+    Essaie "$s partage : ouvrir le partage" { $null = New-SmbShare -Name rfsdessai -Path $r -FullAccess 'Everyone' -ErrorAction Stop; if (-not (Test-Path '\\localhost\rfsdessai\')) { throw 'pas de dossier' } }
+    $l = '\\localhost\rfsdessai\'
+    foreach ($q in 'Ecrit', 'Change', 'Ensemble') { $c = try { [Partage]::$q($l, $r) } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_ })" }; Verifie "$s partage : $q" ($c -eq '') $c }
+    Note "         $([Partage]::Retient($r))"; $null = Remove-SmbShare rfsdessai -Force
+    Dismount-DiskImage $f | Out-Null; Start-Sleep 1; $null = Mount-DiskImage $f; Start-Sleep 3
+    if (-not (Test-Path $r)) { $null = Diskpart "select vdisk file=$f", 'select partition 1', 'assign letter=V'; Start-Sleep 2 }
+    $c = [Partage]::Compare(); Verifie "$s partage, rebranche : tous les fichiers sont identiques" ($c -eq '') $c
+    if ($s -eq 'ReiserFS') { $c = Fsck; Verifie 'ReiserFS partage : reiserfsck' ($c -eq '') $c } }
+Dismount-DiskImage $f | Out-Null; Remove-Item $f
