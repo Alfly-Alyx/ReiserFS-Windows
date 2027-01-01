@@ -106,6 +106,9 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdLogDamage)
 #pragma alloc_text(PAGE, RfsdTellFailure)
 #pragma alloc_text(PAGE, RfsdTellLoss)
+#pragma alloc_text(PAGE, RfsdNotePages)
+#pragma alloc_text(PAGE, RfsdNotePagesRead)
+#pragma alloc_text(PAGE, RfsdTakeLoss)
 #pragma alloc_text(PAGE, RfsdFlushContents)
 #pragma alloc_text(PAGE, RfsdFindPdo)
 #pragma alloc_text(PAGE, RfsdAlertDamage)
@@ -552,6 +555,104 @@ RfsdTellFailure (IN PRFSD_VCB Vcb)
     }
 }
 
+/*
+ * The cache had these pages written, or was refused them for lack of memory.  After a refusal Windows
+ * asks again later, or forgets the page and then says that all is well.  So the refused bytes are
+ * remembered until they are written, and the next flush tells of those that were not.
+ */
+VOID
+RfsdNotePages (IN PRFSD_FCB Fcb, IN LONGLONG Start, IN LONGLONG End, IN NTSTATUS Status)
+{
+    BOOLEAN Left = FALSE;
+    ULONG   i, Free = RTL_NUMBER_OF(Fcb->Refused);
+
+    PAGED_CODE();
+
+    if (End <= Start || (NT_SUCCESS(Status) && NT_SUCCESS(Fcb->PagesLost))) {
+        return;
+    }
+
+    ExAcquireFastMutex(&Fcb->Vcb->AheadMutex);
+    if (!NT_SUCCESS(Status)) {
+        for (i = 0; i < RTL_NUMBER_OF(Fcb->Refused); i++) {
+            if (Fcb->Refused[i].End == 0) {
+                Free = i;
+            } else if (Start <= Fcb->Refused[i].End && Fcb->Refused[i].Start <= End) {
+                break;
+            }
+        }
+        if (i == RTL_NUMBER_OF(Fcb->Refused)) {
+            i = min(Free, RTL_NUMBER_OF(Fcb->Refused) - 1);     // No room: the last one also covers what lies between
+        }
+        if (Fcb->Refused[i].End == 0) {
+            Fcb->Refused[i].Start = Start;
+            Fcb->Refused[i].End = End;
+        } else {
+            Fcb->Refused[i].Start = min(Fcb->Refused[i].Start, Start);
+            Fcb->Refused[i].End = max(Fcb->Refused[i].End, End);
+        }
+        Fcb->PagesLost = Status;
+
+    } else {
+        // What is written in the middle of a refused part changes nothing: the rest will follow, or is lost
+        for (i = 0; i < RTL_NUMBER_OF(Fcb->Refused); i++) {
+            if (Start <= Fcb->Refused[i].Start && End > Fcb->Refused[i].Start) {
+                Fcb->Refused[i].Start = min(End, Fcb->Refused[i].End);
+            }
+            if (End >= Fcb->Refused[i].End && Start < Fcb->Refused[i].End) {
+                Fcb->Refused[i].End = max(Start, Fcb->Refused[i].Start);
+            }
+            if (Fcb->Refused[i].Start >= Fcb->Refused[i].End) {
+                Fcb->Refused[i].Start = Fcb->Refused[i].End = 0;
+            } else {
+                Left = TRUE;
+            }
+        }
+        if (!Left && !Fcb->PagesForgotten) {
+            Fcb->PagesLost = STATUS_SUCCESS;
+        }
+    }
+    ExReleaseFastMutex(&Fcb->Vcb->AheadMutex);
+}
+
+/* Windows reads these pages from the disk: if one was refused, it no longer has what was to be written. */
+VOID
+RfsdNotePagesRead (IN PRFSD_FCB Fcb, IN LONGLONG Start, IN LONGLONG End)
+{
+    ULONG i;
+
+    PAGED_CODE();
+
+    if (NT_SUCCESS(Fcb->PagesLost)) {
+        return;
+    }
+
+    ExAcquireFastMutex(&Fcb->Vcb->AheadMutex);
+    for (i = 0; i < RTL_NUMBER_OF(Fcb->Refused); i++) {
+        if (Start < Fcb->Refused[i].End && End > Fcb->Refused[i].Start) {
+            Fcb->PagesForgotten = TRUE;
+        }
+    }
+    ExReleaseFastMutex(&Fcb->Vcb->AheadMutex);
+}
+
+/* The status of the pages that were refused and never written since; it is told only once. */
+NTSTATUS
+RfsdTakeLoss (IN PRFSD_FCB Fcb)
+{
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    ExAcquireFastMutex(&Fcb->Vcb->AheadMutex);
+    Status = Fcb->PagesLost;
+    Fcb->PagesLost = STATUS_SUCCESS;
+    Fcb->PagesForgotten = FALSE;
+    RtlZeroMemory(Fcb->Refused, sizeof(Fcb->Refused));
+    ExReleaseFastMutex(&Fcb->Vcb->AheadMutex);
+    return Status;
+}
+
 /* For a flush whose result no program waits for.  Same locks as RfsdFlushFile. */
 VOID
 RfsdFlushContents (IN PRFSD_FCB Fcb)
@@ -562,7 +663,7 @@ RfsdFlushContents (IN PRFSD_FCB Fcb)
     PAGED_CODE();
 
     CcFlushCache(&Fcb->SectionObject, NULL, 0, &IoStatus);
-    Lost = InterlockedExchange(&Fcb->PagesLost, STATUS_SUCCESS);
+    Lost = RfsdTakeLoss(Fcb);
     if ((!NT_SUCCESS(IoStatus.Status) || !NT_SUCCESS(Lost)) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
         RfsdTellLoss(Fcb->Vcb, Fcb);
     }
@@ -1359,7 +1460,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
         if (!Buffer) {
             Status = STATUS_INSUFFICIENT_RESOURCES;
             if (PagingIo) {
-                InterlockedExchange(&Fcb->PagesLost, Status);
+                RfsdNotePages(Fcb, Offset.QuadPart, Offset.QuadPart + Length, Status);
             }
             __leave;
         }
@@ -1386,13 +1487,14 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
                     Written += Part;
                 } while (RfsdTryPagesAgain(Status, &Try));
                 if (RfsdIsMemoryShort(Status)) {
-                    InterlockedExchange(&Fcb->PagesLost, Status);
+                    RfsdNotePages(Fcb, Offset.QuadPart + Written, Offset.QuadPart + Length, Status);
                 }
                 if (Written > 0) {
                     RfsdCatchUp(Fcb, Ahead ? Offset.QuadPart : MAXLONGLONG, Offset.QuadPart + Written);
                 }
             }
             if (NT_SUCCESS(Status)) {
+                RfsdNotePages(Fcb, Offset.QuadPart, Offset.QuadPart + Length, Status);
                 Irp->IoStatus.Information = Length;
             }
             __leave;
