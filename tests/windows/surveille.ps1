@@ -14,6 +14,7 @@ function Marque($m) {
 $jeton = $env:GH_TOKEN
 if ($env:ETAPE -eq 'memoire') { $Ecriture = $true }       # l'etape n'est pas dans la liste du workflow
 if ($env:ETAPE -in 'plein', 'luks', 'vitesse', 'coupe', 'refus', 'taille', 'memoire') { $Total = 780 }
+if ($env:ETAPE -eq 'ecriture') { $Total = 960 }
 if ($jeton) {
     $jeton | Set-Content "$t\jeton.txt"
     Copy-Item "$PSScriptRoot\apres-arret.ps1" $t

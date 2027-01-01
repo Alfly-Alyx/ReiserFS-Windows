@@ -25,13 +25,14 @@ public static class Reste {
   [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions, System.Security.SecurityCritical]
   static string Projete() { int i = 0; try { for (; i < 1000000; i += 4096) vue.Write(i, (byte)9); vue.Flush(); return "0"; } catch (Exception e) { return e.GetType().Name + " a la page " + i / 4096; } }
   // Chaque chemin d'ecriture, par les identifiants deja ouverts. Rend les codes d'erreur ; 0 : accepte
-  public static string Ecrit(string r) { int n; var b = new byte[65536]; for (int i = 0; i < b.Length; i++) b[i] = (byte)(i * 7 + 1); string s = "";
+  public static string Ecrit(string r, bool renomme = true) { int n; var b = new byte[65536]; for (int i = 0; i < b.Length; i++) b[i] = (byte)(i * 7 + 1); string s = "";
     var d = new byte[40]; BitConverter.GetBytes(DateTime.UtcNow.AddDays(-3).ToFileTimeUtc()).CopyTo(d, 16); BitConverter.GetBytes(0x10).CopyTo(d, 32);
     s += "date du dossier " + Dit(SetFileInformationByHandle(dossier, 0, d, 40));
     var ea = new byte[16]; ea[5] = 2; ea[6] = 2; ea[8] = 65; ea[9] = 66; ea[11] = 1; ea[12] = 2; s += ", attribut etendu du dossier " + NtSetEaFile(dossier, new IntPtr[2], ea, 13).ToString("x");
     s += ", cache " + Dit(WriteFile(cache, b, b.Length, out n, IntPtr.Zero)) + ", vidage " + Dit(FlushFileBuffers(cache));
     IntPtr p = VirtualAlloc(IntPtr.Zero, (IntPtr)65536, 0x3000, 4); Marshal.Copy(b, 0, p, 65536); s += ", direct " + Dit(Direct(direct, p, 65536, out n, IntPtr.Zero));
     s += ", projete " + Projete();
+    if (!renomme) return s + ", fin " + Dit(SetFileInformationByHandle(cache, 6, BitConverter.GetBytes(500000L), 8));
     var nom = System.Text.Encoding.Unicode.GetBytes(r + "ouvert\\renomme"); var l = new byte[24 + nom.Length]; BitConverter.GetBytes(nom.Length).CopyTo(l, 16); nom.CopyTo(l, 20); s += ", renommer " + Dit(SetFileInformationByHandle(lie, 3, l, l.Length));
     var j = new byte[24]; BitConverter.GetBytes(0xA0000003u).CopyTo(j, 0); BitConverter.GetBytes((ushort)16).CopyTo(j, 4); s += ", fin " + Dit(SetFileInformationByHandle(cache, 6, BitConverter.GetBytes(500000L), 8)); return s; }
   public static string Ferme() { string s = ""; try { vue.Dispose(); } catch (Exception e) { s = e.Message; } carte.Dispose(); foreach (var h in new[] { dossier, parti, effface, cache, direct, lie }) h.Dispose(); return s; }
@@ -65,7 +66,8 @@ Note '[reste ouvert] demontage force'
 function Empreinte { [Reste]::Somme($n, $part.Offset, $part.Size) }
 Neuf 200; $null = [Proto]::Remplit($r, 60, 10); [Reste]::Ouvre($r); [IO.File]::WriteAllBytes("${r}attend", (New-Object byte[] 3000000)); $k = [Reste]::Demonte($x); Verifie 'demonte de force' ($k -eq 0) $k
 Start-Sleep 4; $a = Empreinte; Start-Sleep 3; $b = Empreinte; Verifie 'temoin : sans rien faire, le disque ne change pas' ($a -eq $b) "$a $b"
-$o = [Reste]::Ecrit($r); Note "           $o"; Verifie 'ce qui etait ouvert ne s''ecrit plus' ($o -notmatch '(cache|direct|renommer|fin|dossier) 0') $o
+# Renommer nomme le dossier d'arrivee, que Windows ouvre : il monterait le volume, et un montage ecrit
+$o = [Reste]::Ecrit($r, $false); Note "           $o"; Verifie 'ce qui etait ouvert ne s''ecrit plus' ($o -notmatch '(cache|direct|fin|dossier) 0') $o
 $o = [Reste]::Ferme(); Start-Sleep 4; $c = Empreinte; Verifie 'apres ces ecritures et la fermeture : aucun octet du disque n''a change' ($b -eq $c) "$b $c"
 Attend; Controle 'demonte de force, remonte' ([Proto]::Volume($x))
 Verifie 'demonte de force : rien n''a ete supprime' ((Test-Path "${r}parti") -and (Test-Path "${r}efface") -and (Test-Path "${r}attend"))
