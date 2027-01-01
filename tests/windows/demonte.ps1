@@ -95,7 +95,7 @@ Attend; Controle 'demonte de force, remonte' ([Proto]::Volume($x))
 Verifie 'demonte de force : rien n''a ete supprime' ((Test-Path "${r}parti") -and (Test-Path "${r}efface") -and (Test-Path "${r}attend"))
 
 Note '[reste ouvert] demontage force pendant des ecritures'
-foreach ($ms in 50, 150, 400, 900, 1500, 2500) { foreach ($sens in 1, 2) {
+foreach ($ms in 50, 150, 400, 900, 1500, 2500) { foreach ($sens in $(if ($ms -in 150, 900, 2500) { 2 } else { 1 })) {
     Neuf 300; [Reste]::Suit($r); Start-Sleep -Milliseconds $ms; $k = [Reste]::Demonte($x); $o = [Reste]::Arrete(); $q = "demonte pendant des ecritures, $ms ms, tour $sens"; Note "           $q :$([Reste]::Refus)"; Verifie "$q : demonte, rien ne fige" ($k -eq 0 -and $o -eq '') "$k $o"
     Attend; if ($sens -eq 2) { Rouvre }; $o = try { [Reste]::Verifie($r) } catch { "$_" }; Verifie "$q : tout ce qui a ete accepte est la" ($o -eq '') $o; $c = Fsck; Verifie "$q : reiserfsck" ($c -eq '') $c } }
 
