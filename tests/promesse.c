@@ -61,7 +61,7 @@ static int sparse(unsigned long t, int mapped)
 /* La memoire manque pendant que le cache ecrit : courte, rien n'est perdu ; longue, le vidage suivant le dit, une fois */
 static int starved(unsigned long t)
 {
-    unsigned long root[2] = { 1, 2 }, key[2], i, again = 0, hit = 0; long st; char name[40];
+    unsigned long root[2] = { 1, 2 }, key[2], i, again = 0, hit = 0, starve = 0, refused = 0; long st; char name[40];
     sprintf(name, "faim %lu", t); if (k_create(root, name, 0, t, key) < 0) return bad("faim", 0);
     F[0].key[0] = key[0]; F[0].key[1] = key[1]; F[0].size = 0; F[0].seed = next_random(); if ((F[0].slot = p_open(key)) < 0) return bad("faim, ouvrir", 0);
     Forgets = 1;
@@ -74,6 +74,15 @@ static int starved(unsigned long t)
     }
     if (p_flush(F[0].slot) < 0) return bad("faim, vidage", 0);
     k_sync(); if (!same(0) || !check_tree("faim")) return 0;
+    /* Une lecture sans memoire est refusee ou juste, jamais fausse */
+    for (i = 1; i < 400; i++) {
+        unsigned long at = next_random() % F[0].size, n = 1 + next_random() % 30000, got = 0, k; unsigned __int64 size;
+        MemoryFails = MemoryAsked + 1 + i % 25; MemoryShort = i % 2 ? 1 : 100000000; st = k_read(key[0], key[1], at, back, n, &size, &got); starve += MemoryAsked >= MemoryFails; MemoryFails = 0;
+        if (st < 0) { refused++; continue; }
+        if (got != min(n, F[0].size - at)) return bad("LECTURE COURTE DITE REUSSIE", got);
+        for (k = 0; k < got; k++) if (back[k] != byte_of(F[0].seed, at + k)) return bad("LECTURE FAUSSE", at + k);
+    }
+    printf("  lectures sans memoire : %lu, dont %lu refusees, aucune fausse\n", starve, refused);
     for (i = 0; i < 20; i++) {
         if (!append(0, 1 + next_random() % 60000)) return 0;
         MemoryFails = MemoryAsked + 1; MemoryShort = 100000000; p_lazy(F[0].slot); MemoryFails = 0;
