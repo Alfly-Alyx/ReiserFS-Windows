@@ -448,6 +448,9 @@ RfsdInvalidateVolumes ( IN PRFSD_IRP_CONTEXT IrpContext )
                 RfsdPrint((DBG_INFO, "RfsdInvalidateVolumes: RfsdPurgeVolume...\n"));
                 SetFlag(Vcb->Flags, VCB_READ_ONLY);     // Its disk is gone
                 ClearFlag(Vcb->Flags, VCB_CAN_WRITE);
+#if RFSD_JOURNAL_WRITE
+                RfsdAbandonWriting(Vcb);
+#endif
                 RfsdPurgeVolume(Vcb, FALSE);
                 ClearFlag(Vcb->Flags, VCB_MOUNTED);
                 ExReleaseResourceLite(&Vcb->MainResource);
@@ -993,9 +996,8 @@ RfsdVerifyVolume (IN PRFSD_IRP_CONTEXT IrpContext)
                 &ChangeCount,
                 &dwReturn );
 
-        if (ChangeCount != Vcb->ChangeCount) {
+        if (NT_SUCCESS(Status) && ChangeCount != Vcb->ChangeCount) {
             Status = STATUS_WRONG_VOLUME;
-            __leave;
         }
         
         Irp = IrpContext->Irp;
@@ -1004,11 +1006,9 @@ RfsdVerifyVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         
         rfsd_sb = RfsdLoadSuper(Vcb, TRUE);
 
-		// FUTURE: use the volume name and uuid from the extended superblock to make this happen.
-		// NOTE: The magic check will have to use the same thing as mount did!
-        if ((rfsd_sb != NULL) /*&& (rfsd_sb->s_magic == RFSD_SUPER_MAGIC) &&
-            (memcmp(rfsd_sb->s_uuid, SUPER_BLOCK->s_uuid, 16) == 0) &&
-            (memcmp(rfsd_sb->s_volume_name, SUPER_BLOCK->s_volume_name, 16) ==0)*/) {
+        // Another ReiserFS volume is not this one: this value is drawn when it is formatted
+        if (Status != STATUS_WRONG_VOLUME && rfsd_sb != NULL &&
+            rfsd_sb->s_journal.jp_journal_magic == Vcb->SuperBlock->s_journal.jp_journal_magic) {
             ClearFlag(Vcb->TargetDeviceObject->Flags, DO_VERIFY_VOLUME);
 
             if (RfsdIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject)) {
@@ -1023,6 +1023,9 @@ RfsdVerifyVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         } else {
             Status = STATUS_WRONG_VOLUME;
 
+#if RFSD_JOURNAL_WRITE
+            RfsdAbandonWriting(Vcb);
+#endif
             RfsdPurgeVolume(Vcb, FALSE);
              
             SetFlag(Vcb->Flags, VCB_DISMOUNT_PENDING);

@@ -152,6 +152,7 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdSetReparsePoint)
 #pragma alloc_text(PAGE, RfsdAllowWriting)
 #pragma alloc_text(PAGE, RfsdSuspendWriting)
+#pragma alloc_text(PAGE, RfsdAbandonWriting)
 #pragma alloc_text(PAGE, RfsdResumeWriting)
 #pragma alloc_text(PAGE, RfsdWriteFile)
 #pragma alloc_text(PAGE, RfsdChangeSize)
@@ -956,6 +957,29 @@ RfsdSuspendWriting (IN PRFSD_VCB Vcb, IN BOOLEAN ForGood)
     if (ForGood) {
         InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_CAN_WRITE);
     }
+}
+
+/*
+ * The disk is gone, or has been replaced: nothing that waits may reach what is there now, neither from
+ * the thread that commits nor from a file that is still open.  The caller holds Vcb->MainResource exclusively.
+ */
+VOID
+RfsdAbandonWriting (IN PRFSD_VCB Vcb)
+{
+    PAGED_CODE();
+
+    Vcb->NoAhead = TRUE;
+    InterlockedOr((LONG *) &Vcb->Flags, VCB_READ_ONLY);
+    InterlockedAnd((LONG *) &Vcb->Flags, ~VCB_CAN_WRITE);
+
+    RfsdBeginChange(Vcb);
+    if (Vcb->JournalReady && (Vcb->GroupCount > 0 || Vcb->GatherCount > 0)) {
+        RfsdTellFailure(Vcb);
+    }
+    Vcb->GroupFailed = TRUE;
+    Vcb->JournalReady = FALSE;
+    RfsdTakeTrimsBack(Vcb, FALSE);
+    ExReleaseResourceLite(&Vcb->TreeResource);
 }
 
 /* The caller holds Vcb->MainResource, or is mounting the volume. */
