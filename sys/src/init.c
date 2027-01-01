@@ -65,7 +65,8 @@ DriverUnload (IN PDRIVER_OBJECT DriverObject)
 
     RfsdUnloadAllNls();
 
-    IoDeleteDevice(RfsdGlobal->DeviceObject);
+    // Deleted by RfsdPrepareToUnload.  RfsdGlobal is inside it, so this comes last.
+    ObDereferenceObject(RfsdGlobal->DeviceObject);
 }
 
 #endif
@@ -450,6 +451,9 @@ DriverEntry (
 #endif
 
     RfsdLuksStart();
+
+    // DriverUnload still uses it after its deletion
+    ObReferenceObject(DeviceObject);
 
     IoRegisterFileSystem(DeviceObject);
 
