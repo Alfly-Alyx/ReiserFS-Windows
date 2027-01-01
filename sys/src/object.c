@@ -70,6 +70,7 @@ static NTSTATUS RfsdFreeObjectId(IN OUT PRFSD_TRANSACTION Transaction, IN ULONG 
 static NTSTATUS RfsdDropLink(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Object, IN ULONG Time);
 static NTSTATUS RfsdIsEmptyDirectory(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Directory);
 static NTSTATUS RfsdFinish(IN OUT PRFSD_TRANSACTION Transaction, IN NTSTATUS Status);
+static BOOLEAN RfsdIsZero(IN PUCHAR Data, IN ULONG Length);
 
 static NTSTATUS RfsdReplaceName(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Directory, IN PRFSD_NAME_PLACE Place, IN PRFSD_TREE_KEY Object, IN ULONG Time);
 
