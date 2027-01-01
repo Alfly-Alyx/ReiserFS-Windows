@@ -27,7 +27,8 @@
  *
  * Locks, in this order:
  *   Vcb->MainResource       names and lists; exclusive for everything but reads and writes
- *   Fcb->MainResource       contents of a file, as seen by programs
+ *   Fcb->MainResource       contents of a file, as seen by programs; Windows takes it before us to create a
+ *                           section, and then may ask for a new size: see RfsdChangeInformation
  *   Fcb->PagingIoResource   sizes and blocks of a file; never held during a flush or a purge
  *   Vcb->TreeResource       the blocks of the tree: shared to read, exclusive for a transaction
  *   Vcb->AheadMutex         the files that are ahead; only TrimMutex is taken while it is held
@@ -2349,6 +2350,7 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
     UNICODE_STRING          Name;
     ULONG                   Filter = 0, Needed;
     LONGLONG                Size;
+    BOOLEAN                 ForSection, VcbAcquired;
     NTSTATUS                Status;
 
     PAGED_CODE();
@@ -2368,9 +2370,15 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
     if (Length < Needed) {
         return STATUS_INFO_LENGTH_MISMATCH;
     }
-    RfsdMakeRoom(Vcb, 0);
 
-    ExAcquireResourceExclusiveLite(&Vcb->MainResource, TRUE);
+    // Windows makes the file longer for a section, and has already taken the file: whoever has the volume may be
+    // waiting for this file, so waiting for the volume here would be for ever.  As a write, this does without
+    ForSection = Class == FileEndOfFileInformation && ExIsResourceAcquiredExclusiveLite(&Fcb->MainResource);
+    VcbAcquired = !ForSection;
+    if (!ForSection) {
+        RfsdMakeRoom(Vcb, 0);
+        ExAcquireResourceExclusiveLite(&Vcb->MainResource, TRUE);
+    }
     ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
 
     __try {
@@ -2462,7 +2470,11 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                 RfsdLink(Fcb, Directory, &Name, IrpSp->Parameters.SetFile.ReplaceIfExists);
         }
 
-        if (NT_SUCCESS(Status) && Filter) {
+        // Names need the volume.  Without it, the cleanup of this file object will tell
+        if (ForSection) {
+            VcbAcquired = ExAcquireResourceSharedLite(&Vcb->MainResource, FALSE);
+        }
+        if (NT_SUCCESS(Status) && Filter && VcbAcquired) {
             RfsdNotifyReportChange(IrpContext, Vcb, Fcb, Filter, FILE_ACTION_MODIFIED);
         }
         // A new size waits for the contents, and for the end of the program that writes them
@@ -2473,7 +2485,9 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
     } __finally {
 
         ExReleaseResourceLite(&Fcb->MainResource);
-        ExReleaseResourceLite(&Vcb->MainResource);
+        if (VcbAcquired) {
+            ExReleaseResourceLite(&Vcb->MainResource);
+        }
     }
 
     return Status;
