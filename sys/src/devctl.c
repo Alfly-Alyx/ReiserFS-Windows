@@ -221,6 +221,10 @@ RfsdPrepareToUnload (IN PRFSD_IRP_CONTEXT IrpContext)
         RfsdGlobal->DriverObject->DriverUnload = DriverUnload;
         
         SetFlag(RfsdGlobal->Flags ,RFSD_UNLOAD_PENDING);
+
+        // Windows never unloads a file system that still has a device.  It goes away when
+        // the program that sent this request closes it.
+        IoDeleteDevice(RfsdGlobal->DeviceObject);
         
         RfsdPrint((DBG_INFO, "RfsdPrepareToUnload: Driver is ready to unload.\n"));
         
