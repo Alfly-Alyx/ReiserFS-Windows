@@ -59,7 +59,7 @@ function Chiffre($d, $mo, $fs = 'ntfs') {
     }
     "$($s.VolumeStatus)"
 }
-if ($env:ETAPE -eq 'plein') { . "$here\plein.ps1"; return }
+if ($env:ETAPE -eq 'plein') { . "$here\gestbit.ps1"; $null = Ferme; Dismount-DiskImage $d | Out-Null; return }      # ETUDE : a la place de plein.ps1
 
 # ETUDE : sous BitLocker, les outils de Windows doivent refuser avant de toucher a la partition
 $d = "$t\gestbit.vhdx"; $dp = "$t\dp.txt"

@@ -25,6 +25,7 @@ public static class Clair {
 '@
 function Secret($quoi) { $n = [Clair]::Remplit("${r}clair"); $q = Get-Partition -DiskNumber $dn -PartitionNumber $pn; $c = [Clair]::Cherche($dn, $q.Offset, $q.Size); Verifie "$quoi : rien en clair sur le disque ($n Mo ecrits)" ($n -gt 20 -and $c -like '0 blocs en clair, 0 textes*') $c; [IO.File]::Delete("${r}clair") }
 
+if ($env:ETAPE -eq 'plein') { . "$here\pendant.ps1"; return }
 Note "[taille sous BitLocker] $([Proto]::Remplit($r, 60, 30))"; $null = Get-ItemProperty $etude; Demandes 'avant'; Zones $d
 [Proto]::Travaille($r); Dit (Diskpart 'select volume V', 'extend size=100'); Attends 500; $e = [Proto]::Cesse($r); Verifie 'BitLocker, agrandi pendant des ecritures' ($e -eq '') $e; Demandes 'agrandir'
 Tout 'BitLocker, agrandi' 500; Secret 'BitLocker, agrandi'; Verrouille 'BitLocker, agrandi' 500; Rebranche 'BitLocker, agrandi'; Tout 'BitLocker, agrandi, rebranche' 500; Zones $d
