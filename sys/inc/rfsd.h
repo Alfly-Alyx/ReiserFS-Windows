@@ -632,6 +632,7 @@ typedef struct _RFSD_VCB {
     BOOLEAN                     CommitSent;             // The disk may still have the last commit block in its cache
     BOOLEAN                     FreedSent;              // The same, and that commit frees blocks
     BOOLEAN                     MayGather;              // The contents being written may wait for the commit
+    BOOLEAN                     KeepHoles;              // The next write leaves a block of zeros out where the file has none
     PUCHAR                      Gather;                 // Small contents that wait, one block after another
     PULONG                      GatherBlock;            // Where each one goes
     ULONG                       GatherCount;

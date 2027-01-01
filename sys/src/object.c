@@ -98,6 +98,7 @@ static NTSTATUS RfsdReplaceName(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_T
 #pragma alloc_text(PAGE, RfsdIsEmptyDirectory)
 #pragma alloc_text(PAGE, RfsdFinish)
 #pragma alloc_text(PAGE, RfsdLookupName)
+#pragma alloc_text(PAGE, RfsdIsZero)
 #pragma alloc_text(PAGE, RfsdWriteToFile)
 #pragma alloc_text(PAGE, RfsdSetFileSize)
 #pragma alloc_text(PAGE, RfsdMoveFile)
@@ -501,6 +502,14 @@ RfsdCutFile (IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Object, IN 
     }
 }
 
+static BOOLEAN
+RfsdIsZero (IN PUCHAR Data, IN ULONG Length)
+{
+    PAGED_CODE();
+
+    return Length == 0 || (Data[0] == 0 && RtlCompareMemory(Data, Data + 1, Length - 1) == Length - 1);
+}
+
 NTSTATUS
 RfsdWriteToFile (
     IN PRFSD_VCB            Vcb,
@@ -595,6 +604,17 @@ RfsdWriteToFile (
             Source = (PUCHAR) Data + (Position - Offset);
             New = Pointers[Index] == 0;
 
+            if (New && Vcb->KeepHoles && RfsdIsZero(Source, Part)) {
+                if (Run > 0) {
+                    Status = RfsdWriteBlocks(Vcb, RunBlock, Run, RunData);
+                    Run = 0;
+                    if (!NT_SUCCESS(Status)) {
+                        break;
+                    }
+                }
+                Position += Part;
+                continue;
+            }
             if (New) {
                 Status = RfsdAllocateBlock(&Transaction, &Pointers[Index]);
                 if (!NT_SUCCESS(Status)) {
