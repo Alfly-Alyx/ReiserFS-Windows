@@ -254,6 +254,7 @@ static int check_content(const NODE *n, const OP *torn, const NODE *after)
         /* Chaque octet vient de cet etat ou d'une ecriture plus recente du meme fichier */
         static unsigned char *right;
         int s, i;
+        unsigned long whole = n->size;
         if (!right) right = malloc(FILE_MAX * 2);
         for (k = 0; k < n->size; k++) right[k] = buffer[k] == n->data[k];
         for (s = ModelStep + 1; s <= NewestStep; s++) {
@@ -262,8 +263,9 @@ static int check_content(const NODE *n, const OP *torn, const NODE *after)
             for (i = 1; i < NODES; i++)
                 if (States[s][i].alive && !States[s][i].is_dir && is_same(&States[s][i], n)) { data = States[s][i].data; size = States[s][i].size; }
             if (data == n->data) continue;
-            /* Raccourci : la fin de son dernier bloc peut deja etre a zero */
-            for (k = 0; k < n->size; k++) if (k < size ? buffer[k] == data[k] : !buffer[k]) right[k] = 1;
+            /* Raccourci, puis rallonge ou reecrit plus loin : rien de cela avant que la coupe soit validee */
+            if (size < whole) whole = size;
+            for (k = 0; k < whole; k++) if (buffer[k] == data[k]) right[k] = 1;
         }
         for (k = 0; k < n->size; k++) if (!right[k]) {
             snprintf(Why, sizeof(Why), "%s : contenu faux a l'octet %lu", n->name, k);
@@ -600,7 +602,7 @@ static int adopt_files(const char *dir)
     }
     fclose(list);
     fclose(names);
-    return count > 0;
+    return count > 0 || row == 0;       /* une liste vide : depuis un volume vide */
 }
 
 static int load_image(const char *image)

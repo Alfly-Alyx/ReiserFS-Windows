@@ -119,6 +119,34 @@ RfsdFastIoCheckIfPossible (
     return bPossible;
 }
 
+/* See init.c.  The caller then sends an IRP, and RfsdWriteFile answers. */
+BOOLEAN NTAPI
+RfsdFastIoPrepareMdlWrite (PFILE_OBJECT FileObject, PLARGE_INTEGER FileOffset, ULONG Length, ULONG LockKey,
+                           PMDL *MdlChain, PIO_STATUS_BLOCK IoStatus, PDEVICE_OBJECT DeviceObject)
+{
+    UNREFERENCED_PARAMETER(FileObject);
+    UNREFERENCED_PARAMETER(FileOffset);
+    UNREFERENCED_PARAMETER(Length);
+    UNREFERENCED_PARAMETER(LockKey);
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    *MdlChain = NULL;
+    IoStatus->Status = STATUS_SUCCESS;
+    IoStatus->Information = 0;
+    return FALSE;
+}
+
+BOOLEAN NTAPI
+RfsdFastIoMdlWriteComplete (PFILE_OBJECT FileObject, PLARGE_INTEGER FileOffset, PMDL MdlChain, PDEVICE_OBJECT DeviceObject)
+{
+    UNREFERENCED_PARAMETER(FileObject);
+    UNREFERENCED_PARAMETER(FileOffset);
+    UNREFERENCED_PARAMETER(MdlChain);
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    return FALSE;
+}
+
 #if DBG
 
 BOOLEAN

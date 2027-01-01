@@ -56,6 +56,7 @@ static NTSTATUS RfsdGetLastItem(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_T
 static NTSTATUS RfsdGetPointers(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Object, IN ULONG Index, OUT PRFSD_TREE_PATH Path, OUT PBOOLEAN Replace, OUT PRFSD_TREE_KEY Key, OUT PULONG Pointers, OUT PULONG Count);
 static NTSTATUS RfsdPutPointers(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_PATH Path, IN BOOLEAN Replace, IN PRFSD_TREE_KEY Key, IN PULONG Pointers, IN ULONG Count);
 static NTSTATUS RfsdMoveTailToBlock(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Object);
+static NTSTATUS RfsdCommitCut(IN PRFSD_VCB Vcb, IN ULONGLONG Size);
 static NTSTATUS RfsdClearBlockEnd(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Object, IN ULONGLONG Size);
 static NTSTATUS RfsdCutFile(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Object, IN ULONGLONG Size, IN ULONG Time);
 static ULONG RfsdHashName(IN PCSTR Name, IN ULONG Length);
@@ -83,6 +84,7 @@ static NTSTATUS RfsdReplaceName(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_T
 #pragma alloc_text(PAGE, RfsdGetPointers)
 #pragma alloc_text(PAGE, RfsdPutPointers)
 #pragma alloc_text(PAGE, RfsdMoveTailToBlock)
+#pragma alloc_text(PAGE, RfsdCommitCut)
 #pragma alloc_text(PAGE, RfsdClearBlockEnd)
 #pragma alloc_text(PAGE, RfsdCutFile)
 #pragma alloc_text(PAGE, RfsdHashName)
@@ -371,6 +373,19 @@ RfsdMoveTailToBlock (IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Obj
     return RfsdPutPointers(Transaction, &Path, Replace, &Key, Pointers, Count + 1);
 }
 
+/*
+ * Before anything is written after the end of a file, in its last block.  If the group has cut a file inside a
+ * block, the disk still has the longer file: it must learn of the cut first, or a power failure would give the
+ * longer file back with zeros, or new contents, in its place.  The transaction has changed nothing yet.
+ */
+static NTSTATUS
+RfsdCommitCut (IN PRFSD_VCB Vcb, IN ULONGLONG Size)
+{
+    PAGED_CODE();
+
+    return Vcb->GroupCut && Size % Vcb->BlockSize != 0 ? RfsdSyncVolume(Vcb) : STATUS_SUCCESS;
+}
+
 /* The last block of a file may contain anything after the end: it must be zeros before the file grows. */
 static NTSTATUS
 RfsdClearBlockEnd (IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Object, IN ULONGLONG Size)
@@ -487,6 +502,9 @@ RfsdCutFile (IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_TREE_KEY Object, IN 
         if (!NT_SUCCESS(Status)) {
             return Status;
         }
+        if (Key.Type == RFSD_KEY_TYPE_v2_STAT_DATA && Size < Inode->i_size && Size % Vcb->BlockSize != 0) {
+            Transaction->Cut = TRUE;
+        }
         Inode->i_size = Key.Type == RFSD_KEY_TYPE_v2_STAT_DATA ? Size : min(Inode->i_size, Now);
         Inode->sd_blocks -= min(Inode->sd_blocks, Freed * (Vcb->BlockSize / 512));
         Inode->i_mtime = Time;
@@ -549,6 +567,9 @@ RfsdWriteToFile (
     Status = RfsdGetInode(&Transaction, &Object, FALSE, &Inode);
     if (NT_SUCCESS(Status) && !RFSD_IS_TYPE(Inode, RFSD_REGULAR)) {
         Status = STATUS_INVALID_PARAMETER;
+    }
+    if (NT_SUCCESS(Status) && End > Inode->i_size) {
+        Status = RfsdCommitCut(Vcb, Inode->i_size);
     }
     if (NT_SUCCESS(Status)) {
         Buffer = ExAllocatePoolWithTag(PagedPool, BlockSize, RFSD_POOL_TAG);
@@ -704,6 +725,9 @@ RfsdSetFileSize (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key, IN ULONGLONG Size
         if (!RFSD_IS_TYPE(Inode, RFSD_REGULAR)) {
             Status = STATUS_INVALID_PARAMETER;
         }
+    }
+    if (NT_SUCCESS(Status) && Size > Before) {
+        Status = RfsdCommitCut(Vcb, Before);
     }
     if (NT_SUCCESS(Status) && Size > 0) {
         Status = RfsdMoveTailToBlock(&Transaction, &Object);

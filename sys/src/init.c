@@ -341,7 +341,10 @@ DriverEntry (
 #pragma prefast( suppress: 28155, "allowed in file system drivers" )
     FastIoDispatch->FastIoRead                  = FsRtlCopyRead;
 #endif
-    // No FastIoWrite: every write goes through RfsdWriteFile, which knows what the disk needs
+    // No FastIoWrite: every write goes through RfsdWriteFile, which knows what the disk needs.  These two say no:
+    // without them Windows gives the pages of the cache to the server of shared folders, and we know nothing of it
+    FastIoDispatch->PrepareMdlWrite             = RfsdFastIoPrepareMdlWrite;
+    FastIoDispatch->MdlWriteComplete            = RfsdFastIoMdlWriteComplete;
     FastIoDispatch->FastIoQueryBasicInfo        = RfsdFastIoQueryBasicInfo;
     FastIoDispatch->FastIoQueryStandardInfo     = RfsdFastIoQueryStandardInfo;
     FastIoDispatch->FastIoLock                  = RfsdFastIoLock;

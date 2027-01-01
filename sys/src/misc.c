@@ -51,6 +51,8 @@ extern PRFSD_GLOBAL RfsdGlobal;
 #pragma alloc_text(PAGE, RfsdInodeTime)
 #pragma alloc_text(PAGE, RfsdOEMToUnicode)
 #pragma alloc_text(PAGE, RfsdUnicodeToOEM)
+#pragma alloc_text(PAGE, RfsdPurgeRange)
+#pragma alloc_text(PAGE, RfsdPurgeCache)
 #endif
 
 ULONG
@@ -439,4 +441,41 @@ RfsdUnicodeToOEM (
 errorout:
 
     return Status;
+}
+
+/*
+ * CcPurgeCacheSection, always with a range: when asked for everything at once, without one, it may not return as
+ * long as something else holds a page, and the caller has locks.  FALSE: some pages are still there.
+ */
+BOOLEAN
+RfsdPurgeRange (IN PSECTION_OBJECT_POINTERS Section, IN LONGLONG From, IN LONGLONG End)
+{
+    const ULONG     Part = 0x40000000;
+    LARGE_INTEGER   Offset;
+    BOOLEAN         Purged = TRUE;
+
+    PAGED_CODE();
+
+    Offset.QuadPart = From & ~((LONGLONG) PAGE_SIZE - 1);
+    do {
+        if (!CcPurgeCacheSection(Section, &Offset, (ULONG) min(max(End - Offset.QuadPart, PAGE_SIZE), Part), FALSE)) {
+            Purged = FALSE;
+        }
+        Offset.QuadPart += Part;
+    } while (Offset.QuadPart < End && Section->DataSectionObject);
+    return Purged;
+}
+
+/* All that the cache has of a file, even after an end that was cut. */
+BOOLEAN
+RfsdPurgeCache (IN PRFSD_FCB Fcb)
+{
+    LONGLONG    End = max(Fcb->Header.AllocationSize.QuadPart, Fcb->CacheEnd);
+    BOOLEAN     Purged;
+
+    PAGED_CODE();
+
+    Purged = RfsdPurgeRange(&Fcb->SectionObject, 0, End);
+    Fcb->CacheEnd = Purged ? 0 : End;
+    return Purged;
 }

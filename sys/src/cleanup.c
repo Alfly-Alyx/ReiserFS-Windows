@@ -244,10 +244,7 @@ RfsdCleanup (IN PRFSD_IRP_CONTEXT IrpContext)
             ExAcquireResourceExclusiveLite(&(Fcb->PagingIoResource), TRUE);
             ExReleaseResourceLite(&(Fcb->PagingIoResource));
 
-            CcPurgeCacheSection( &Fcb->SectionObject,
-                                 NULL,
-                                 0,
-                                 FALSE );
+            RfsdPurgeCache(Fcb);
         }
 
         if (Fcb->OpenHandleCount == 0) {
