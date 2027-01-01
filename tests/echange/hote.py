@@ -82,7 +82,8 @@ def echange(i, ancien, nouveau, secondes):
     invite("[Charge]::Commence('%s:\\', 3); 'ok'" % l); time.sleep(4 + i % 4 * .37); note('avant :', invite('[Charge]::Ou()'))
     if secondes: moniteur('eject -f d' + k); time.sleep(secondes)
     moniteur('change d%s %s raw' % (k, n)); time.sleep(6)
-    note('apres :', invite('[Charge]::Finit()', 240))
+    r = invite('[Charge]::Finit()', 240); note('apres :', r); verifie(quoi + ' : aucun programme fige', r.endswith('bloques : 0'), r)
+    if not r.endswith('bloques : 0'): raise Arret('pas de reponse des programmes')
     if nouveau == 'reiserfs':
         # Les programmes de l'essai ecrivent peut-etre encore par son nom : c'est permis, ce sont de nouveaux fichiers. Les siens doivent rester
         r = invite('Lettre 60', 120); note('nouveau disque :', r); m = re.match(r'([A-Z]):\\ ', r); verifie(quoi + ' : vu par Windows', bool(m), r)
@@ -105,7 +106,7 @@ try:
     shutil.move(disque('neuf0', 'reiserfs'), D + '/neuf.raw'); k, l = branche(D + '/neuf.raw')
     r = invite("[Charge]::Remplit('%s:\\', %d)" % (l, FICHIERS)); verifie('disque neuf rempli', r == 'ok', r); r = invite("[Charge]::Demonte('%s:')" % l); verifie('disque neuf demonte', r == 'ok', r); retire(k); r = fsck(D + '/neuf.raw'); verifie('disque neuf, reiserfsck', r == '', r)
     # La seconde sans disque d'abord : aucune personne ne fait plus vite. L'echange instantane n'existe que dans QEMU.
-    plan = [('reiserfs', 'hasard', 1), ('reiserfs', 'reiserfs', 1), ('ntfs', 'hasard', 1)] * 3 + [('reiserfs', 'hasard', 0), ('reiserfs', 'reiserfs', 0), ('ntfs', 'hasard', 0)] * 3
+    plan = [('ntfs', 'hasard', 1), ('reiserfs', 'hasard', 1), ('reiserfs', 'reiserfs', 1)] * 3 + [('reiserfs', 'hasard', 0), ('reiserfs', 'reiserfs', 0), ('ntfs', 'hasard', 0)] * 3
     for i, t in enumerate(plan, 1):
         if time.time() - debut > 3600: note('plus le temps'); break
         try: echange(i, *t)

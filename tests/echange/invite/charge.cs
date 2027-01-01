@@ -3,6 +3,8 @@ using System; using System.IO; using System.Threading; using System.Runtime.Inte
 public static class Charge {
   [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
   [DllImport("kernel32", SetLastError=true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int ni, byte[] o, int no, out int r, IntPtr v);
+  // Sans cela, Windows demande dans une fenetre de remettre l'ancien disque, et le programme attend un clic qui ne vient jamais
+  [DllImport("kernel32")] static extern uint SetErrorMode(uint m); static Charge() { SetErrorMode(1); }
   static volatile bool fin; static Thread[] fils; static int ecrits, refus; static string premier;
   static byte[] Ancien(int n, int k) { var b = new byte[n]; for (int i = 0; i < n; i++) b[i] = (byte) (i * 31 + k); var m = System.Text.Encoding.ASCII.GetBytes("ANCIEN"); for (int i = 0; i + m.Length <= n; i += 512) Array.Copy(m, 0, b, i, m.Length); return b; }
   public static void Commence(string r, int combien) { fin = false; ecrits = refus = 0; premier = ""; fils = new Thread[combien];
