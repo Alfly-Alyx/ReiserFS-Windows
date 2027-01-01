@@ -120,63 +120,25 @@ RfsdExceptionHandler (IN PRFSD_IRP_CONTEXT IrpContext)
             //
 
             PIRP Irp = IrpContext->Irp;
-        
 
+            // The disk was taken out, or another one took its place.  Not IoRaiseHardError: it keeps the request
+            // until somebody answers a window, which a service never shows, then asks the same disk again.
+            // Windows checks the volume at the next opening.
             if (IoIsErrorUserInduced(Status)) {
-
-                //
-                //  Now we will generate a pop-up to user
-                //
-
-                PDEVICE_OBJECT RealDevice;
-                PVPB           Vpb = NULL;
-                PETHREAD       Thread;
-
-                if (IoGetCurrentIrpStackLocation(Irp)->FileObject != NULL) {
-                    Vpb = IoGetCurrentIrpStackLocation(Irp)->FileObject->Vpb;
+                if (Irp->Tail.Overlay.Thread) {
+                    IoSetDeviceToVerify( Irp->Tail.Overlay.Thread, NULL );
                 }
-
-                //
-                // Get the initial thread
-                //
-
-                Thread = Irp->Tail.Overlay.Thread;
-                RealDevice = IoGetDeviceToVerify( Thread );
-
-                if (RealDevice == NULL) {
-                    //
-                    // Get current thread
-                    //
-
-                    Thread = PsGetCurrentThread();
-                    RealDevice = IoGetDeviceToVerify( Thread );
-
-                    ASSERT( RealDevice != NULL );
-                }
-
-                if (RealDevice != NULL) {
-
-                    //
-                    //  Now we pop-up the error dialog ...
-                    //
-
-                    IoMarkIrpPending( Irp );
-                    IoRaiseHardError( Irp, Vpb, RealDevice );
-
-                    IoSetDeviceToVerify( Thread, NULL );
-
-                    Status =  STATUS_PENDING;
-                    goto errorout;
+                IoSetDeviceToVerify( PsGetCurrentThread(), NULL );
+                if (Status == STATUS_VERIFY_REQUIRED && !FlagOn(Irp->Flags, IRP_PAGING_IO)) {
+                    Status = STATUS_DEVICE_NOT_READY;       // A warning only: a program could take it for a success
                 }
             }
 
             IrpContext->Irp->IoStatus.Status = Status;
-            
+            IrpContext->Irp->IoStatus.Information = 0;
             RfsdCompleteRequest(IrpContext->Irp, FALSE, IO_NO_INCREMENT);
         }
 
-errorout:
-        
         RfsdFreeIrpContext(IrpContext);
 
     } else {
