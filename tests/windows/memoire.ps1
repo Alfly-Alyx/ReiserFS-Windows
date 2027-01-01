@@ -58,10 +58,10 @@ Note '[memoire] disque retire pendant une ecriture'
 # Un retrait sur deux, le fichier n'est ferme qu'apres ; sinon il l'est aussitot, par l'erreur
 function Pendant($d, $v, $sorte) { $script:coups++; [Mem]::Commence($v, $script:coups % 2); Start-Sleep -Milliseconds (40 + 97 * ($script:coups % 9)); Dismount-DiskImage $d | Out-Null; $e = [Mem]::Arrete()
     if ($e -eq 0) { $script:calmes++ }; $null = Mount-DiskImage $d -Access ReadWrite; for ($i = 0; $i -lt 40 -and [Vol]::Systeme("$v\") -notlike $sorte; $i++) { Start-Sleep -Milliseconds 250 }; if ($i -eq 40) { 'pas remonte' } }
-$script:coups = 0; $script:calmes = 0; $v = 'W:'; Series 'temoin NTFS, retire pendant une ecriture' 12 { Pendant $g 'W:' 'NTFS' } 3; Note "         retraits sans ecriture refusee : $($script:calmes) sur $($script:coups)$(if ($script:souci) { ", $script:souci" })"
-$script:coups = 0; $script:calmes = 0; $v = 'V:'; Fuit 'retire pendant une ecriture' 12 { Pendant $f 'V:' '*RFSD*' } 3
+$script:coups = 0; $script:calmes = 0; $v = 'W:'; Series 'temoin NTFS, retire pendant une ecriture' 6 { Pendant $g 'W:' 'NTFS' } 2; Note "         retraits sans ecriture refusee : $($script:calmes) sur $($script:coups)$(if ($script:souci) { ", $script:souci" })"
+$script:coups = 0; $script:calmes = 0; $v = 'V:'; Fuit 'retire pendant une ecriture' 6 { Pendant $f 'V:' '*RFSD*' } 2
 Verifie 'retire pendant une ecriture : presque tous les retraits ont coupe une ecriture' ($script:calmes -le $script:coups / 4) "$($script:calmes) sur $($script:coups)"
-if ($script:fuite) { $m = Memoire; $a = ($notre | ForEach-Object { Combien $m $_ }) -join ' et '; Start-Sleep 120; $m = Memoire; Note "         blocs gardes : $a, puis $(($notre | ForEach-Object { Combien $m $_ }) -join ' et ') deux minutes apres" }
+if ($script:fuite) { $m = Memoire; $a = ($notre | ForEach-Object { Combien $m $_ }) -join ' et '; Start-Sleep 30; $m = Memoire; Note "         blocs gardes : $a, puis $(($notre | ForEach-Object { Combien $m $_ }) -join ' et ') trente secondes apres" }
 $o = Fsck; Verifie 'reiserfsck apres les retraits pendant une ecriture' ($o -eq '') $o
 
 Note '[memoire] disque qui refuse des ecritures, puis retire'

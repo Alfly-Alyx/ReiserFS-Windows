@@ -107,6 +107,37 @@ $f.Close()
 Essaie 'renommer un dossier' { [IO.Directory]::Move("${r}dossier", "${r}autre"); if (-not (Test-Path "${r}autre\sous\ouvert")) { throw 'contenu' } }
 Refuse 'deplacer un dossier dans lui-meme' { [IO.Directory]::Move("${r}autre", "${r}autre\sous\dedans") }
 
+Note '[ecriture] un dossier dans lui-meme, par MoveFileEx, comme NTFS'
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Runtime.InteropServices; using System.Threading;
+public static class Boucle {
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool MoveFileExW(string a, string b, uint f);
+  static int Bouge(string a, string b, uint f) { return MoveFileExW(a, b, f) ? 0 : Marshal.GetLastWin32Error(); }
+  static bool La(string d) { try { return File.ReadAllText(d + "\\f") == "f" && File.ReadAllText(d + "\\b\\c\\g") == "g"; } catch { return false; } }
+  // Chaque cas : le code rendu, puis si le dossier et ses fichiers sont toujours a leur place
+  public static string Cas(string d) { string s = ""; var a = d + "a";
+    foreach (var c in new[] { "\\a|direct", "\\b\\a|profond 1", "\\b\\c\\a|profond 2", "\\b\\B|autre nom", "|lui-meme", "\\|lui-meme, barre", "\\.\\x|point", "\\b\\..\\x|remonte" })
+      foreach (uint f in new uint[] { 0, 1, 3, 8 }) { var q = c.Split('|'); int e = Bouge(a, a + q[0], f); s += q[1] + "/" + f + "=" + e + (La(a) ? "" : " PERDU") + "; "; }
+    foreach (var l in new[] { "lien", "jonc" }) foreach (uint f in new uint[] { 0, 1 }) { int e = Bouge(a, d + l + "\\x", f); s += l + "/" + f + "=" + e + (La(a) ? "" : " PERDU") + "; "; e = Bouge(a, d + l + "\\c\\x", f); s += l + " profond/" + f + "=" + e + (La(a) ? "" : " PERDU") + "; "; }
+    return s; }
+  // Deux deplacements a la fois, p dans q et q dans p : un seul peut reussir, et rien ne disparait
+  public static string Course(string d, int fois) { int un = 0, aucun = 0;
+    for (int i = 0; i < fois; i++) { string p = d + "p" + i, q = d + "q" + i; Directory.CreateDirectory(p + "\\s"); Directory.CreateDirectory(q + "\\s"); File.WriteAllText(p + "\\s\\f", "p"); File.WriteAllText(q + "\\s\\f", "q");
+      int x = -1, y = -1; using (var b = new Barrier(2)) { var t = new Thread(() => { b.SignalAndWait(); x = Bouge(p, q + "\\s\\p", 0); }); t.Start(); b.SignalAndWait(); y = Bouge(q, p + "\\s\\q", 0); t.Join(); }
+      if (x == 0 && y == 0) return "les deux ont reussi au tour " + i;
+      try { if (File.ReadAllText((x == 0 ? q + "\\s\\p" : p) + "\\s\\f") != "p" || File.ReadAllText((y == 0 ? p + "\\s\\q" : q) + "\\s\\f") != "q") return "contenu faux au tour " + i; } catch (Exception e) { return "perdu au tour " + i + " (" + x + ", " + y + ") : " + e.Message; }
+      if (x == 0 || y == 0) un++; else aucun++; }
+    return "ok, " + un + " fois un deplacement, " + aucun + " fois aucun"; }
+}
+'@
+$vu = @{}
+foreach ($q in $r, "$env:SystemDrive\") {
+    $b = "${q}boucle"; $null = New-Item -ItemType Directory -Force "$b\a\b\c"; [IO.File]::WriteAllText("$b\a\f", 'f'); [IO.File]::WriteAllText("$b\a\b\c\g", 'g')
+    $null = Lance 'cmd.exe' @('/c', "mklink /D $b\lien $b\a\b && mklink /J $b\jonc $b\a\b"); $vu[$q] = [Boucle]::Cas("$b\"); $c = [Boucle]::Course("$b\", 300); Note "         $q : $($vu[$q])"
+    Verifie "$q dossier dans lui-meme : rien de perdu" ($vu[$q] -notlike '*PERDU*'); Verifie "$q deux deplacements qui feraient une boucle" ($c -like 'ok,*') $c; Note "         $c"
+}
+Verifie 'dossier dans lui-meme : les memes reponses que NTFS' ($vu[$r] -eq $vu["$env:SystemDrive\"])
+
 Note '[ecriture] deux noms du meme fichier'
 $o = Lance 'cmd.exe' @('/c', "mklink /H ${r}second ${r}UN.txt")
 Verifie 'un dossier plein de dossiers a un seul lien, comme sous NTFS' ([Vol]::Identite("${r}") -like '1 lie*') ([Vol]::Identite("${r}"))
