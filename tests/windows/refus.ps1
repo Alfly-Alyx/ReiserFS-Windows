@@ -35,15 +35,16 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'NTFS, dir
         $null = Mount-DiskImage $d -StorageType VHD -Access ReadWrite
     }
     $r = "$(Lettre $d):\"; $x = $r.Substring(0, 2)
-    if ($quoi -eq 'direct') { [IO.File]::WriteAllBytes("${r}ajout", (New-Object byte[] 100000)); $f = [IO.File]::Create("${r}trous"); $f.SetLength(30MB); $f.Dispose(); $null = [Perte]::Vide("${r}ajout"); $avant = '' }
+    if ($quoi -eq 'direct') { [IO.File]::WriteAllBytes("${r}ajout", (New-Object byte[] 100000)); $f = [IO.File]::Create("${r}trous"); $f.SetLength(70MB); $f.Dispose(); $null = [Perte]::Vide("${r}ajout"); $avant = '' }
     Bourre
     $depuis = Get-Date; [Perte]::Dit.Clear(); Start-Sleep 1
     if ($quoi -eq 'contenu') { foreach ($i in 1..8) { [Perte]::Ecrit($r, "g$i"); [Perte]::Ecrit($r, "v$i"); [Perte]::Ecrit($r, "p$i") } }
     elseif ($quoi -eq 'journal') { foreach ($i in 1..1500) { [Perte]::Ecrit($r, "p$i"); if ([Perte]::Dit["p$i"]) { break }; if ($mode -eq 'interne' -and $i % 3 -eq 0) { if ([Perte]::Vide("${r}p$i")) { break } } elseif ($i % 50 -eq 0) { Start-Sleep -Milliseconds 1200 } } }
+    # 48 Mo : plus que ce que les blocs deja donnes au disque virtuel peuvent recevoir.
     # Ecritures directes refusees : un ajout rend la taille d'avant, un trou reste a zero. Seules dans leur tour : Windows retire
     # parfois le disque virtuel (NTFS y perd aussi sa lettre) quelques secondes apres les premiers refus
     if ($quoi -eq 'direct') {
-        $z = New-Object byte[] 12MB; for ($i = 0; $i -lt $z.Length; $i += 1000) { $z[$i] = 90 }; $non = 0
+        $z = New-Object byte[] 48MB; for ($i = 0; $i -lt $z.Length; $i += 1000) { $z[$i] = 90 }; $non = 0
         $deux = @('ajout', 100000), @('trous', 10MB); if ($mode -eq 'USB') { $deux = $deux[1], $deux[0] }
         foreach ($q in $deux) {
             $m = ''; $f = try { New-Object IO.FileStream "${r}$($q[0])", 'Open', 'ReadWrite', 'ReadWrite', 1, 'WriteThrough' } catch { Note "         $($q[0]) : ouverture $_"; $null }
@@ -51,7 +52,7 @@ foreach ($cas in 'NTFS, contenu', 'interne, contenu', 'USB, contenu', 'NTFS, dir
             try { $null = $f.Seek($q[1], 'Begin'); $f.Write($z, 0, $z.Length) } catch { $m = "$($_.Exception.InnerException.Message)"; $non++ }; try { $f.Dispose() } catch { }
             $l = try { (Get-Item "${r}$($q[0])").Length } catch { -1 }; Note "         $($q[0]) : '$m', taille $l"; if ($q[0] -eq 'ajout') { $avant = $l }
             if ($m -and $l -ge 0 -and $mode -ne 'NTFS') {
-                Verifie "$cas : $($q[0]) refuse, meme taille qu'avant" ($l -eq $(if ($q[0] -eq 'ajout') { 100000 } else { 30MB })) $l
+                Verifie "$cas : $($q[0]) refuse, meme taille qu'avant" ($l -eq $(if ($q[0] -eq 'ajout') { 100000 } else { 70MB })) $l
                 try { $lu = [IO.File]::ReadAllBytes("${r}$($q[0])"); $k = 0; for ($i = [int]$q[1]; $i -lt [Math]::Min($lu.Length, $q[1] + $z.Length); $i += 100) { if ($lu[$i] -ne 0 -and $lu[$i] -ne $z[$i - $q[1]]) { $k++ } }; Verifie "$cas : $($q[0]) refuse, rien d'etranger dedans" ($k -eq 0) $k } catch { Note "         relecture : $_" }
             }
         }

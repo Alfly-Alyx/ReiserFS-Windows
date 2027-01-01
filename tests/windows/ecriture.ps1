@@ -119,6 +119,9 @@ public static class Boucle {
     foreach (var c in new[] { "\\a|direct", "\\b\\a|profond 1", "\\b\\c\\a|profond 2", "\\b\\B|autre nom", "|lui-meme", "\\|lui-meme, barre", "\\.\\x|point", "\\b\\..\\x|remonte" })
       foreach (uint f in new uint[] { 0, 1, 3, 8 }) { var q = c.Split('|'); int e = Bouge(a, a + q[0], f); s += q[1] + "/" + f + "=" + e + (La(a) ? "" : " PERDU") + "; "; }
     foreach (var l in new[] { "lien", "jonc" }) foreach (uint f in new uint[] { 0, 1 }) { int e = Bouge(a, d + l + "\\x", f); s += l + "/" + f + "=" + e + (La(a) ? "" : " PERDU") + "; "; e = Bouge(a, d + l + "\\c\\x", f); s += l + " profond/" + f + "=" + e + (La(a) ? "" : " PERDU") + "; "; }
+    // Un nouveau nom fini par une barre : bon pour un dossier, pas pour un fichier ; deja pris ou non
+    foreach (uint f in new uint[] { 0, 1, 3 }) { int e = Bouge(a, d + "neuf\\", f); s += "neuf, barre/" + f + "=" + e; if (e == 0) { s += La(d + "neuf") ? "" : " PERDU"; e = Bouge(d + "neuf", a + "\\", f); s += ", retour " + e; } s += (La(a) ? "" : " PERDU") + "; ";
+      File.WriteAllText(d + "seul", "s"); Directory.CreateDirectory(d + "pris"); foreach (var v in new[] { "seul2\\", "pris\\", "pris" }) { e = Bouge(d + "seul", d + v, f); s += "fichier vers " + v + "/" + f + "=" + e + "; "; if (e == 0) break; } e = Bouge(a, d + "pris\\", f); s += "dossier vers pris, barre/" + f + "=" + e + (La(a) ? "" : " PERDU") + "; "; }
     return s; }
   // Deux deplacements a la fois, p dans q et q dans p : un seul peut reussir, et rien ne disparait
   public static string Course(string d, int fois) { int un = 0, aucun = 0;
