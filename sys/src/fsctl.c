@@ -1251,8 +1251,9 @@ RfsdVerifyVolume (IN PRFSD_IRP_CONTEXT IrpContext)
     BOOLEAN                 GlobalResourceAcquired = FALSE;
     PIRP                    Irp;
     PIO_STACK_LOCATION      IoStackLocation;
-    ULONG                   ChangeCount;
+    ULONG                   ChangeCount = 0;
     ULONG                   dwReturn;
+    BOOLEAN                 Same;
 
     PAGED_CODE();
 
@@ -1310,19 +1311,27 @@ RfsdVerifyVolume (IN PRFSD_IRP_CONTEXT IrpContext)
                 &ChangeCount,
                 &dwReturn );
 
-        if (NT_SUCCESS(Status) && ChangeCount != Vcb->ChangeCount) {
-            Status = STATUS_WRONG_VOLUME;
-        }
-        
         Irp = IrpContext->Irp;
 
         IoStackLocation = IoGetCurrentIrpStackLocation(Irp);
         
         rfsd_sb = RfsdLoadSuper(Vcb, TRUE);
 
-        // Another ReiserFS volume is not this one: this value is drawn when it is formatted
-        if (Status != STATUS_WRONG_VOLUME && rfsd_sb != NULL &&
-            rfsd_sb->s_journal.jp_journal_magic == Vcb->SuperBlock->s_journal.jp_journal_magic) {
+        // Another ReiserFS volume is not this one: this number is drawn when it is formatted.  A copy of this one
+        // has the same: what we write must find the disk as we left it.
+        Same = rfsd_sb != NULL && rfsd_sb->s_journal.jp_journal_magic == Vcb->SuperBlock->s_journal.jp_journal_magic;
+#if RFSD_JOURNAL_WRITE
+        if (Same && Vcb->JournalReady) {
+            Same = RfsdIsSameDisk(Vcb);
+            if (Same && NT_SUCCESS(Status)) {
+                Vcb->ChangeCount = ChangeCount;
+            }
+        } else
+#endif
+        if (NT_SUCCESS(Status) && ChangeCount != Vcb->ChangeCount) {
+            Same = FALSE;
+        }
+        if (Same) {
             ClearFlag(Vcb->TargetDeviceObject->Flags, DO_VERIFY_VOLUME);
 
             if (RfsdIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject)) {

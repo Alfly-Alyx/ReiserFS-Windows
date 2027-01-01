@@ -68,6 +68,15 @@ NTSTATUS RfsdWriteDisk(PRFSD_VCB Vcb, ULONGLONG Offset, ULONG Size, PVOID Buffer
     return host_write(Offset, Buffer, Size) ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
 }
 
+/* Le lecteur de cartes : combien de fois la carte a change ; negatif : il n'y en a plus */
+long MediaCount = 0;
+NTSTATUS RfsdAskMedia(PRFSD_VCB Vcb, PULONG ChangeCount)
+{
+    UNREFERENCED_PARAMETER(Vcb);
+    *ChangeCount = (ULONG) MediaCount;
+    return MediaCount < 0 ? STATUS_NO_MEDIA_IN_DEVICE : STATUS_SUCCESS;
+}
+
 NTSTATUS RfsdFlushDisk(PRFSD_VCB Vcb)
 {
     UNREFERENCED_PARAMETER(Vcb);

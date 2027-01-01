@@ -95,7 +95,7 @@ RfsdReadHeader (IN PRFSD_VCB Vcb, OUT PVOID Buffer)
 
     PAGED_CODE();
 
-    return RfsdReadDisk(Vcb, (ULONGLONG) Block * Vcb->BlockSize, Vcb->BlockSize, Buffer, FALSE);
+    return RfsdReadDisk(Vcb, (ULONGLONG) Block * Vcb->BlockSize, Vcb->BlockSize, Buffer, TRUE);
 }
 
 /* The disk now holds this header, and this super block if there is one. */
@@ -112,28 +112,20 @@ RfsdRememberDisk (IN PRFSD_VCB Vcb, IN PRFSD_JOURNAL_HEADER Header, IN PVOID Sup
 }
 
 /*
- * While the PC hibernates, another system can start and change the volume.  What is in memory
- * is then out of date, and writing it would destroy the volume.  Mounting it for writing always
- * changes the journal header or the super block: after each sleep, both must still be as we
- * left them.  Otherwise nothing more is written until the next mount.
+ * Is the disk as we left it?  Mounting a volume for writing always changes the journal header or the super
+ * block, so both must be the same.  A copy made since they were written lacks the last transaction that only
+ * the journal has.  Otherwise nothing more is written until the next mount.
+ * Windows may be asking what the disk is now: these reads pass anyway.
  */
 static NTSTATUS
-RfsdCheckDisk (IN PRFSD_VCB Vcb)
+RfsdCompareDisk (IN PRFSD_VCB Vcb)
 {
-    LONGLONG    Sleep;
-    PUCHAR      Buffer;
-    BOOLEAN     Same;
-    NTSTATUS    Status;
+    PRFSD_JOURNAL_COMMIT    Commit;
+    PUCHAR                  Buffer;
+    BOOLEAN                 Same;
+    NTSTATUS                Status;
 
     PAGED_CODE();
-
-    if (Vcb->GroupFailed) {
-        return STATUS_IO_DEVICE_ERROR;
-    }
-    Sleep = RfsdSleepTime();
-    if (!Vcb->DiskKnown || Sleep - Vcb->DiskSleep < RFSD_SHORT_SLEEP) {
-        return STATUS_SUCCESS;
-    }
 
     Buffer = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
     if (!Buffer) {
@@ -142,22 +134,72 @@ RfsdCheckDisk (IN PRFSD_VCB Vcb)
     Status = RfsdReadHeader(Vcb, Buffer);
     Same = NT_SUCCESS(Status) && RtlEqualMemory(Buffer, Vcb->DiskHeader, sizeof(RFSD_JOURNAL_HEADER));
     if (NT_SUCCESS(Status)) {
-        Status = RfsdReadDisk(Vcb, (ULONGLONG) (SUPER_BLOCK_OFFSET / Vcb->BlockSize) * Vcb->BlockSize, Vcb->BlockSize, Buffer, FALSE);
+        Status = RfsdReadDisk(Vcb, (ULONGLONG) (SUPER_BLOCK_OFFSET / Vcb->BlockSize) * Vcb->BlockSize, Vcb->BlockSize, Buffer, TRUE);
         Same = Same && NT_SUCCESS(Status) &&
                RtlEqualMemory(Buffer + SUPER_BLOCK_OFFSET % Vcb->BlockSize, Vcb->DiskSuper, SUPER_BLOCK_SIZE);
     }
+    if (NT_SUCCESS(Status) && Vcb->LoggedCount > 0) {
+        Status = RfsdReadDisk(Vcb, (ULONGLONG) Vcb->LastCommit * Vcb->BlockSize, Vcb->BlockSize, Buffer, TRUE);
+        Commit = (PRFSD_JOURNAL_COMMIT) Buffer;
+        Same = Same && NT_SUCCESS(Status) && Commit->TransactionId == Vcb->JournalTransaction - 1 && Commit->Length == Vcb->LastCommitLength;
+    }
     ExFreePool(Buffer);
 
-    if (!NT_SUCCESS(Status)) {
-        return Status;
-    }
-    if (!Same) {
+    if (NT_SUCCESS(Status) && !Same) {
         Vcb->GroupFailed = TRUE;
         Vcb->JournalReady = FALSE;
+        Status = STATUS_IO_DEVICE_ERROR;
+    }
+    return Status;
+}
+
+/*
+ * While the PC hibernates, another system can start and change the volume, and another card can take the place
+ * of this one.  What is in memory is then out of date, and writing it would destroy the volume.
+ */
+static NTSTATUS
+RfsdCheckDisk (IN PRFSD_VCB Vcb)
+{
+    LONGLONG    Sleep;
+    ULONG       ChangeCount;
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    if (Vcb->GroupFailed) {
         return STATUS_IO_DEVICE_ERROR;
     }
-    Vcb->DiskSleep = Sleep;
-    return STATUS_SUCCESS;
+    Status = RfsdAskMedia(Vcb, &ChangeCount);
+    if (!NT_SUCCESS(Status)) {
+        return Status;                  // Nothing has changed: this card may come back
+    }
+    Sleep = RfsdSleepTime();
+    if (ChangeCount == Vcb->ChangeCount && (!Vcb->DiskKnown || Sleep - Vcb->DiskSleep < RFSD_SHORT_SLEEP)) {
+        return STATUS_SUCCESS;
+    }
+    if (!Vcb->DiskKnown) {
+        return STATUS_WRONG_VOLUME;
+    }
+    Status = RfsdCompareDisk(Vcb);
+    if (NT_SUCCESS(Status)) {
+        Vcb->DiskSleep = Sleep;
+        Vcb->ChangeCount = ChangeCount;
+    }
+    return Status;
+}
+
+/* Windows asks whether the volume is still the one that is mounted.  The caller holds Vcb->MainResource exclusively. */
+BOOLEAN
+RfsdIsSameDisk (IN PRFSD_VCB Vcb)
+{
+    BOOLEAN Same;
+
+    PAGED_CODE();
+
+    ExAcquireResourceExclusiveLite(&Vcb->TreeResource, TRUE);
+    Same = Vcb->JournalReady && Vcb->DiskKnown && NT_SUCCESS(RfsdCompareDisk(Vcb));
+    ExReleaseResourceLite(&Vcb->TreeResource);
+    return Same;
 }
 
 /* Returns once everything written so far is on the disk, and not only in its cache. */
@@ -942,7 +984,7 @@ RfsdNextTrim (IN PRFSD_VCB Vcb)
 NTSTATUS
 RfsdSendTrim (IN PRFSD_VCB Vcb, IN PRFSD_TRIM Trim, IN OUT PULONGLONG Told)
 {
-    ULONG       Bits = Vcb->BlockSize * 8, Bit = 0;
+    ULONG       Bits = Vcb->BlockSize * 8, Bit = 0, ChangeCount;
     PRFSD_TRIM  *Link;
     NTSTATUS    Status = STATUS_SUCCESS;
 
@@ -950,6 +992,10 @@ RfsdSendTrim (IN PRFSD_VCB Vcb, IN PRFSD_TRIM Trim, IN OUT PULONGLONG Told)
 
     while (NT_SUCCESS(Status) && Bit < Bits && ReadNoFence((LONG *) &Vcb->TrimPaused) == 0 && !Vcb->GroupFailed &&
            RfsdSleepTime() - Trim->Sleep < RFSD_SHORT_SLEEP) {
+        Status = RfsdAskMedia(Vcb, &ChangeCount);
+        if (!NT_SUCCESS(Status) || ChangeCount != Vcb->ChangeCount) {
+            break;
+        }
         Status = RfsdTrimBits(Vcb, Trim->Base, Trim->Bits, Bit, Bits, &Bit, Told);
     }
 
@@ -1294,6 +1340,8 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb, IN BOOLEAN Wait)
 
     // The rest can wait: see RfsdPutInPlace
     Vcb->JournalOffset = (Start + Count + 2) % Size;
+    Vcb->LastCommit = First + (Start + 1 + Count) % Size;
+    Vcb->LastCommitLength = Count;
     Vcb->JournalTransaction++;
     Vcb->JournalReady = TRUE;
     if (Vcb->TrimFreed && Vcb->GroupReleased > 0) {
