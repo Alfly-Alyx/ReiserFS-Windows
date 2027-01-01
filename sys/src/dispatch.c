@@ -138,7 +138,8 @@ RfsdIsAnotherVolume (IN PRFSD_IRP_CONTEXT IrpContext, IN PRFSD_VCB Vcb)
 
     PAGED_CODE();
 
-    if (!IsMounted(Vcb) || FlagOn(Vcb->Flags, VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING) || !RfsdIsMediaReplaced(Vcb)) {
+    if (!IsMounted(Vcb) || FlagOn(Vcb->Flags, VCB_VOLUME_LOCKED | VCB_DISMOUNT_PENDING) ||
+        (!FlagOn(Vcb->TargetDeviceObject->Flags | Device->Flags, DO_VERIFY_VOLUME) && !RfsdIsMediaReplaced(Vcb))) {
         return FALSE;
     }
 #pragma prefast( suppress: 28175, "allowed in file system drivers" )

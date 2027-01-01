@@ -1004,7 +1004,7 @@ RfsdVerifyVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         
         VcbResourceAcquired = TRUE;
         
-        if (!FlagOn(Vcb->TargetDeviceObject->Flags, DO_VERIFY_VOLUME)) {
+        if (!FlagOn(Vcb->TargetDeviceObject->Flags | Vcb->Vpb->RealDevice->Flags, DO_VERIFY_VOLUME)) {
             Status = STATUS_SUCCESS;
             __leave;
         }
@@ -1059,6 +1059,7 @@ RfsdVerifyVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         }
         if (Same) {
             ClearFlag(Vcb->TargetDeviceObject->Flags, DO_VERIFY_VOLUME);
+            ClearFlag(Vcb->Vpb->RealDevice->Flags, DO_VERIFY_VOLUME);       // It refuses every read until then
 
             if (Protected == STATUS_MEDIA_WRITE_PROTECTED) {
                 SetFlag(Vcb->Flags, VCB_WRITE_PROTECTED);
@@ -1080,6 +1081,7 @@ RfsdVerifyVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             SetFlag(Vcb->Flags, VCB_DISMOUNT_PENDING);
             
             ClearFlag(Vcb->TargetDeviceObject->Flags, DO_VERIFY_VOLUME);
+            ClearFlag(Vcb->Vpb->RealDevice->Flags, DO_VERIFY_VOLUME);
             
             RfsdPrint((DBG_INFO, "RfsdVerifyVolume: Volume verify failed.\n"));
         }
