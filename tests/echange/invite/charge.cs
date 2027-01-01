@@ -1,0 +1,21 @@
+using System; using System.IO; using System.Threading; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+// Des ecritures sans arret, dont chaque secteur commence par ANCIEN : il se reconnait s'il arrive sur un autre disque.
+public static class Charge {
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  [DllImport("kernel32", SetLastError=true)] static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int ni, byte[] o, int no, out int r, IntPtr v);
+  static volatile bool fin; static Thread[] fils; static int ecrits, refus; static string premier;
+  static byte[] Ancien(int n, int k) { var b = new byte[n]; for (int i = 0; i < n; i++) b[i] = (byte) (i * 31 + k); var m = System.Text.Encoding.ASCII.GetBytes("ANCIEN"); for (int i = 0; i + m.Length <= n; i += 512) Array.Copy(m, 0, b, i, m.Length); return b; }
+  public static void Commence(string r, int combien) { fin = false; ecrits = refus = 0; premier = ""; fils = new Thread[combien];
+    for (int t = 0; t < combien; t++) { int u = t; fils[t] = new Thread(() => { var g = new Random(u + 1); string d = r + "ancien" + u + "\\";
+      for (int k = 0; !fin; k++) { try { Directory.CreateDirectory(d); string f = d + "ancien" + g.Next(40);
+          if (g.Next(5) == 0) File.Delete(f); else using (var s = new FileStream(f, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read, 1)) { var b = Ancien(1 + g.Next(4) * g.Next(60000), k); if (g.Next(2) == 0) s.Position = s.Length; if (s.Length > 600000) s.SetLength(0); s.Write(b, 0, b.Length); if (g.Next(4) == 0) s.Flush(true); }
+          Interlocked.Increment(ref ecrits); } catch (Exception e) { if (Interlocked.Increment(ref refus) == 1) premier = e.Message; Thread.Sleep(20); } } }); fils[t].IsBackground = true; fils[t].Start(); } }
+  public static string Ou() { return ecrits + " ecritures, " + refus + " refus " + premier; }
+  public static string Finit() { fin = true; int reste = 0; foreach (var f in fils) if (!f.Join(60000)) reste++; return Ou() + " ; fils bloques : " + reste; }
+  static byte[] Neuf(int k) { var b = new byte[1 + k * 7919 % 200000]; new Random(k).NextBytes(b); return b; }
+  public static string Remplit(string r, int n) { Directory.CreateDirectory(r + "neuf"); for (int k = 0; k < n; k++) using (var s = new FileStream(r + "neuf\\neuf" + k, FileMode.Create)) { var b = Neuf(k); s.Write(b, 0, b.Length); s.Flush(true); } return "ok"; }
+  public static string Relit(string r, int n) { int faux = 0; string un = ""; for (int k = 0; k < n; k++) { try { var a = File.ReadAllBytes(r + "neuf\\neuf" + k); var b = Neuf(k); bool bon = a.Length == b.Length; for (int i = 0; bon && i < a.Length; i++) bon = a[i] == b[i]; if (!bon) { faux++; un = "contenu de " + k; } } catch (Exception e) { faux++; un = e.Message; } }
+    return faux == 0 ? "ok" : faux + " faux, " + un + " ; noms : " + Noms(r); }
+  static string Noms(string r) { try { return string.Join(",", Directory.GetFileSystemEntries(r)); } catch (Exception e) { return e.Message; } }
+  public static string Demonte(string v) { int n; using (var h = CreateFileW(@"\\.\" + v, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) { if (h.IsInvalid) return "erreur " + Marshal.GetLastWin32Error(); for (int i = 0; i < 50; i++) { if (DeviceIoControl(h, 0x90018, null, 0, null, 0, out n, IntPtr.Zero)) return DeviceIoControl(h, 0x90020, null, 0, null, 0, out n, IntPtr.Zero) ? "ok" : "erreur " + Marshal.GetLastWin32Error(); Thread.Sleep(100); } return "verrou refuse"; } }
+}

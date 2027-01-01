@@ -1,0 +1,46 @@
+# Un disque change pendant des ecritures, dans un lecteur de cartes que QEMU imite. Rien n'est publie ni garde.
+name: Essai echange
+
+on:
+  push:
+    branches: [alyx/project-thread-7f8a8e]
+    paths: ['tests/echange/**', '.github/workflows/echange.yml']
+
+permissions:
+  contents: read
+
+concurrency: essai-echange
+
+jobs:
+  pilote:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - shell: powershell
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          & "$vs\MSBuild\Current\Bin\amd64\MSBuild.exe" sys\src\rfsd.vcxproj /nologo /v:m /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off "/p:OutDir=$pwd\pilote\" "/p:IntDir=C:\rfsd-obj\"
+          exit $LASTEXITCODE
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: pilote
+          key: echange-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+  echange:
+    needs: pilote
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: pilote
+          key: echange-${{ github.run_id }}-${{ github.run_attempt }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - run: sudo bash tests/echange/prepare.sh pilote/rfsd.sys
