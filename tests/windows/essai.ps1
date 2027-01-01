@@ -96,6 +96,7 @@ if ($Manuelle) {
 if ($Ecriture) {
     $null = New-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters -Force
     $null = New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters WritingSupport -PropertyType DWord -Value 1 -Force
+    if ($env:ETAPE -eq 'ecriture') { $null = New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\Parameters Reserve -PropertyType DWord -Value 1 -Force }      # ETUDE : sans memoire pour les demandes au disque
     if ($env:ETAPE -eq 'taille') { . "$here\taille-sans.ps1" }
     $o = Lance 'sc.exe' @('start', 'rfsd')
     if ($LASTEXITCODE) { $o; throw 'Le pilote ne se charge pas' }

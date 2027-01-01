@@ -399,6 +399,7 @@ typedef struct _RFSD_RESERVE {
 } RFSD_RESERVE, *PRFSD_RESERVE;
 
 /* The same as RfsdSendSync, when there is no memory for a new request. */
+LONG EtudeReserve;     // ETUDE : tout passe par la reserve
 static NTSTATUS
 RfsdSendFromReserve (
     IN PRFSD_VCB    Vcb,
@@ -485,7 +486,7 @@ RfsdSendSync (
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
     Position.QuadPart = (LONGLONG) Offset;
 
-    Irp = IoBuildAsynchronousFsdRequest(MajorFunction, Vcb->TargetDeviceObject, Buffer, Length, &Position, NULL);
+    Irp = EtudeReserve && Vcb->Reserve ? NULL : IoBuildAsynchronousFsdRequest(MajorFunction, Vcb->TargetDeviceObject, Buffer, Length, &Position, NULL);
     if (!Irp) {
         return RfsdSendFromReserve(Vcb, MajorFunction, Buffer, Length, Offset, Override);
     }
@@ -607,7 +608,7 @@ RfsdPrepareReserve (IN PRFSD_VCB Vcb)
     KeInitializeEvent(&Reserve->Free, SynchronizationEvent, TRUE);
     Reserve->Irp = IoAllocateIrp(Vcb->TargetDeviceObject->StackSize, FALSE);
     Reserve->Mdl = IoAllocateMdl(NULL, RESERVE_LENGTH + PAGE_SIZE, FALSE, FALSE, NULL);
-    Vcb->Reserve = Reserve;
+    Vcb->Reserve = Reserve; EtudeReserve = (LONG) EtudeOption(L"Reserve"); if (EtudeReserve) EtudeDit("reserve", 1, 0);
     if (!Reserve->Irp || !Reserve->Mdl) {
         RfsdFreeReserve(Vcb);
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -656,7 +657,7 @@ RfsdAskMedia (IN PRFSD_VCB Vcb, OUT PULONG ChangeCount)
     if (!IsFlagOn(Vcb->Flags, VCB_REMOVABLE_MEDIA) || Now - ReadNoFence64(&Vcb->MediaAsked) < MEDIA_DELAY) {
         return STATUS_SUCCESS;
     }
-    Count = ExAllocatePoolWithTag(NonPagedPool, sizeof(ULONG), RFSD_POOL_TAG);
+    Count = EtudeReserve ? NULL : ExAllocatePoolWithTag(NonPagedPool, sizeof(ULONG), RFSD_POOL_TAG);
     Irp = IoAllocateIrp(Vcb->TargetDeviceObject->StackSize, FALSE);
     if (!Count || !Irp) {
         if (Count) ExFreePool(Count);

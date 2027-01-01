@@ -17,6 +17,10 @@ static RFSD_VCB TestVcb;
 
 /* La memoire manque a la demande MemoryFails, puis MemoryShort - 1 fois de suite. Chaque echange avec le disque en demande aussi */
 long MemoryAsked = 0, MemoryFails = 0, MemoryShort = 1;
+/* 1 : le driver a une demande en reserve pour chaque echange avec le disque (blockio.c, qui n'est pas ici) */
+long DiskReserve = 0;
+NTSTATUS RfsdPrepareReserve(PRFSD_VCB Vcb) { UNREFERENCED_PARAMETER(Vcb); return STATUS_SUCCESS; }
+VOID RfsdFreeReserve(PRFSD_VCB Vcb) { UNREFERENCED_PARAMETER(Vcb); }
 static int no_memory(void) { MemoryAsked++; return MemoryFails && MemoryAsked >= MemoryFails && MemoryAsked < MemoryFails + MemoryShort; }
 
 PVOID NTAPI ExAllocatePoolWithTag(POOL_TYPE Type, SIZE_T Size, ULONG Tag)
@@ -63,14 +67,14 @@ NTSTATUS RfsdReadDisk(PRFSD_VCB Vcb, ULONGLONG Offset, ULONG Size, PVOID Buffer,
 {
     UNREFERENCED_PARAMETER(Vcb);
     UNREFERENCED_PARAMETER(bVerify);
-    if (no_memory()) return STATUS_INSUFFICIENT_RESOURCES;
+    if (!DiskReserve && no_memory()) return STATUS_INSUFFICIENT_RESOURCES;
     return host_read(Offset, Buffer, Size) ? STATUS_SUCCESS : STATUS_END_OF_FILE;
 }
 
 NTSTATUS RfsdWriteDisk(PRFSD_VCB Vcb, ULONGLONG Offset, ULONG Size, PVOID Buffer)
 {
     UNREFERENCED_PARAMETER(Vcb);
-    if (no_memory()) return STATUS_INSUFFICIENT_RESOURCES;
+    if (!DiskReserve && no_memory()) return STATUS_INSUFFICIENT_RESOURCES;
     return host_write(Offset, Buffer, Size) ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
 }
 
@@ -86,7 +90,7 @@ NTSTATUS RfsdAskMedia(PRFSD_VCB Vcb, PULONG ChangeCount)
 NTSTATUS RfsdFlushDisk(PRFSD_VCB Vcb)
 {
     UNREFERENCED_PARAMETER(Vcb);
-    if (no_memory()) return STATUS_INSUFFICIENT_RESOURCES;
+    if (!DiskReserve && no_memory()) return STATUS_INSUFFICIENT_RESOURCES;
     return host_flush() ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
 }
 

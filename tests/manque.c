@@ -6,7 +6,7 @@
 #define main host_main
 #include "host.c"
 #undef main
-extern long MemoryAsked, MemoryFails, MemoryShort;
+extern long DiskReserve, MemoryAsked, MemoryFails, MemoryShort;
 static unsigned char data[60000], back[60000];
 static const char *where = "";
 static long first_error;
@@ -30,9 +30,9 @@ static int gone(const unsigned long *dir, const char *name, unsigned long t) { u
 static int clean(unsigned long t) { unsigned long dir[2]; if (k_lookup(root, "essai", dir) >= 0 && (!gone(dir, "un", t) || !gone(dir, "deux", t))) return 0; long a, b = 0; if (!gone(root, "essai un", t) || !gone(root, "essai", t)) return 0; if ((a = k_sync()) < 0 || (b = k_place()) < 0) printf("  ECHEC  valider %08lx %08lx\n", a, b); return a >= 0 && b >= 0; }
 int main(int argc, char **argv)
 {
-    unsigned long keep[2], got, free, tries = 0, refused = 0, step = atoi(argv[3]); unsigned __int64 size; long at, start; char out[200]; FILE *f; int bad = 0, i;
+    unsigned long keep[2], got, free, tries = 0, refused = 0, step = atoi(argv[3]); unsigned __int64 size; long at, start, st; char out[200]; FILE *f; int bad = 0, i;
     Grouped = getenv("RFSD_GROUPE") ? atoi(getenv("RFSD_GROUPE")) : 0; FewBlocks = 512;
-    MemoryShort = atoi(argv[2]) == 1 ? 1 : 1000000;       /* une fois, ou jusqu'a la fin */
+    DiskReserve = atoi(argv[2]) == 3; MemoryShort = atoi(argv[2]) == 1 ? 1 : 100000000;       /* une fois ; jusqu'a la fin ; jusqu'apres le demontage, avec la reserve */
     for (i = 0; i < 60000; i++) data[i] = (unsigned char) (i * 7 + i / 251);
     if (!load_image(argv[1]) || (k_trim_freed(Grouped != 2), k_start()) < 0) { printf("  ECHEC depart\n"); return 2; }
     KeepLog = 0;
@@ -40,8 +40,19 @@ int main(int argc, char **argv)
     work(1); if (!clean(1)) return 1;
     free = k_free();
     for (at = 1; ; at += step) {
+        if (DiskReserve) {      /* ce qui attend dans le groupe doit survivre a un demontage sans memoire */
+            for (i = 0; i < 300; i++) data[i] = (unsigned char) (at * 13 + i);
+            if (k_write(keep[0], keep[1], 0, data, 300, at + 1) < 0) return 1;
+        }
         first_error = 0; where = ""; start = MemoryAsked; MemoryFails = start + at; work(at + 1);
-        i = MemoryAsked < MemoryFails; MemoryFails = 0;
+        i = MemoryAsked < MemoryFails;
+        if (DiskReserve) {
+            if ((st = k_stop()) < 0 || k_failed()) { printf("  ECHEC  demande %ld (%s %08lx) : demontage %08lx\n", at, where, first_error, st); return 1; }
+            MemoryFails = 0;
+            if (!k_mount() || k_read(keep[0], keep[1], 0, back, 60000, &size, &got) < 0 || got != 60000 || memcmp(back, data, 60000)) { printf("  ECHEC  demande %ld (%s %08lx) : changement perdu au demontage\n", at, where, first_error); return 1; }
+            k_trim_freed(Grouped != 2); if (k_start() < 0) return 1;
+        }
+        MemoryFails = 0;
         if (Grouped == 1 && tries % 3 == 0) { work(at + 1); if (k_failed()) { printf("  ECHEC  demande %ld : apres\n", at); return 1; } }
         tries++; refused += first_error < 0;
         if (k_failed() || Damage) { printf("  ECHEC  demande %ld (%s %08lx) : %s\n", at, where, first_error, k_failed() ? "le volume refuse toute ecriture" : "fausse corruption"); if (++bad > 15) return 1; Damage = 0; if (!k_mount() || k_start() < 0) return 1; }
