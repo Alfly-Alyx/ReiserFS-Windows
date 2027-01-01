@@ -29,6 +29,8 @@ function Faible($oui) { $null = Lance 'verifier.exe' @('/volatile', '/flags', $(
 Note '[manque de memoire]'
 $f = "$t\manque.vhdx"; $null = Diskpart "create vdisk file=$f maximum=300 type=expandable", 'attach vdisk', 'convert gpt', 'create partition primary', 'assign letter=V'
 Start-Sleep 2; $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Attend
+# Driver Verifier ne refuse rien pendant les 8 premieres minutes de Windows
+while ($true) { $age = ((Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime).TotalMinutes; Note "         Windows a demarre il y a $([Math]::Round($age, 1)) minutes"; if ($age -gt 8.5) { break }; Start-Sleep 45 }
 foreach ($tour in 1..6) {
     Faible $true; [Manque]::Travaille($r, $tour, 250)
     $k = 'pas demande'; if ($tour % 3 -eq 1) { $k = [Manque]::Demonte($x) } elseif ($tour % 3 -eq 2) { Dismount-DiskImage $f | Out-Null; $k = 'detache' }
