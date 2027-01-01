@@ -15,11 +15,15 @@ void  host_left(void);
 PRFSD_GLOBAL RfsdGlobal = NULL;
 static RFSD_VCB TestVcb;
 
+/* La memoire manque a la demande MemoryFails, puis MemoryShort - 1 fois de suite. Chaque echange avec le disque en demande aussi */
+long MemoryAsked = 0, MemoryFails = 0, MemoryShort = 1;
+static int no_memory(void) { MemoryAsked++; return MemoryFails && MemoryAsked >= MemoryFails && MemoryAsked < MemoryFails + MemoryShort; }
+
 PVOID NTAPI ExAllocatePoolWithTag(POOL_TYPE Type, SIZE_T Size, ULONG Tag)
 {
     UNREFERENCED_PARAMETER(Type);
     UNREFERENCED_PARAMETER(Tag);
-    return host_alloc(Size);
+    return no_memory() ? NULL : host_alloc(Size);
 }
 
 VOID NTAPI ExFreePoolWithTag(PVOID P, ULONG Tag)
@@ -59,12 +63,14 @@ NTSTATUS RfsdReadDisk(PRFSD_VCB Vcb, ULONGLONG Offset, ULONG Size, PVOID Buffer,
 {
     UNREFERENCED_PARAMETER(Vcb);
     UNREFERENCED_PARAMETER(bVerify);
+    if (no_memory()) return STATUS_INSUFFICIENT_RESOURCES;
     return host_read(Offset, Buffer, Size) ? STATUS_SUCCESS : STATUS_END_OF_FILE;
 }
 
 NTSTATUS RfsdWriteDisk(PRFSD_VCB Vcb, ULONGLONG Offset, ULONG Size, PVOID Buffer)
 {
     UNREFERENCED_PARAMETER(Vcb);
+    if (no_memory()) return STATUS_INSUFFICIENT_RESOURCES;
     return host_write(Offset, Buffer, Size) ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
 }
 
@@ -80,6 +86,7 @@ NTSTATUS RfsdAskMedia(PRFSD_VCB Vcb, PULONG ChangeCount)
 NTSTATUS RfsdFlushDisk(PRFSD_VCB Vcb)
 {
     UNREFERENCED_PARAMETER(Vcb);
+    if (no_memory()) return STATUS_INSUFFICIENT_RESOURCES;
     return host_flush() ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
 }
 
@@ -109,6 +116,7 @@ NTSTATUS NTAPI KeWaitForSingleObject(PVOID Object, KWAIT_REASON Reason, KPROCESS
     trim_answer();
     return STATUS_SUCCESS;
 }
+NTSTATUS NTAPI KeDelayExecutionThread(KPROCESSOR_MODE Mode, BOOLEAN Alertable, PLARGE_INTEGER Interval) { UNREFERENCED_PARAMETER(Mode); UNREFERENCED_PARAMETER(Alertable); UNREFERENCED_PARAMETER(Interval); return STATUS_SUCCESS; }
 BOOLEAN RfsdStartTrims(PRFSD_VCB Vcb) { UNREFERENCED_PARAMETER(Vcb); return TRUE; }
 /* Un pas du fil qui envoie les TRIM. All : jusqu'au bout. */
 void k_trims(int All)
