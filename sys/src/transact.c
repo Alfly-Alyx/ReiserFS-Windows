@@ -806,7 +806,7 @@ RfsdTrimsAnswered (IN PRFSD_VCB Vcb)
 static ULONG
 RfsdTrimRoom (IN PRFSD_VCB Vcb)
 {
-    ULONGLONG Used = (ULONGLONG) Vcb->AheadBlocks + Vcb->TrimBlocks + Vcb->ShrinkLost + RFSD_FEW_BLOCKS;
+    ULONGLONG Used = RFSD_AHEAD_ROOM(Vcb, Vcb->AheadBlocks) + Vcb->TrimBlocks + Vcb->ShrinkLost + RFSD_FEW_BLOCKS;
 
     return Vcb->SuperBlock->s_free_blocks_count > Used ? (ULONG) (Vcb->SuperBlock->s_free_blocks_count - Used) : 0;
 }

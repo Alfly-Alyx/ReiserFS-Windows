@@ -91,6 +91,17 @@ foreach ($mode in 'interne', 'USB') {
     $c = [Coupe]::RelitPlein("${r}plein", $n); Verifie "$mode : tout ce que le disque plein a accepte est la" ($n -gt 50MB -and $c -eq '') $c
     $c = [Coupe]::Date($r); Verifie "$mode : la date choisie par le programme reste" ($c -eq '') $c
     [IO.File]::Delete("${r}plein"); [Coupe]::Vide($v)
+    # 12 Mo acceptes par le cache et pas encore ecrits, puis des fichiers jusqu'au refus : ils ne doivent pas prendre leur place
+    $libre = (New-Object IO.DriveInfo $r.Substring(0, 1)).AvailableFreeSpace; $z = New-Object byte[] ([Math]::Max(0, $libre - 26MB)); [IO.File]::WriteAllBytes("${r}bouche", $z); [Coupe]::Vide($v)
+    $z = New-Object byte[] 12MB; (New-Object Random 5).NextBytes($z); $f = New-Object IO.FileStream "${r}attend", 'Create', 'Write', 'Read', 1; $non = ''; $la = 0
+    try { $f.Write($z, 0, $z.Length); $null = New-Item -ItemType Directory "${r}petits"; for ($i = 0; $i -lt 20000; $i++) { [IO.File]::WriteAllText("${r}petits\nom assez long pour remplir l'arbre $i", "$i " * 200); $la++ } } catch { $non = "$($_.Exception.InnerException.Message)" }
+    $c = try { $f.Flush($true); $f.Dispose(); '' } catch { "$_" }; Note "         $($z.Length) octets en cache, puis $la fichiers ; refus : '$non'"
+    Verifie "$mode, cache puis volume rempli : ce qui a ete accepte s'ecrit" ($non -ne '' -and $c -eq '') "$non ; $c"
+    [Coupe]::Vide($v); Detache $d; Fsck $d "$mode, cache puis volume rempli"; $r = Rattache $d
+    $s = [Security.Cryptography.SHA1]::Create(); $c = [Convert]::ToBase64String($s.ComputeHash([IO.File]::ReadAllBytes("${r}attend"))) -eq [Convert]::ToBase64String($s.ComputeHash($z))
+    $k = 0; for ($i = 0; $i -lt $la; $i++) { if ([IO.File]::ReadAllText("${r}petits\nom assez long pour remplir l'arbre $i") -ne ("$i " * 200)) { $k++ } }
+    Verifie "$mode, cache puis volume rempli : tout se relit" ($c -and $k -eq 0) "$c, $k faux"
+    Remove-Item "${r}petits" -Recurse -Force; [IO.File]::Delete("${r}attend"); [IO.File]::Delete("${r}bouche"); [Coupe]::Vide($v)
     $c = Pareil "${r}hasard\" $m; Verifie "$mode : les 800 operations apres remontage" ($c -eq '') $c
     Note "         $([Coupe]::Salit($r, $v)) Mio d'ancien contenu dans l'espace libre"
     $n = 0

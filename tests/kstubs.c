@@ -110,6 +110,7 @@ void k_trims(int All)
         else break;
     } while (All);
 }
+PRFSD_VCB k_vcb(void) { return &TestVcb; }
 int k_failed(void) { return TestVcb.GroupFailed; }
 void k_pause(void) { RfsdPauseTrims(&TestVcb); RfsdAllowTrims(&TestVcb); }
 unsigned long k_reserved(void) { return TestVcb.TrimBlocks; }

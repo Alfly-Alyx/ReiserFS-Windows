@@ -1042,9 +1042,12 @@ RfsdGoAhead (IN PRFSD_FCB Fcb, IN LONGLONG Size)
     }
     Blocks = RfsdBlocksFor(Vcb, Size) - RfsdBlocksFor(Vcb, min(Safe, Size)) + 1;     // One for a tail that moves to a block
 
-    Needed = (ULONGLONG) (Vcb->AheadBlocks - Fcb->AheadBlocks) + Blocks + Blocks / 256 + AHEAD_MARGIN;
+    Needed = RFSD_AHEAD_ROOM(Vcb, Vcb->AheadBlocks - Fcb->AheadBlocks + Blocks) + AHEAD_MARGIN;
     Enough = Blocks <= Fcb->AheadBlocks || Needed + Vcb->TrimBlocks + Vcb->ShrinkLost <= Vcb->SuperBlock->s_free_blocks_count ||
              (RfsdTakeTrimsBack(Vcb, FALSE) && Needed + Vcb->TrimBlocks + Vcb->ShrinkLost <= Vcb->SuperBlock->s_free_blocks_count);
+    if (RFSD_TREE_IS_HIGH(Vcb)) {
+        Enough = FALSE;
+    }
     if (Enough) {
         if (Blocks > Fcb->AheadBlocks) {
             RfsdPromise(Fcb, Blocks);
@@ -1166,7 +1169,8 @@ RfsdMakeRoom (IN PRFSD_VCB Vcb, IN ULONG Blocks)
     PAGED_CODE();
 
     if (Vcb->AheadBlocks == 0 ||
-        Vcb->SuperBlock->s_free_blocks_count >= (ULONGLONG) Vcb->AheadBlocks + Vcb->TrimBlocks + Vcb->ShrinkLost + Blocks + Blocks / 256 + ROOM_MARGIN) {
+        (!RFSD_TREE_IS_HIGH(Vcb) && Vcb->SuperBlock->s_free_blocks_count >=
+         RFSD_AHEAD_ROOM(Vcb, Vcb->AheadBlocks) + Vcb->TrimBlocks + Vcb->ShrinkLost + RFSD_AHEAD_ROOM(Vcb, Blocks) + ROOM_MARGIN)) {
         return;
     }
     ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
