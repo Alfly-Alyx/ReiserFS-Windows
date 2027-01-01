@@ -47,11 +47,15 @@
 
 /* DEFINITIONS **************************************************************/
 
-static BOOLEAN RfsdWaitForMemory(IN OUT PULONG Try);
+static PVOID RfsdTakeMemory(IN PRFSD_VCB Vcb, IN ULONG Which, IN SIZE_T Size);
+static VOID RfsdGiveBack(IN PRFSD_VCB Vcb, IN ULONG Which, IN PVOID Memory);
+static BOOLEAN RfsdWaitForMemory(IN OUT PULONG Try, IN ULONG Tries);
 static NTSTATUS RfsdWriteForJournal(IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buffer);
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, RfsdWaitForMemory)
+#pragma alloc_text(PAGE, RfsdTakeMemory)
+#pragma alloc_text(PAGE, RfsdGiveBack)
 #pragma alloc_text(PAGE, RfsdWriteForJournal)
 #pragma alloc_text(PAGE, RfsdWriteBlocks)
 #pragma alloc_text(PAGE, RfsdWriteBlock)
@@ -117,6 +121,32 @@ RfsdRememberDisk (IN PRFSD_VCB Vcb, IN PRFSD_JOURNAL_HEADER Header, IN PVOID Sup
 }
 
 /*
+ * Without new memory, what the mount has put aside is used.  The caller holds Vcb->TreeResource
+ * exclusively, and each of these has one use at a time.
+ */
+enum { SpareCompare, SpareDescription, SparePart, SpareCount };
+
+static PVOID
+RfsdTakeMemory (IN PRFSD_VCB Vcb, IN ULONG Which, IN SIZE_T Size)
+{
+    PVOID Memory = ExAllocatePoolWithTag(PagedPool, Size, RFSD_POOL_TAG);
+
+    PAGED_CODE();
+
+    return Memory ? Memory : Vcb->Spare[Which];
+}
+
+static VOID
+RfsdGiveBack (IN PRFSD_VCB Vcb, IN ULONG Which, IN PVOID Memory)
+{
+    PAGED_CODE();
+
+    if (Memory && Memory != Vcb->Spare[Which]) {
+        ExFreePool(Memory);
+    }
+}
+
+/*
  * Is the disk as we left it?  Mounting a volume for writing always changes the journal header or the super
  * block, so both must be the same.  A copy made since they were written lacks the last transaction that only
  * the journal has.  Otherwise nothing more is written until the next mount.
@@ -132,7 +162,7 @@ RfsdCompareDisk (IN PRFSD_VCB Vcb)
 
     PAGED_CODE();
 
-    Buffer = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
+    Buffer = RfsdTakeMemory(Vcb, SpareCompare, Vcb->BlockSize);
     if (!Buffer) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -148,7 +178,7 @@ RfsdCompareDisk (IN PRFSD_VCB Vcb)
         Commit = (PRFSD_JOURNAL_COMMIT) Buffer;
         Same = Same && NT_SUCCESS(Status) && Commit->TransactionId == Vcb->JournalTransaction - 1 && Commit->Length == Vcb->LastCommitLength;
     }
-    ExFreePool(Buffer);
+    RfsdGiveBack(Vcb, SpareCompare, Buffer);
 
     if (NT_SUCCESS(Status) && !Same) {
         Vcb->GroupFailed = TRUE;
@@ -212,15 +242,16 @@ RfsdIsSameDisk (IN PRFSD_VCB Vcb)
  * than to give up: one second at most, as other programs can wait for this volume.
  */
 #define MEMORY_TRIES    20
+#define MEMORY_LAST     200             // When the volume closes: nobody will try again later
 
 static BOOLEAN
-RfsdWaitForMemory (IN OUT PULONG Try)
+RfsdWaitForMemory (IN OUT PULONG Try, IN ULONG Tries)
 {
     LARGE_INTEGER Delay;
 
     PAGED_CODE();
 
-    if (++*Try > MEMORY_TRIES) {
+    if (++*Try > Tries) {
         return FALSE;
     }
     Delay.QuadPart = -50 * 1000 * 10;
@@ -237,7 +268,7 @@ RfsdWaitForDisk (IN PRFSD_VCB Vcb)
 
     PAGED_CODE();
 
-    while ((Status = RfsdFlushDisk(Vcb)) == STATUS_INSUFFICIENT_RESOURCES && RfsdWaitForMemory(&Try));
+    while ((Status = RfsdFlushDisk(Vcb)) == STATUS_INSUFFICIENT_RESOURCES && RfsdWaitForMemory(&Try, MEMORY_TRIES));
     if (NT_SUCCESS(Status)) {
         Vcb->DataWritten = FALSE;
         Vcb->CommitSent = FALSE;
@@ -275,7 +306,7 @@ RfsdWriteForJournal (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID 
 
     PAGED_CODE();
 
-    while ((Status = RfsdWriteAnywhere(Vcb, Block, Count, Buffer)) == STATUS_INSUFFICIENT_RESOURCES && RfsdWaitForMemory(&Try));
+    while ((Status = RfsdWriteAnywhere(Vcb, Block, Count, Buffer)) == STATUS_INSUFFICIENT_RESOURCES && RfsdWaitForMemory(&Try, MEMORY_TRIES));
     return Status;
 }
 
@@ -718,6 +749,8 @@ static VOID RfsdForgetTrims(IN PRFSD_VCB Vcb, IN BOOLEAN Sent);
 VOID
 RfsdFreeGroup (IN PRFSD_VCB Vcb)
 {
+    ULONG i;
+
     PAGED_CODE();
 
     RfsdEmptyGroup(Vcb);
@@ -741,6 +774,13 @@ RfsdFreeGroup (IN PRFSD_VCB Vcb)
     ExAcquireFastMutex(&TrimMutex);
     RfsdForgetTrims(Vcb, TRUE);         // Nobody is sending any more: see RfsdPauseTrims
     ExReleaseFastMutex(&TrimMutex);
+    for (i = 0; i < SpareCount; i++) {
+        if (Vcb->Spare[i]) {
+            ExFreePool(Vcb->Spare[i]);
+            Vcb->Spare[i] = NULL;
+        }
+    }
+    RfsdFreeReserve(Vcb);
     if (Vcb->DiskHeader) {
         ExFreePool(Vcb->DiskHeader);
         Vcb->DiskHeader = NULL;
@@ -1231,7 +1271,7 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb)
     if (!NT_SUCCESS(Status)) {
         return Status;
     }
-    Part = ExAllocatePoolWithTag(PagedPool, PartBlocks * Vcb->BlockSize, RFSD_POOL_TAG);
+    Part = RfsdTakeMemory(Vcb, SparePart, PartBlocks * Vcb->BlockSize);
     if (!Part) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -1280,7 +1320,7 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb)
     } else {
         Vcb->GroupFailed = TRUE;
     }
-    ExFreePool(Part);
+    RfsdGiveBack(Vcb, SparePart, Part);
     return Status;
 }
 
@@ -1336,11 +1376,11 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb, IN BOOLEAN Wait)
     }
 
     // Allocate everything first, so that only the disk can fail afterwards
-    Desc = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
-    Part = ExAllocatePoolWithTag(PagedPool, PartBlocks * Vcb->BlockSize, RFSD_POOL_TAG);
+    Desc = RfsdTakeMemory(Vcb, SpareDescription, Vcb->BlockSize);
+    Part = RfsdTakeMemory(Vcb, SparePart, PartBlocks * Vcb->BlockSize);
     if (!Desc || !Part) {
-        if (Desc) ExFreePool(Desc);
-        if (Part) ExFreePool(Part);
+        RfsdGiveBack(Vcb, SpareDescription, Desc);
+        RfsdGiveBack(Vcb, SparePart, Part);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
@@ -1426,8 +1466,8 @@ errorout:
     } else if (!NT_SUCCESS(Status)) {
         Vcb->GroupFailed = TRUE;
     }
-    ExFreePool(Part);
-    ExFreePool(Desc);
+    RfsdGiveBack(Vcb, SparePart, Part);
+    RfsdGiveBack(Vcb, SpareDescription, Desc);
 
     return Status;
 }
@@ -1612,8 +1652,14 @@ RfsdStartWriting (IN PRFSD_VCB Vcb)
     if (!Vcb->DiskSuper) {
         Vcb->DiskSuper = ExAllocatePoolWithTag(PagedPool, SUPER_BLOCK_SIZE, RFSD_POOL_TAG);
     }
+    for (i = 0; i < SpareCount; i++) {
+        if (!Vcb->Spare[i]) {
+            Vcb->Spare[i] = ExAllocatePoolWithTag(PagedPool, i == SparePart ? max(RFSD_COMMIT_PART, Vcb->BlockSize) : Vcb->BlockSize, RFSD_POOL_TAG);
+        }
+    }
     Buffer = ExAllocatePoolWithTag(PagedPool, Vcb->BlockSize, RFSD_POOL_TAG);
-    if (!Buffer || !Vcb->DiskHeader || !Vcb->DiskSuper) {
+    if (!Buffer || !Vcb->DiskHeader || !Vcb->DiskSuper || !Vcb->Spare[SpareCompare] || !Vcb->Spare[SpareDescription] ||
+        !Vcb->Spare[SparePart] || !NT_SUCCESS(RfsdPrepareReserve(Vcb))) {
         if (Buffer) {
             ExFreePool(Buffer);
         }
@@ -1662,17 +1708,31 @@ RfsdStartWriting (IN PRFSD_VCB Vcb)
 NTSTATUS
 RfsdStopWriting (IN PRFSD_VCB Vcb)
 {
-    NTSTATUS Status;
+    ULONG       Try = 0;
+    NTSTATUS    Status;
 
     PAGED_CODE();
 
     RfsdTakeTrimsBack(Vcb, FALSE);
-    Status = RfsdSetVolumeState(Vcb, REISERFS_VALID_FS);
-    if (NT_SUCCESS(Status)) {
-        Status = RfsdPutInPlace(Vcb);   // Tools that know nothing of the journal can now read it
-    }
-    if (NT_SUCCESS(Status)) {
-        Status = RfsdWaitForDisk(Vcb);
+    do {
+        Status = RfsdSetVolumeState(Vcb, REISERFS_VALID_FS);
+        if (NT_SUCCESS(Status)) {
+            Status = RfsdPutInPlace(Vcb);   // Tools that know nothing of the journal can now read it
+        }
+        if (NT_SUCCESS(Status)) {
+            Status = RfsdWaitForDisk(Vcb);
+        }
+    } while (Status == STATUS_INSUFFICIENT_RESOURCES && RfsdWaitForMemory(&Try, MEMORY_LAST));
+
+    // The changes of programs need no new memory; only the mark of a clean volume does
+    if (Status == STATUS_INSUFFICIENT_RESOURCES) {
+        Status = RfsdSyncVolume(Vcb);
+        if (NT_SUCCESS(Status)) {
+            Status = RfsdPutInPlace(Vcb);
+        }
+        if (NT_SUCCESS(Status)) {
+            Status = RfsdWaitForDisk(Vcb);
+        }
     }
     if (!NT_SUCCESS(Status)) {
         Vcb->GroupFailed = TRUE;        // Another program can now change the disk: never write these

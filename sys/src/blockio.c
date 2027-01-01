@@ -58,6 +58,8 @@ RfsdMediaEjectControlCompletion (
 #pragma alloc_text(PAGE, RfsdDiskIoControl)
 #if RFSD_JOURNAL_WRITE
 #pragma alloc_text(PAGE, RfsdWriteDisk)
+#pragma alloc_text(PAGE, RfsdPrepareReserve)
+#pragma alloc_text(PAGE, RfsdFreeReserve)
 #pragma alloc_text(PAGE, RfsdTrimDisk)
 #pragma alloc_text(PAGE, RfsdFlushDisk)
 #endif
@@ -387,6 +389,80 @@ RfsdSendSyncCompletion (
     return STATUS_MORE_PROCESSING_REQUIRED;             // RfsdSendSync frees it
 }
 
+#define RESERVE_LENGTH  0x10000
+
+typedef struct _RFSD_RESERVE {
+    KEVENT  Free;                   // Nobody is using it
+    PIRP    Irp;
+    PMDL    Mdl;                    // For RESERVE_LENGTH bytes, wherever they start in a page
+    ULONG   Count;                  // For RfsdAskMedia
+} RFSD_RESERVE, *PRFSD_RESERVE;
+
+/* The same as RfsdSendSync, when there is no memory for a new request. */
+static NTSTATUS
+RfsdSendFromReserve (
+    IN PRFSD_VCB    Vcb,
+    IN ULONG        MajorFunction,
+    IN OUT PVOID    Buffer,
+    IN ULONG        Length,
+    IN ULONGLONG    Offset,
+    IN BOOLEAN      Override)
+{
+    PRFSD_RESERVE       Reserve = Vcb->Reserve;
+    PDEVICE_OBJECT      Device = Vcb->TargetDeviceObject;
+    PIO_STACK_LOCATION  Stack;
+    KEVENT              Event;
+    NTSTATUS            Status = STATUS_SUCCESS;
+    ULONG               Done = 0, Part;
+    PIRP                Irp;
+
+    if (!Reserve || (Length && !FlagOn(Device->Flags, DO_DIRECT_IO))) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    KeWaitForSingleObject(&Reserve->Free, Executive, KernelMode, FALSE, NULL);
+    Irp = Reserve->Irp;
+
+    do {
+        Part = min(Length - Done, RESERVE_LENGTH);
+        IoReuseIrp(Irp, STATUS_SUCCESS);
+        if (Part) {
+            MmInitializeMdl(Reserve->Mdl, (PUCHAR) Buffer + Done, Part);
+            __try {
+                MmProbeAndLockPages(Reserve->Mdl, KernelMode, MajorFunction == IRP_MJ_READ ? IoWriteAccess : IoReadAccess);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+            }
+            if (!NT_SUCCESS(Status)) {
+                break;
+            }
+            Irp->MdlAddress = Reserve->Mdl;
+        }
+        KeInitializeEvent(&Event, NotificationEvent, FALSE);
+        Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+        Stack = IoGetNextIrpStackLocation(Irp);
+        Stack->MajorFunction = (UCHAR) MajorFunction;
+        if (Part) {                                     // Parameters.Read has the same fields
+            Stack->Parameters.Write.Length = Part;
+            Stack->Parameters.Write.ByteOffset.QuadPart = (LONGLONG) (Offset + Done);
+        }
+        if (Override) {
+            SetFlag(Stack->Flags, SL_OVERRIDE_VERIFY_VOLUME);
+        }
+        IoSetCompletionRoutine(Irp, RfsdSendSyncCompletion, &Event, TRUE, TRUE, TRUE);
+        (VOID) IoCallDriver(Device, Irp);
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = Irp->IoStatus.Status;
+        if (Part) {
+            Irp->MdlAddress = NULL;
+            MmUnlockPages(Reserve->Mdl);
+        }
+        Done += Part;
+    } while (NT_SUCCESS(Status) && Done < Length);
+
+    KeSetEvent(&Reserve->Free, IO_NO_INCREMENT, FALSE);
+    return Status;
+}
+
 /*
  * Sends a request to the disk and waits for it.  Not with IoBuildSynchronousFsdRequest: that one ends by a kernel APC,
  * which Windows holds back while it reads a file ahead or answers a page fault, and the wait would never end.
@@ -411,7 +487,7 @@ RfsdSendSync (
 
     Irp = IoBuildAsynchronousFsdRequest(MajorFunction, Vcb->TargetDeviceObject, Buffer, Length, &Position, NULL);
     if (!Irp) {
-        return STATUS_INSUFFICIENT_RESOURCES;
+        return RfsdSendFromReserve(Vcb, MajorFunction, Buffer, Length, Offset, Override);
     }
     if (Override) {
         SetFlag(IoGetNextIrpStackLocation(Irp)->Flags, SL_OVERRIDE_VERIFY_VOLUME);
@@ -513,6 +589,52 @@ errorout:
 
 #if RFSD_JOURNAL_WRITE
 
+/* A commit that has begun must end, and the end of a volume cannot wait: one request at a time needs no new memory. */
+NTSTATUS
+RfsdPrepareReserve (IN PRFSD_VCB Vcb)
+{
+    PRFSD_RESERVE Reserve;
+
+    PAGED_CODE();
+
+    if (Vcb->Reserve) {
+        return STATUS_SUCCESS;
+    }
+    Reserve = ExAllocatePoolWithTag(NonPagedPool, sizeof(RFSD_RESERVE), RFSD_POOL_TAG);
+    if (!Reserve) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    KeInitializeEvent(&Reserve->Free, SynchronizationEvent, TRUE);
+    Reserve->Irp = IoAllocateIrp(Vcb->TargetDeviceObject->StackSize, FALSE);
+    Reserve->Mdl = IoAllocateMdl(NULL, RESERVE_LENGTH + PAGE_SIZE, FALSE, FALSE, NULL);
+    Vcb->Reserve = Reserve;
+    if (!Reserve->Irp || !Reserve->Mdl) {
+        RfsdFreeReserve(Vcb);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Nobody reads or writes this volume any more. */
+VOID
+RfsdFreeReserve (IN PRFSD_VCB Vcb)
+{
+    PRFSD_RESERVE Reserve = Vcb->Reserve;
+
+    PAGED_CODE();
+
+    if (Reserve) {
+        Vcb->Reserve = NULL;
+        if (Reserve->Irp) {
+            IoFreeIrp(Reserve->Irp);
+        }
+        if (Reserve->Mdl) {
+            IoFreeMdl(Reserve->Mdl);
+        }
+        ExFreePool(Reserve);
+    }
+}
+
 #define MEDIA_DELAY     2500000     // A quarter of a second: nobody changes a card faster
 
 /*
@@ -525,6 +647,7 @@ RfsdAskMedia (IN PRFSD_VCB Vcb, OUT PULONG ChangeCount)
     LONGLONG            Now = (LONGLONG) KeQueryInterruptTime();
     KEVENT              Event;
     PIO_STACK_LOCATION  Stack;
+    PRFSD_RESERVE       Reserve = NULL;
     PULONG              Count;
     NTSTATUS            Status;
     PIRP                Irp;
@@ -538,7 +661,14 @@ RfsdAskMedia (IN PRFSD_VCB Vcb, OUT PULONG ChangeCount)
     if (!Count || !Irp) {
         if (Count) ExFreePool(Count);
         if (Irp) IoFreeIrp(Irp);
-        return STATUS_INSUFFICIENT_RESOURCES;
+        Reserve = Vcb->Reserve;
+        if (!Reserve) {
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+        KeWaitForSingleObject(&Reserve->Free, Executive, KernelMode, FALSE, NULL);
+        Irp = Reserve->Irp;
+        IoReuseIrp(Irp, STATUS_SUCCESS);
+        Count = &Reserve->Count;
     }
 
     // Not with IoBuildDeviceIoControlRequest: see RfsdSendSync
@@ -559,8 +689,12 @@ RfsdAskMedia (IN PRFSD_VCB Vcb, OUT PULONG ChangeCount)
         }
         WriteNoFence64(&Vcb->MediaAsked, Now);
     }
-    IoFreeIrp(Irp);
-    ExFreePool(Count);
+    if (Reserve) {
+        KeSetEvent(&Reserve->Free, IO_NO_INCREMENT, FALSE);
+    } else {
+        IoFreeIrp(Irp);
+        ExFreePool(Count);
+    }
     return Status;
 }
 
