@@ -37,6 +37,7 @@ RfsdClose (IN PRFSD_IRP_CONTEXT IrpContext)
     BOOLEAN         FcbResourceAcquired = FALSE;
     PRFSD_CCB       Ccb;
     BOOLEAN         FreeVcb = FALSE;
+    PVPB            Vpb = NULL;         // The reference that RfsdQueueCloseRequest took
 
     PAGED_CODE();
 
@@ -68,6 +69,10 @@ RfsdClose (IN PRFSD_IRP_CONTEXT IrpContext)
         
         ASSERT((Vcb->Identifier.Type == RFSDVCB) &&
             (Vcb->Identifier.Size == sizeof(RFSD_VCB)));
+
+        if (IsFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_DELAY_CLOSE)) {
+            Vpb = Vcb->Vpb;
+        }
 
         ASSERT(IsMounted(Vcb));
 
@@ -222,7 +227,7 @@ RfsdClose (IN PRFSD_IRP_CONTEXT IrpContext)
 
                 //
                 // Decide before completing the request, while the I/O manager
-                // still holds the Vpb reference of this file object.
+                // still holds the Vpb reference of this file object, or while we hold ours.
                 //
 
                 ExAcquireResourceExclusiveLite(
@@ -237,28 +242,17 @@ RfsdClose (IN PRFSD_IRP_CONTEXT IrpContext)
 
             if (Status == STATUS_PENDING) {
 
+                // Nobody waits for it: see there
                 RfsdQueueCloseRequest(IrpContext);
-/*                
-
                 Status = STATUS_SUCCESS;
 
-                if (IrpContext->Irp != NULL)
-                {
-                    IrpContext->Irp->IoStatus.Status = Status;
-                    
-                    RfsdCompleteRequest(
-                        IrpContext->Irp,
-                        !IsFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_REQUEUED),
-                        (CCHAR)
-                        (NT_SUCCESS(Status) ? IO_DISK_INCREMENT : IO_NO_INCREMENT)
-                        );
-                    
-                    IrpContext->Irp = NULL;
-                }
-*/
             } else {
 
                 RfsdCompleteIrpContext(IrpContext, Status);
+
+                if (Vpb) {
+                    RfsdReleaseVpb(Vpb);    // The Vcb, if it goes away, still has its own
+                }
 
                 if (FreeVcb) {
                     RfsdFreeVcb(Vcb);
@@ -270,6 +264,11 @@ RfsdClose (IN PRFSD_IRP_CONTEXT IrpContext)
     return Status;
 }
 
+/*
+ * A lock of the volume or of the file is taken: a thread of the system closes the file later.  The request is
+ * completed now.  A purge of the cache can drop the last reference to an older file object, and Windows then waits
+ * for this request in the thread that purges, which has the file locked: it would never end.
+ */
 VOID
 RfsdQueueCloseRequest (IN PRFSD_IRP_CONTEXT IrpContext)
 {
@@ -287,11 +286,21 @@ RfsdQueueCloseRequest (IN PRFSD_IRP_CONTEXT IrpContext)
         IrpContext->Ccb = (PRFSD_CCB) IrpContext->FileObject->FsContext2;
 
         IrpContext->FileObject = NULL;
+
+        // In place of the one that goes away with the file object: nobody frees the Vcb before the thread is done
+        RfsdReferenceVpb(((PRFSD_VCB) IrpContext->DeviceObject->DeviceExtension)->Vpb);
     }
 
     // IsSynchronous means we can block (so we don't requeue it)
     IrpContext->IsSynchronous = TRUE;
-    
+
+    if (IrpContext->Irp) {
+        IrpContext->Irp->IoStatus.Status = STATUS_SUCCESS;
+        IrpContext->Irp->IoStatus.Information = 0;
+        RfsdCompleteRequest(IrpContext->Irp, FALSE, IO_NO_INCREMENT);
+        IrpContext->Irp = NULL;
+    }
+
     ExInitializeWorkItem(
         &IrpContext->WorkQueueItem,
         RfsdDeQueueCloseRequest,
