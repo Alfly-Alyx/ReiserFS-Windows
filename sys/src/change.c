@@ -1631,7 +1631,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
 static VOID
 RfsdZeroOldEnd (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG OldSize, IN LONGLONG Next)
 {
-    static const UCHAR  Zeros[PAGE_SIZE];
+    static const UCHAR  Zeros[PAGE_SIZE] = { 0 };
     LARGE_INTEGER       From;
     ULONG               Count;
     IO_STATUS_BLOCK     IoStatus;
