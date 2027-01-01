@@ -37,6 +37,8 @@ public static class Partage {
     foreach (var d in new[] { loin, ici }) s += Relit(d + "c", v);
     Directory.CreateDirectory(loin + "d\\e"); File.Move(loin + "c", loin + "d\\e\\C2"); Directory.Move(loin + "d", loin + "D3"); s += Relit(ici + "D3\\e\\C2", v); File.SetLastWriteTimeUtc(loin + "D3\\e\\C2", new DateTime(2011, 2, 3, 4, 5, 6, DateTimeKind.Utc));
     if (File.GetLastWriteTimeUtc(ici + "D3\\e\\C2").Year != 2011) s += "date; "; File.Copy(loin + "D3\\e\\C2", loin + "copie"); s += Relit(ici + "copie", v); File.Delete(loin + "copie"); if (File.Exists(ici + "copie")) s += "pas supprime; "; return s; }
+  // Par le reseau : un dossier qui contient des fichiers est refuse, puis supprime avec eux
+  public static string Supprime(string loin, string ici) { string s = ""; Directory.CreateDirectory(loin + @"vide\sous"); for (int i = 0; i < 60; i++) File.WriteAllText(loin + @"vide\sous\" + i, "z"); try { Directory.Delete(loin + @"vide\sous", false); s += "dossier plein supprime ; "; } catch (IOException) { } Directory.Delete(loin + "vide", true); if (Directory.Exists(ici + "vide")) s += "encore la ; "; return s; }
   // Quatre programmes, chacun son fichier, et un cinquieme ecrit sur place en meme temps
   public static string Ensemble(string loin, string ici) { string s = ""; var v = new object(); var fils = new Thread[5]; for (int i = 0; i < 5; i++) { int g = i; fils[i] = new Thread(() => { string e = ""; try { for (int k = 0; k < 12 && e == ""; k++) { var b = Octets(g * 100 + k, 1 + (k * 7919 + g) % 9 * 300000); string n = "e" + g + "_" + k % 3; File.WriteAllBytes((g == 4 ? ici : loin) + n, b); e = Relit((g == 4 ? loin : ici) + n, b); } } catch (Exception x) { e = x.Message; } lock (v) s += e; }); fils[i].Start(); }
     foreach (var f in fils) if (!f.Join(120000)) return s + " fige"; return s; }
@@ -76,12 +78,15 @@ foreach ($s in 'NTFS', 'ReiserFS') {
     if ($s -eq 'ReiserFS') { $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Attend }
     Note "[partage] $s : $([Vol]::Systeme($r))"
     $c = try { [Relatif]::Essaie($r) } catch { "$($_.Exception.InnerException)" }; Verifie "$s : ouvrir depuis un objet deja ouvert" ($c -eq '') $c; Note "         $([Relatif]::Dit)"
-    $nom = "rfsd$s"
-    Essaie "$s partage : ouvrir le partage" { $null = New-SmbShare -Name $nom -Path $r -FullAccess 'Everyone' -ErrorAction Stop; if (-not (Test-Path "\\localhost\$nom\")) { throw 'pas de dossier' } }
-    $l = "\\localhost\$nom\"
-    $c = [Partage]::Racine($l); Verifie "$s partage : la racine s'ouvre et se liste" ($c -eq '') $c
-    foreach ($q in 'Ecrit', 'Change', 'Ensemble', 'Listes') { $c = try { [Partage]::$q($l, $r) } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_ })" }; Verifie "$s partage : $q" ($c -eq '') $c }
-    Note "         $([Partage]::Retient($r))"; $null = Remove-SmbShare $nom -Force
+    # La racine du volume, puis un dossier : deux partages a la fois
+    $null = New-Item -ItemType Directory "${r}dossier partage"
+    foreach ($ou in @("rfsd$s", $r, $r, 'racine'), @("rfsd$s dossier", "${r}dossier partage", "${r}dossier partage\", 'dossier')) {
+        $nom, $chemin, $ici, $quoi = $ou; $l = "\\localhost\$nom\"
+        Essaie "$s partage, $quoi : ouvrir le partage" { $null = New-SmbShare -Name $nom -Path $chemin -FullAccess 'Everyone' -ErrorAction Stop; if (-not (Test-Path $l)) { throw 'pas de dossier' } }
+        $c = [Partage]::Racine($l); Verifie "$s partage, $quoi : s'ouvre et se liste" ($c -eq '') $c
+        foreach ($q in 'Ecrit', 'Change', 'Ensemble', 'Listes', 'Supprime') { $c = try { [Partage]::$q($l, $ici) } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_ })" }; Verifie "$s partage, $quoi : $q" ($c -eq '') $c }
+    }
+    Note "         $([Partage]::Retient($r))"; $null = Remove-SmbShare "rfsd$s", "rfsd$s dossier" -Force
     Dismount-DiskImage $f | Out-Null; Start-Sleep 1; $null = Mount-DiskImage $f; Start-Sleep 3
     if (-not (Test-Path $r)) { $null = Diskpart "select vdisk file=$f", 'select partition 1', 'assign letter=V'; Start-Sleep 2 }
     $c = [Partage]::Compare(); Verifie "$s partage, rebranche : tous les fichiers sont identiques" ($c -eq '') $c
