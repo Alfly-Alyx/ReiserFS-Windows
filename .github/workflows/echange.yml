@@ -70,4 +70,4 @@ jobs:
           enableCrossOsArchive: true
       - shell: cmd
         run: |
-          "%ProgramFiles(x86)%\Windows Kits\10\Debuggers\x64\kd.exe" -z image\noyau.dmp -y "srv*C:\sym*https://msdl.microsoft.com/download/symbols;%CD%\pilote" -c ".reload /f rfsd.sys; !stacks 2 rfsd; !locks; !process 0 17 powershell.exe; q"
+          "%ProgramFiles(x86)%\Windows Kits\10\Debuggers\x64\kd.exe" -z image\noyau.dmp -y "srv*C:\sym*https://msdl.microsoft.com/download/symbols;%CD%\pilote" -c ".reload /f rfsd.sys; !stacks 2 rfsd; !locks; !process 0 17 powershell.exe; !stacks 2 nt!Iop; q"

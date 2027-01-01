@@ -8,6 +8,7 @@ if (-not (Test-Path $cle)) {
     $null = sc.exe create rfsd type= filesys start= demand error= normal binPath= \SystemRoot\System32\drivers\rfsd.sys
     $null = New-Item "$cle\Parameters" -Force; $null = New-ItemProperty "$cle\Parameters" WritingSupport -PropertyType DWord -Value 1 -Force
 }
+$null = New-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl' AlwaysKeepMemoryDump -PropertyType DWord -Value 1 -Force      # Voir hote.py : nmi
 $null = sc.exe start rfsd; $etat = "$(sc.exe query rfsd | Select-String STATE)".Trim()
 Add-Type -Path "$d\charge.cs"
 # La lettre du lecteur de cartes, quand son volume repond

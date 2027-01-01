@@ -16,6 +16,6 @@ code=0; timeout -k 30 70m python3 -u "$ici/hote.py" $w || code=$?
 if [ -e $w/image ]; then
     sync; sleep 5; boucle=$(losetup -rfP --show $w/win.raw); udevadm settle; sleep 2
     partition=/dev/$(lsblk -bnro NAME,SIZE ${boucle}p* | sort -k2 -n | tail -1 | cut -d' ' -f1)
-    ntfs-3g -o ro,norecover $partition $w/m; mkdir -p image; cp $w/m/echange/noyau.dmp image/; umount $w/m; chmod -R a+rX image; ls -l image
+    ntfs-3g -o ro,norecover $partition $w/m; mkdir -p image; cp $w/m/Windows/MEMORY.DMP image/noyau.dmp; umount $w/m; chmod -R a+rX image; ls -l image
 fi
 exit $code

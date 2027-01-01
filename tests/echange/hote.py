@@ -86,7 +86,9 @@ def echange(i, ancien, nouveau, secondes):
     r = invite('[Charge]::Finit()', 240); note('apres :', r); verifie(quoi + ' : aucun programme fige', r.endswith('bloques : 0'), r)
     if not r.endswith('bloques : 0'):
         if not os.path.exists(W + '/image'):
-            note('image du noyau :', invite("[Charge]::Image('C:\\echange\\noyau.dmp'); Write-VolumeCache C", 600)); open(W + '/image', 'w').close(); raise Fige()
+            # Windows fige ne repond plus : une interruption non masquable lui fait ecrire sa memoire, puis redemarrer
+            moniteur('nmi'); prets.get(timeout=1500); time.sleep(60)
+            note('image du noyau :', invite("$f = Get-Item C:\\Windows\\MEMORY.DMP; $f.Length; $f.LastWriteTime; fsutil volume flush C:", 120)); open(W + '/image', 'w').close(); raise Fige()
         raise Arret('pas de reponse des programmes')
     if nouveau == 'reiserfs':
         # Les programmes de l'essai ecrivent peut-etre encore par son nom : c'est permis, ce sont de nouveaux fichiers. Les siens doivent rester
