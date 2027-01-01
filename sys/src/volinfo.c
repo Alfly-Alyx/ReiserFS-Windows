@@ -215,9 +215,11 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
         case FileFsAttributeInformation:
             {
                 PFILE_FS_ATTRIBUTE_INFORMATION  FsAttrInfo;
-                ULONG                           RequiredLength;
+                PCWSTR                          Name = L"RFSD";     // Four letters, as NTFS
+                ULONG                           Head = FIELD_OFFSET(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName);
+                ULONG                           Fits;
                 
-                if (Length < sizeof(FILE_FS_ATTRIBUTE_INFORMATION)) {
+                if (Length < Head) {
                     Status = STATUS_INFO_LENGTH_MISMATCH;
                     __leave;
                 }
@@ -232,40 +234,30 @@ RfsdQueryVolumeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
                 
                 FsAttrInfo->MaximumComponentNameLength = RFSD_NAME_LEN;
                 
-                FsAttrInfo->FileSystemNameLength = 10;
-                
-                RequiredLength = sizeof(FILE_FS_ATTRIBUTE_INFORMATION) +
-                    10 - sizeof(WCHAR);
-                
-                if (Length < RequiredLength) {
-                    Irp->IoStatus.Information =
-                        sizeof(FILE_FS_ATTRIBUTE_INFORMATION);
-                    Status = STATUS_BUFFER_OVERFLOW;
-                    __leave;
-                }
-                
-                RtlCopyMemory(
-                    FsAttrInfo->FileSystemName,
-                    L"RFSD\0", 10);
+                // Without the zero at the end: vds.exe compares the name as it is given
+                FsAttrInfo->FileSystemNameLength = 4 * sizeof(WCHAR);
 
 #if RFSD_JOURNAL_WRITE
                 // "mklink /H" is a command of cmd.exe, which refuses to try on anything
                 // but NTFS.  Nobody else is told so.
                 if (!IsFlagOn(Vcb->Flags, VCB_READ_ONLY) && Irp->RequestorMode == UserMode &&
                     _stricmp((PCSTR) PsGetProcessImageFileName(PsGetCurrentProcess()), "cmd.exe") == 0) {
-                    RtlCopyMemory(FsAttrInfo->FileSystemName, L"NTFS\0", 10);
+                    Name = L"NTFS";
                 }
 
                 // Nor do the two processes behind Disk Management change the size of anything else (see change.c)
                 if (RfsdIsSizeTool(Irp) && RfsdCanResize(Vcb)) {
-                    RtlCopyMemory(FsAttrInfo->FileSystemName, L"NTFS\0", 10);
+                    Name = L"NTFS";
                     // vds.exe looks at these too, and refuses without a request to us
                     FsAttrInfo->FileSystemAttributes |= FILE_UNICODE_ON_DISK | FILE_SUPPORTS_SPARSE_FILES;
                 }
 #endif
                 
-                Irp->IoStatus.Information = RequiredLength;
-                Status = STATUS_SUCCESS;
+                Fits = min(FsAttrInfo->FileSystemNameLength, (Length - Head) & ~1U);
+                RtlCopyMemory(FsAttrInfo->FileSystemName, Name, Fits);
+
+                Irp->IoStatus.Information = Head + Fits;
+                Status = Fits < FsAttrInfo->FileSystemNameLength ? STATUS_BUFFER_OVERFLOW : STATUS_SUCCESS;
                 __leave;
             }
 

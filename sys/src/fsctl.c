@@ -32,6 +32,9 @@ static NTSTATUS
 RfsdKeepInPlace (IN PRFSD_IRP_CONTEXT IrpContext);
 
 static NTSTATUS
+RfsdMoveClusters (IN PRFSD_IRP_CONTEXT IrpContext);
+
+static NTSTATUS
 RfsdTellPlaces (IN PRFSD_IRP_CONTEXT IrpContext);
 #endif
 
@@ -48,6 +51,7 @@ RfsdTellPlaces (IN PRFSD_IRP_CONTEXT IrpContext);
 #pragma alloc_text(PAGE, RfsdAskVolume)
 #if RFSD_JOURNAL_WRITE
 #pragma alloc_text(PAGE, RfsdKeepInPlace)
+#pragma alloc_text(PAGE, RfsdMoveClusters)
 #pragma alloc_text(PAGE, RfsdTellPlaces)
 #endif
 #pragma alloc_text(PAGE, RfsdUserFsRequest)
@@ -637,6 +641,79 @@ RfsdKeepInPlace (IN PRFSD_IRP_CONTEXT IrpContext)
     RfsdCompleteIrpContext(IrpContext, Status);
     return Status;
 }
+
+/*
+ * BitLocker, and only the part of it that is in the kernel, chooses free blocks for its own files,
+ * from the true map.  When this is refused it asks again for ever.
+ */
+static NTSTATUS
+RfsdMoveClusters (IN PRFSD_IRP_CONTEXT IrpContext)
+{
+    PIRP                Irp = IrpContext->Irp;
+    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    PRFSD_VCB           Vcb = (PRFSD_VCB) IrpContext->DeviceObject->DeviceExtension;
+    PFILE_OBJECT        File = NULL;
+    PRFSD_FCB           Fcb;
+    MOVE_FILE_DATA      Move;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    if (Irp->RequestorMode != KernelMode || IrpContext->DeviceObject == RfsdGlobal->DeviceObject || !Vcb->FveCount) {
+        Status = STATUS_INVALID_DEVICE_REQUEST;
+        goto complete;
+    }
+    if (!Irp->AssociatedIrp.SystemBuffer || IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(Move)) {
+        Status = STATUS_INVALID_PARAMETER;
+        goto complete;
+    }
+    RtlCopyMemory(&Move, Irp->AssociatedIrp.SystemBuffer, sizeof(Move));
+    if (Move.StartingVcn.QuadPart < 0 || Move.StartingVcn.QuadPart > MAXLONG ||
+        Move.StartingLcn.QuadPart <= 0 || Move.StartingLcn.QuadPart > 0xFFFFFFFFLL) {
+        Status = STATUS_INVALID_PARAMETER;
+        goto complete;
+    }
+    Status = ObReferenceObjectByHandle(Move.FileHandle, 0, *IoFileObjectType, KernelMode, (PVOID *) &File, NULL);
+    if (!NT_SUCCESS(Status)) {
+        goto complete;
+    }
+    Fcb = (PRFSD_FCB) File->FsContext;
+    if (File->Vpb != Vcb->Vpb || !Fcb || Fcb->Identifier.Type != RFSDFCB || Fcb->Vcb != Vcb || IsDirectory(Fcb)) {
+        Status = STATUS_INVALID_PARAMETER;
+        goto complete;
+    }
+
+    // A free block may be on its way to the disk in a TRIM
+    RfsdPauseTrims(Vcb);
+
+    ExAcquireResourceSharedLite(&Vcb->MainResource, TRUE);
+    ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+    if (FlagOn(Vcb->Flags, VCB_READ_ONLY | VCB_WRITE_PROTECTED | VCB_DISMOUNT_PENDING) || Vcb->Damaged || Vcb->GroupFailed) {
+        Status = STATUS_MEDIA_WRITE_PROTECTED;
+    } else {
+        Status = RfsdFlushFile(Fcb);
+    }
+    if (NT_SUCCESS(Status)) {
+        ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
+        Status = RfsdMoveOpenFile(Fcb, (ULONG) Move.StartingVcn.QuadPart, (ULONG) Move.StartingLcn.QuadPart, Move.ClusterCount);
+        ExReleaseResourceLite(&Fcb->PagingIoResource);
+    }
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdSyncPlaces(Vcb);
+    }
+    ExReleaseResourceLite(&Fcb->MainResource);
+    ExReleaseResourceLite(&Vcb->MainResource);
+
+    RfsdAllowTrims(Vcb);
+
+complete:
+
+    if (File) {
+        ObDereferenceObject(File);
+    }
+    RfsdCompleteIrpContext(IrpContext, Status);
+    return Status;
+}
 #endif
 
 __drv_mustHoldCriticalRegion
@@ -705,6 +782,10 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
 
     case FSCTL_MARK_HANDLE:
         Status = RfsdKeepInPlace(IrpContext);
+        break;
+
+    case FSCTL_MOVE_FILE:
+        Status = RfsdMoveClusters(IrpContext);
         break;
 
     case FSCTL_GET_RETRIEVAL_POINTERS:

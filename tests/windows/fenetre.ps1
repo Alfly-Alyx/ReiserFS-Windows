@@ -1,6 +1,38 @@
 # La fenetre de la Gestion des disques, conduite par UI Automation : un volume, une entree de son menu, puis l'assistant. ASCII seulement.
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
 Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Fen { [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32")] public static extern bool ShowWindow(IntPtr h, int c); }'
+# La liste des volumes ne montre pas toujours ses lignes a UI Automation : la lire et y choisir une ligne par ses messages
+Add-Type -TypeDefinition @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class Lignes {
+  delegate bool Un(IntPtr h, IntPtr p);
+  [DllImport("user32")] static extern bool EnumChildWindows(IntPtr h, Un e, IntPtr p);
+  [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder b, int n);
+  [DllImport("user32")] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("kernel32")] static extern IntPtr OpenProcess(uint a, bool i, int p);
+  [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32")] static extern IntPtr VirtualAllocEx(IntPtr p, IntPtr a, IntPtr n, uint t, uint f);
+  [DllImport("kernel32")] static extern bool VirtualFreeEx(IntPtr p, IntPtr a, IntPtr n, uint t);
+  [DllImport("kernel32")] static extern bool WriteProcessMemory(IntPtr p, IntPtr a, byte[] b, IntPtr n, out IntPtr k);
+  [DllImport("kernel32")] static extern bool ReadProcessMemory(IntPtr p, IntPtr a, byte[] b, IntPtr n, out IntPtr k);
+  public static string Vu = "";
+  // Choisit la ligne qui contient ce texte et demande son menu. Rend le texte de la ligne, ou ''
+  public static string Choisit(IntPtr fenetre, int pid, string texte) {
+    var l = new List<IntPtr>(); EnumChildWindows(fenetre, (h, x) => { var b = new StringBuilder(99); GetClassNameW(h, b, 99); if (b.ToString() == "SysListView32") l.Add(h); return true; }, IntPtr.Zero);
+    Vu = l.Count + " listes : "; IntPtr p = OpenProcess(0x38, false, pid), m = VirtualAllocEx(p, IntPtr.Zero, (IntPtr)8192, 0x3000, 4), k; string trouve = "";
+    try { foreach (var h in l) { int n = (int)SendMessageW(h, 0x1004, IntPtr.Zero, IntPtr.Zero); Vu += n + " lignes ";
+      for (int i = 0; i < n && trouve == ""; i++) { var s = "";
+        for (int c = 0; c < 6; c++) { var q = new byte[88]; BitConverter.GetBytes(1).CopyTo(q, 0); BitConverter.GetBytes(i).CopyTo(q, 4); BitConverter.GetBytes(c).CopyTo(q, 8); BitConverter.GetBytes(m.ToInt64() + 1024).CopyTo(q, 24); BitConverter.GetBytes(500).CopyTo(q, 32);
+          WriteProcessMemory(p, m, q, (IntPtr)88, out k); int g = (int)SendMessageW(h, 0x1073, (IntPtr)i, m); var t = new byte[1002]; ReadProcessMemory(p, new IntPtr(m.ToInt64() + 1024), t, (IntPtr)1000, out k); s += (c > 0 ? " | " : "") + Encoding.Unicode.GetString(t, 0, Math.Max(0, Math.Min(g, 499)) * 2); }
+        Vu += "[" + s + "] "; if (!s.Contains(texte)) continue;
+        trouve = s; var e = new byte[88]; BitConverter.GetBytes(0).CopyTo(e, 12); BitConverter.GetBytes(3).CopyTo(e, 16); WriteProcessMemory(p, m, e, (IntPtr)88, out k); SendMessageW(h, 0x102B, (IntPtr)(-1), m);
+        BitConverter.GetBytes(3).CopyTo(e, 12); WriteProcessMemory(p, m, e, (IntPtr)88, out k); SendMessageW(h, 0x102B, (IntPtr)i, m); SendMessageW(h, 0x1013, (IntPtr)i, IntPtr.Zero);
+        PostMessageW(h, 0x7B, h, (IntPtr)(-1)); } } }
+    finally { VirtualFreeEx(p, m, IntPtr.Zero, 0x8000); CloseHandle(p); }
+    return trouve; }
+}
+'@
 $Auto = [Windows.Automation.AutomationElement]; $Portee = [Windows.Automation.TreeScope]; $tout = [Windows.Automation.Condition]::TrueCondition
 function Sous($e, $motif, $genre = '', $attente = 15) {
     for ($i = 0; $i -lt $attente * 4; $i++) {
@@ -17,11 +49,14 @@ function FenetreOuvre {
 function FenetreFerme { if (-not $mmc.HasExited) { $mmc.Kill(); $mmc.WaitForExit() } }
 # Ouvre le menu du volume et choisit une entree ; rend l'etat de cette entree : absente, grisee ou choisie
 function FenetreMenu($lettre, $entree) {
-    $v = Sous $fen "\($($lettre):\)" 'ListItem' 40; if (-not $v) { $v = Sous $fen "\($($lettre):\)" 'DataItem' 2 }
-    if (-not $v) { Note "           fenetre : $(Noms $fen)"; return 'volume absent' }
+    $v = Sous $fen "\($($lettre):\)" 'ListItem' 15; if (-not $v) { $v = Sous $fen "\($($lettre):\)" 'DataItem' 2 }
+    if (-not $v) {
+        $null = [Fen]::SetForegroundWindow($mmc.MainWindowHandle); for ($i = 0; $i -lt 30; $i++) { $script:ligne = [Lignes]::Choisit($mmc.MainWindowHandle, $mmc.Id, "($($lettre):)"); if ($ligne) { break }; Start-Sleep 1 }
+        if (-not $ligne) { Note "           fenetre : $([Lignes]::Vu) ; $(Noms $fen) ; $(Noms $Auto::RootElement)"; return 'volume absent' }
+    } else {
     $script:ligne = ($v.FindAll($Portee::Children, $tout) | ForEach-Object { $_.Current.Name }) -join ' | '
     $s = $null; if ($v.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$s)) { $s.Select() }
-    $null = [Fen]::SetForegroundWindow($mmc.MainWindowHandle); try { $v.SetFocus() } catch { }; Start-Sleep 1; [Windows.Forms.SendKeys]::SendWait('+{F10}'); Start-Sleep 1
+    $null = [Fen]::SetForegroundWindow($mmc.MainWindowHandle); try { $v.SetFocus() } catch { }; Start-Sleep 1; [Windows.Forms.SendKeys]::SendWait('+{F10}') }; Start-Sleep 1
     $m = Sous $Auto::RootElement $entree 'MenuItem' 8; if (-not $m) { Note "           menu : $(Noms $Auto::RootElement)"; [Windows.Forms.SendKeys]::SendWait('{ESC}'); return 'absente' }
     if (-not $m.Current.IsEnabled) { [Windows.Forms.SendKeys]::SendWait('{ESC}{ESC}'); return 'grisee' }
     Appuie $m; 'choisie'

@@ -116,6 +116,7 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdTellDamage)
 #pragma alloc_text(PAGE, RfsdSyncChanges)
 #pragma alloc_text(PAGE, RfsdSyncPlaces)
+#pragma alloc_text(PAGE, RfsdMoveOpenFile)
 #pragma alloc_text(PAGE, RfsdSyncNames)
 #pragma alloc_text(PAGE, RfsdSendChanges)
 #pragma alloc_text(PAGE, RfsdCanBeUnplugged)
@@ -1585,6 +1586,25 @@ RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size)
     return Status;
 }
 
+/* The caller holds both resources of the file, and its data are on the disk. */
+NTSTATUS
+RfsdMoveOpenFile (IN PRFSD_FCB Fcb, IN ULONG Index, IN ULONG Target, IN ULONG Count)
+{
+    PRFSD_VCB   Vcb = Fcb->Vcb;
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    RfsdBeginChange(Vcb);
+    Status = RfsdSyncVolume(Vcb);           // What was released is free only then
+    if (NT_SUCCESS(Status)) {
+        Status = RfsdMoveFile(Vcb, &Fcb->RfsdMcb->Key, Index, Target, Count);
+    }
+    Status = RfsdEndChange(Vcb, Status);
+    RfsdReloadInode(Fcb);
+    return Status;
+}
+
 /* NAMES ********************************************************************/
 
 /*
@@ -2226,6 +2246,10 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
             // Only the last part: the I/O manager has opened the directory
             Name.Length = Name.MaximumLength = (USHORT) Rename->FileNameLength;
             Name.Buffer = Rename->FileName;
+            if (S_ISDIR(Fcb->Inode->i_mode) && Name.Length > sizeof(WCHAR) &&
+                Name.Buffer[Name.Length / sizeof(WCHAR) - 1] == L'\\') {
+                Name.Length -= sizeof(WCHAR);               // "name\", as NTFS
+            }
             for (Needed = Name.Length / sizeof(WCHAR); Needed > 0 && Name.Buffer[Needed - 1] != L'\\'; Needed--);
             Name.Buffer += Needed;
             Name.Length -= (USHORT) (Needed * sizeof(WCHAR));

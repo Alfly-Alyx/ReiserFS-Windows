@@ -2416,6 +2416,9 @@ RfsdWriteToFile (
         IN ULONG                Time);
 
 NTSTATUS
+RfsdMoveFile (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key, IN ULONG Index, IN ULONG Target, IN ULONG Count);
+
+NTSTATUS
 RfsdSetFileSize (
         IN PRFSD_VCB            Vcb,
         IN PRFSD_KEY_IN_MEMORY  Key,
@@ -2516,6 +2519,9 @@ RfsdSendChanges (IN PRFSD_VCB Vcb);
 
 NTSTATUS
 RfsdSyncPlaces (IN PRFSD_VCB Vcb);
+
+NTSTATUS
+RfsdMoveOpenFile (IN PRFSD_FCB Fcb, IN ULONG Index, IN ULONG Target, IN ULONG Count);
 
 NTSTATUS
 RfsdPutInPlace (IN PRFSD_VCB Vcb);

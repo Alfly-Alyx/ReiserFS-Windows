@@ -6,6 +6,8 @@
 #define main host_main
 #include "host.c"
 #undef main
+long k_move(const unsigned long *, unsigned long, unsigned long, unsigned long);
+unsigned long k_where(const unsigned long *, unsigned long);
 enum { FILES_MAX = 12 };
 static struct { int alive; unsigned long key[2], size; unsigned char *data; char name[16]; } F[FILES_MAX];
 static unsigned char *got_data;
@@ -25,7 +27,7 @@ static int reread(const char *when)
 static int dump(const char *out) { FILE *f = fopen(out, "wb"); int ok = f && fwrite(Memory, 1, MemorySize, f) == MemorySize; if (f) fclose(f); return ok; }
 int main(int argc, char **argv)     /* image tirage etapes sortie */
 {
-    unsigned long root[2] = { 1, 2 }, steps = atoi(argv[3]), s, n, at, cuts = 0, dels = 0, writes = 0, i, dumps = 0; int f; char when[80], out[200]; long st;
+    unsigned long root[2] = { 1, 2 }, steps = atoi(argv[3]), s, n, at, cuts = 0, dels = 0, writes = 0, moves = 0, taken = 0, i, dumps = 0; int f; char when[80], out[200]; long st;
     RandomState += atoi(argv[2]) * 7919; 
     Grouped = getenv("RFSD_GROUPE") ? atoi(getenv("RFSD_GROUPE")) : 0;
     FewBlocks = 512;
@@ -54,6 +56,14 @@ int main(int argc, char **argv)     /* image tirage etapes sortie */
             sprintf(when, "etape %lu supprimer", s); dels++;
             if ((st = k_remove(root, F[f].name, s)) < 0) { printf("  ECHEC %s %08lx\n", when, st); return 1; }
             F[f].alive = 0; free(F[f].data);
+        } else if (n < 7 && F[f].size) {        /* deplacer a un endroit choisi, comme le fait BitLocker : tout ou un peu, trous compris */
+            unsigned long all = (F[f].size + BlockSize - 1) / BlockSize, to = 20 + next_random() % (unsigned long) (MemorySize / BlockSize - 20);
+            at = next_random() % 3 ? next_random() % all : 0; i = next_random() % 3 ? 1 + next_random() % (all - at) : all - at;
+            sprintf(when, "etape %lu deplacer", s);
+            st = k_move(F[f].key, at, to, i);
+            if (st == (long) 0xC0000021 || st == (long) 0xC000000D) taken++;
+            else if (st < 0) { printf("  ECHEC %s %08lx\n", when, st); return 1; }
+            else { moves++; for (n = 0; n < i; n += 1 + i / 7) if (k_where(F[f].key, at + n) != to + n) { printf("  ECHEC %s : bloc %lu en %lu, pas en %lu\n", when, at + n, k_where(F[f].key, at + n), to + n); return 1; } }
         } else {
             at = next_random() % 2 ? F[f].size : next_random() % (F[f].size + 1);
             if (next_random() % 6 == 0) at += next_random() % (40 * BlockSize);    /* un trou */
@@ -77,6 +87,6 @@ int main(int argc, char **argv)     /* image tirage etapes sortie */
     if (k_stop() < 0 || !k_mount() || !reread("vide")) return 1;
     sprintf(out, "%s.%lu", argv[4], ++dumps); if (!dump(out)) return 1;
     if (k_free() != start) { printf("  ECHEC %lu blocs libres au lieu de %lu\n", k_free(), start); return 1; }
-    printf("  %lu ecritures, %lu raccourcis, %lu suppressions : contenu, tables et compte exacts apres chaque etape\n", writes, cuts, dels);
+    printf("  %lu deplacements, %lu refuses, %lu ecritures, %lu raccourcis, %lu suppressions : contenu, tables et compte exacts apres chaque etape\n", moves, taken, writes, cuts, dels);
     return Damage ? 1 : 0;
 }

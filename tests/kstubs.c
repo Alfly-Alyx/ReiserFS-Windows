@@ -393,6 +393,31 @@ long k_resize(const unsigned long *Object, unsigned __int64 Size, unsigned long 
     return done(RfsdSetFileSize(&TestVcb, &Key, Size, Time));
 }
 
+/* FSCTL_MOVE_FILE de BitLocker, comme RfsdMoveOpenFile */
+long k_move(const unsigned long *Object, unsigned long Index, unsigned long Target, unsigned long Count)
+{
+    RFSD_KEY_IN_MEMORY Key = KEY_OF(Object);
+    long Status;
+    RfsdPauseTrims(&TestVcb);
+    Status = RfsdSyncVolume(&TestVcb);
+    if (Status >= 0) Status = done(RfsdMoveFile(&TestVcb, &Key, Index, Target, Count));
+    RfsdAllowTrims(&TestVcb);
+    return Status;
+}
+/* Le bloc du disque ou se trouve ce bloc du fichier, 0 pour un trou, -1 sinon */
+unsigned long k_where(const unsigned long *Object, unsigned long Index)
+{
+    RFSD_KEY_IN_MEMORY Key = KEY_OF(Object);
+    PRFSD_BDL Bdl = NULL;
+    RFSD_INODE Inode;
+    ULONG Count = 0, i;
+    unsigned long Found = (unsigned long) -1;
+    if (!RfsdLoadInode(&TestVcb, &Key, &Inode) || RfsdBuildBDL2(&TestVcb, &Key, &Inode, 0, Inode.i_size, &Count, &Bdl) < 0) return Found;
+    for (i = 0; i < Count; i++) if (Bdl[i].Offset / TestVcb.BlockSize == Index) Found = (unsigned long) (Bdl[i].Lba / TestVcb.BlockSize);
+    if (Bdl) ExFreePool(Bdl);
+    return Found;
+}
+
 /* --- Noms : les vrais create.c, memory.c et misc.c ------------------------------- */
 
 static RFSD_GLOBAL TestGlobal;

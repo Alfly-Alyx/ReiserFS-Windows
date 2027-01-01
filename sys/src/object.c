@@ -40,6 +40,7 @@
 #define RFSD_DIRECTORY          0x4000
 #define RFSD_SYMLINK            0xA000
 
+#define MOVE_AT_ONCE    256                     /* Blocks copied together by RfsdMoveFile */
 #define RFSD_MAX_POINTERS(BlockSize)    ((ULONG) (RFSD_ITEM_MAX(BlockSize) / sizeof(ULONG)))
 
 /* Where a name is, or would be, in a directory */
@@ -99,6 +100,7 @@ static NTSTATUS RfsdReplaceName(IN OUT PRFSD_TRANSACTION Transaction, IN PRFSD_T
 #pragma alloc_text(PAGE, RfsdLookupName)
 #pragma alloc_text(PAGE, RfsdWriteToFile)
 #pragma alloc_text(PAGE, RfsdSetFileSize)
+#pragma alloc_text(PAGE, RfsdMoveFile)
 #pragma alloc_text(PAGE, RfsdCreateObject)
 #pragma alloc_text(PAGE, RfsdRemoveObject)
 #pragma alloc_text(PAGE, RfsdReplaceName)
@@ -698,6 +700,127 @@ RfsdSetFileSize (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key, IN ULONGLONG Size
         }
     } else if (NT_SUCCESS(Status)) {
         Status = RfsdCutFile(&Transaction, &Object, Size, Time);
+    }
+    return RfsdFinish(&Transaction, Status);
+}
+
+/*
+ * Count blocks of the file, from its block Index on, go to Target and after.  A hole gets a block of
+ * zeros there: BitLocker makes its files longer, then says where they must be, and writes in these
+ * blocks without us.  Each step is committed with its copy made: the file is whole at any moment.
+ */
+NTSTATUS
+RfsdMoveFile (IN PRFSD_VCB Vcb, IN PRFSD_KEY_IN_MEMORY Key, IN ULONG Index, IN ULONG Target, IN ULONG Count)
+{
+    ULONG               BlockSize = Vcb->BlockSize, Max = RFSD_MAX_POINTERS(Vcb->BlockSize);
+    RFSD_TRANSACTION    Transaction;
+    RFSD_TREE_KEY       Object, ItemKey;
+    RFSD_TREE_PATH      Path;
+    PRFSD_INODE         Inode = NULL;
+    PULONG              Pointers, From, To;
+    PUCHAR              Zeros = NULL;
+    ULONGLONG           Blocks;
+    ULONG               Base, Known, Added, Copied, At, Block, i;
+    BOOLEAN             Replace;
+    NTSTATUS            Status;
+
+    PAGED_CODE();
+
+    RfsdMakeKey(&Object, Key->k_dir_id, Key->k_objectid, 0, RFSD_KEY_TYPE_v2_STAT_DATA);
+
+    Status = RfsdBeginTransaction(Vcb, &Transaction);
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
+    Status = RfsdGetInode(&Transaction, &Object, FALSE, &Inode);
+    if (NT_SUCCESS(Status)) {
+        Blocks = Inode->i_size / BlockSize + (Inode->i_size % BlockSize != 0);
+        if (!RFSD_IS_TYPE(Inode, RFSD_REGULAR) || Count == 0 || Index >= Blocks ||
+            Target >= Vcb->SuperBlock->s_blocks_count || Count > Vcb->SuperBlock->s_blocks_count - Target) {
+            Status = STATUS_INVALID_PARAMETER;
+        } else {
+            Count = (ULONG) min(Count, Blocks - Index);
+        }
+    }
+    if (NT_SUCCESS(Status)) {
+        Zeros = ExAllocatePoolWithTag(PagedPool, BlockSize, RFSD_POOL_TAG);
+        if (Zeros) {
+            RtlZeroMemory(Zeros, BlockSize);
+            Status = RfsdMoveTailToBlock(&Transaction, &Object);
+        } else {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+        }
+    }
+
+    while (NT_SUCCESS(Status) && Count > 0) {
+
+        if (RfsdTransactionRoom(&Transaction) < RFSD_ROOM_FOR_STEP) {
+            Status = RfsdCommitStep(&Transaction);
+            if (!NT_SUCCESS(Status)) {
+                break;
+            }
+        }
+        Pointers = RfsdTransactionMemory(&Transaction, 3 * Max * sizeof(ULONG));
+        if (!Pointers) {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            break;
+        }
+        From = Pointers + Max;
+        To = From + Max;
+        Status = RfsdGetPointers(&Transaction, &Object, Index, &Path, &Replace, &ItemKey, Pointers, &Known);
+        if (!NT_SUCCESS(Status)) {
+            break;
+        }
+        Base = (ULONG) ((ItemKey.Offset - 1) / BlockSize);
+        Known = max(Known, min(Index - Base, Max));         // Holes up to there
+        Added = 0;
+        Copied = 0;
+
+        for (At = Index - Base; Count > 0 && At < Max && Copied < MOVE_AT_ONCE; At++, Index++, Target++, Count--) {
+            if (RfsdTransactionRoom(&Transaction) < RFSD_ROOM_FOR_STEP / 2) {
+                break;
+            }
+            if (Pointers[At] != Target) {
+                Vcb->NextFreeBlock = Target;
+                Status = RfsdAllocateBlock(&Transaction, &Block);
+                if (NT_SUCCESS(Status) && Block != Target) {
+                    Status = STATUS_ALREADY_COMMITTED;      // As NTFS says that it is in use
+                }
+                if (NT_SUCCESS(Status) && Pointers[At] == 0) {
+                    Status = RfsdWriteBlock(Vcb, Target, Zeros);
+                    Added++;
+                } else if (NT_SUCCESS(Status)) {
+                    From[Copied] = Pointers[At];
+                    To[Copied++] = Target;
+                }
+                if (!NT_SUCCESS(Status)) {
+                    break;
+                }
+                Pointers[At] = Target;
+            }
+            Known = max(Known, At + 1);
+        }
+
+        if (NT_SUCCESS(Status) && Copied > 0) {
+            Status = RfsdCopyBlocks(Vcb, From, To, Copied);
+        }
+        for (i = 0; NT_SUCCESS(Status) && i < Copied; i++) {
+            Status = RfsdReleaseBlock(&Transaction, From[i]);
+        }
+        Vcb->NextFreeBlock = Target + Count;        // A new node must not take the place of what follows
+        if (NT_SUCCESS(Status) && Added + Copied > 0) {
+            Status = RfsdPutPointers(&Transaction, &Path, Replace, &ItemKey, Pointers, Known);
+        }
+        if (NT_SUCCESS(Status) && Added > 0) {
+            Status = RfsdGetInode(&Transaction, &Object, TRUE, &Inode);
+            if (NT_SUCCESS(Status)) {
+                Inode->sd_blocks += Added * (BlockSize / 512);
+            }
+        }
+    }
+
+    if (Zeros) {
+        ExFreePool(Zeros);
     }
     return RfsdFinish(&Transaction, Status);
 }

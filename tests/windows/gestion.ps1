@@ -2,7 +2,7 @@
 . "$here\taille-outils.ps1"
 . "$here\fenetre.ps1"
 $f = "$t\gestion.vhdx"; $debut = Get-Date
-function Rebranche { Dismount-DiskImage $f | Out-Null; Start-Sleep 1; $null = Diskpart "select vdisk file=$f", 'attach vdisk'; Attend; $script:n = (Get-DiskImage $f).Number }
+function Rebranche { if ((Get-DiskImage $f).Attached) { Dismount-DiskImage $f | Out-Null; Start-Sleep 1 }; $null = Diskpart "select vdisk file=$f", 'attach vdisk'; Attend; $script:n = (Get-DiskImage $f).Number }
 function Fabrique($mo) {
     if (Test-Path $f) { Dismount-DiskImage $f | Out-Null; Remove-Item $f }
     $null = Diskpart "create vdisk file=$f maximum=1200 type=expandable", 'attach vdisk', 'convert gpt', "create partition primary size=$mo", 'assign letter=V'
@@ -83,8 +83,8 @@ FenetreFerme; Demandes 'la fenetre, reduire'; Rebranche; Tout 'fenetre, reduit, 
 
 Note '[gestion] les outils de Windows, une fois agrandi'
 foreach ($q in @('chkdsk.exe', 'V:'), @('defrag.exe', 'V:', '/A'), @('fsutil.exe', 'fsinfo', 'volumeinfo', 'V:'), @('fsutil.exe', 'dirty', 'query', 'V:')) { Dit (Lance $q[0] $q[1..9]) }
-Dit (try { Optimize-Volume V -Analyze -ErrorAction Stop 4>&1 | Out-String } catch { "Optimize-Volume : $_" }); Dit (try { Repair-Volume V -Scan -ErrorAction Stop | Out-String } catch { "Repair-Volume : $_" })
-Dit (try { Optimize-Volume V -ReTrim -ErrorAction Stop 4>&1 | Out-String } catch { "Optimize-Volume -ReTrim : $_" }); Dit (try { Optimize-Volume V -Defrag -ErrorAction Stop 4>&1 | Out-String } catch { "Optimize-Volume -Defrag : $_" }); Demandes 'Optimize-Volume'
+Dit $(try { Optimize-Volume V -Analyze -ErrorAction Stop 4>&1 | Out-String } catch { "Optimize-Volume : $_" }); Dit $(try { Repair-Volume V -Scan -ErrorAction Stop | Out-String } catch { "Repair-Volume : $_" })
+Dit $(try { Optimize-Volume V -ReTrim -ErrorAction Stop 4>&1 | Out-String } catch { "Optimize-Volume -ReTrim : $_" }); Dit $(try { Optimize-Volume V -Defrag -ErrorAction Stop 4>&1 | Out-String } catch { "Optimize-Volume -Defrag : $_" }); Demandes 'Optimize-Volume'
 $null = schtasks.exe /run /tn '\Microsoft\Windows\Defrag\ScheduledDefrag'; Start-Sleep 20; Demandes 'entretien automatique de Windows'; $o = Lance "$outils\rfsdopt.exe" @($x, '/A'); Verifie 'notre optimisation marche toujours' ($LASTEXITCODE -eq 0) $o; $q = Partition; Rebranche; Tout 'apres l entretien, rebranche' $q
 $c = [Proto]::Relit($r); Verifie 'apres ces outils : fichiers identiques' ($c -eq '') $c
 $l = @(Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Application'; StartTime = $debut } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'ntfs|refs|chkdsk|wininit|defrag|virtual disk|volsnap' } | Group-Object ProviderName, Id); $l | ForEach-Object { Note "           evenement $($_.Name), $($_.Count) fois : $(("$($_.Group[0].Message)" -replace '\s+', ' ').PadRight(160).Substring(0, 160))" }
