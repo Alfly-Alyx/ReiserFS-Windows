@@ -157,6 +157,7 @@ typedef void (*badblock_func_t) (reiserfs_filsys_t fs,
 void mark_badblock(reiserfs_filsys_t fs, struct reiserfs_path *badblock_path,
 		   void *data);
 int create_badblock_bitmap(reiserfs_filsys_t fs, const char *badblocks_file);
+extern int fve_reserved;
 int reserve_fve_areas(reiserfs_filsys_t fs);
 void allocate_from_bitmap(reiserfs_filsys_t fs);
 void add_badblock_list(reiserfs_filsys_t fs, int no_badblock_in_tree_yet);

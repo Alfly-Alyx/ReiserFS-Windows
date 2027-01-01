@@ -9,14 +9,24 @@ public static class Lignes {
   [DllImport("user32")] static extern bool EnumChildWindows(IntPtr h, Un e, IntPtr p);
   [DllImport("user32", CharSet=CharSet.Unicode)] static extern int GetClassNameW(IntPtr h, StringBuilder b, int n);
   [DllImport("user32")] static extern IntPtr SendMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
-  [DllImport("user32")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("kernel32")] static extern IntPtr OpenProcess(uint a, bool i, int p);
   [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
   [DllImport("kernel32")] static extern IntPtr VirtualAllocEx(IntPtr p, IntPtr a, IntPtr n, uint t, uint f);
   [DllImport("kernel32")] static extern bool VirtualFreeEx(IntPtr p, IntPtr a, IntPtr n, uint t);
   [DllImport("kernel32")] static extern bool WriteProcessMemory(IntPtr p, IntPtr a, byte[] b, IntPtr n, out IntPtr k);
   [DllImport("kernel32")] static extern bool ReadProcessMemory(IntPtr p, IntPtr a, byte[] b, IntPtr n, out IntPtr k);
+  delegate bool Haut(IntPtr h, IntPtr p);
+  [DllImport("user32")] static extern bool EnumWindows(Haut e, IntPtr p);
+  [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32")] static extern int GetWindowThreadProcessId(IntPtr h, out int p);
+  [DllImport("user32")] static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32")] static extern bool ClientToScreen(IntPtr h, int[] p);
+  [DllImport("user32")] static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32")] static extern void mouse_event(uint f, int x, int y, int d, IntPtr e);
   public static string Vu = "";
+  // Les autres fenetres du bureau, console comprise, couvriraient la souris
+  static void Degage(int pid) { EnumWindows((h, x) => { int p; GetWindowThreadProcessId(h, out p); var b = new StringBuilder(99); GetClassNameW(h, b, 99); var c = b.ToString(); if (p != pid && IsWindowVisible(h) && c != "Progman" && c != "WorkerW" && c != "Shell_TrayWnd") ShowWindow(h, 6); return true; }, IntPtr.Zero); }
   // Choisit la ligne qui contient ce texte et demande son menu. Rend le texte de la ligne, ou ''
   public static string Choisit(IntPtr fenetre, int pid, string texte) {
     var l = new List<IntPtr>(); EnumChildWindows(fenetre, (h, x) => { var b = new StringBuilder(99); GetClassNameW(h, b, 99); if (b.ToString() == "SysListView32") l.Add(h); return true; }, IntPtr.Zero);
@@ -28,7 +38,10 @@ public static class Lignes {
         Vu += "[" + s + "] "; if (!s.Contains(texte)) continue;
         trouve = s; var e = new byte[88]; BitConverter.GetBytes(0).CopyTo(e, 12); BitConverter.GetBytes(3).CopyTo(e, 16); WriteProcessMemory(p, m, e, (IntPtr)88, out k); SendMessageW(h, 0x102B, (IntPtr)(-1), m);
         BitConverter.GetBytes(3).CopyTo(e, 12); WriteProcessMemory(p, m, e, (IntPtr)88, out k); SendMessageW(h, 0x102B, (IntPtr)i, m); SendMessageW(h, 0x1013, (IntPtr)i, IntPtr.Zero);
-        PostMessageW(h, 0x7B, h, (IntPtr)(-1)); } } }
+        WriteProcessMemory(p, m, new byte[16], (IntPtr)16, out k); SendMessageW(h, 0x100E, (IntPtr)i, m); var z = new byte[16]; ReadProcessMemory(p, m, z, (IntPtr)16, out k);
+        Degage(pid); ShowWindow(fenetre, 3); SetForegroundWindow(fenetre); System.Threading.Thread.Sleep(700);
+        var ou = new[] { BitConverter.ToInt32(z, 0) + 20, (BitConverter.ToInt32(z, 4) + BitConverter.ToInt32(z, 12)) / 2 }; ClientToScreen(h, ou); SetCursorPos(ou[0], ou[1]); Vu += "souris en " + ou[0] + "," + ou[1] + " ";
+        mouse_event(2, 0, 0, 0, IntPtr.Zero); mouse_event(4, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(1200); mouse_event(8, 0, 0, 0, IntPtr.Zero); mouse_event(16, 0, 0, 0, IntPtr.Zero); } } }
     finally { VirtualFreeEx(p, m, IntPtr.Zero, 0x8000); CloseHandle(p); }
     return trouve; }
 }
@@ -57,7 +70,7 @@ function FenetreMenu($lettre, $entree) {
     $script:ligne = ($v.FindAll($Portee::Children, $tout) | ForEach-Object { $_.Current.Name }) -join ' | '
     $s = $null; if ($v.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$s)) { $s.Select() }
     $null = [Fen]::SetForegroundWindow($mmc.MainWindowHandle); try { $v.SetFocus() } catch { }; Start-Sleep 1; [Windows.Forms.SendKeys]::SendWait('+{F10}') }; Start-Sleep 1
-    $m = Sous $Auto::RootElement $entree 'MenuItem' 8; if (-not $m) { Note "           menu : $(Noms $Auto::RootElement)"; [Windows.Forms.SendKeys]::SendWait('{ESC}'); return 'absente' }
+    $m = Sous $Auto::RootElement $entree 'MenuItem' 8; if (-not $m) { Note "           menu : $([Lignes]::Vu) ; $(Noms $Auto::RootElement)"; [Windows.Forms.SendKeys]::SendWait('{ESC}'); return 'absente' }
     if (-not $m.Current.IsEnabled) { [Windows.Forms.SendKeys]::SendWait('{ESC}{ESC}'); return 'grisee' }
     Appuie $m; 'choisie'
 }

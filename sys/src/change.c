@@ -3006,6 +3006,11 @@ RfsdToolExtend (IN PRFSD_VCB Vcb, IN PIRP Irp)
     }
     Blocks = *(PULONGLONG) Irp->AssociatedIrp.SystemBuffer / (Vcb->BlockSize / 512);
     Blocks -= Blocks % (Vcb->BlockSize * 8) == 1;
+    // mkreiserfs and reiserfsck, here and under Linux, count a disk in steps of 64 KiB: a volume that goes
+    // further than what they count is refused by them
+    if (Blocks - Blocks % (0x10000 / Vcb->BlockSize) >= Vcb->SuperBlock->s_blocks_count) {
+        Blocks -= Blocks % (0x10000 / Vcb->BlockSize);
+    }
     if (Blocks < Vcb->SuperBlock->s_blocks_count || Blocks > 0xFFFFFFFF) {
         return STATUS_INVALID_PARAMETER;
     }

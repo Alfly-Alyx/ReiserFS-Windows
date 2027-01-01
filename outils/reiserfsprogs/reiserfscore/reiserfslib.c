@@ -1309,6 +1309,8 @@ int create_badblock_bitmap(reiserfs_filsys_t fs, const char *badblocks_file)
 
 /* BitLocker keeps places of the volume for itself: treat them as bad blocks. They are looked
    for on the disk each time, because --rebuild-tree drops the list found in the tree. */
+int fve_reserved;	/* fs_badblocks_bm holds the places of BitLocker */
+
 int reserve_fve_areas(reiserfs_filsys_t fs)
 {
 #ifdef _WIN32
@@ -1319,6 +1321,7 @@ int reserve_fve_areas(reiserfs_filsys_t fs)
 		return n;
 	if (!fs->fs_badblocks_bm)
 		create_badblock_bitmap(fs, NULL);
+	fve_reserved = 1;
 	for (i = 0; i < n; i++)
 		for (block = areas[i][0] / fs->fs_blocksize; block * fs->fs_blocksize < areas[i][1]; block++) {
 			if (block >= get_sb_block_count(fs->fs_ondisk_sb))

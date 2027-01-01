@@ -48,10 +48,12 @@ if ($s -like 'FullyEncrypted*') {
     Note "         Decrypt : $('{0:x}' -f (Invoke-CimMethod -InputObject $w -MethodName Decrypt).ReturnValue)"
     $e = Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\EtudeFsctl; $e.PSObject.Properties | Where-Object Name -like 'fsctl*' | Group-Object { $_.Name.Substring(12) } | ForEach-Object { Note "         FSCTL refuse $($_.Name) : $($_.Count) fois" }
     Essaie 'dechiffrement demande' { Disable-BitLocker $x -ErrorAction Stop | Out-Null }
-    for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ($i % 5 -eq 0) { Note "         $($s.VolumeStatus) $($s.EncryptionPercentage) %, fichiers de BitLocker : '$(Fve)'" }; if ("$($s.VolumeStatus)" -eq 'FullyDecrypted' -or ($i -ge 10 -and "$($s.VolumeStatus)" -like 'FullyEncrypted*')) { break }; Start-Sleep 2 }
-    Note "         $($s.VolumeStatus), fichiers de BitLocker : '$(Fve)'"
+    for ($i = 0; $i -lt 60; $i++) { $s = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ($i % 5 -eq 0) { Note "         $($s.VolumeStatus) $($s.EncryptionPercentage) %, fichiers de BitLocker : '$(Fve)'" }; if ("$($s.VolumeStatus)" -eq 'FullyDecrypted' -or ($i -ge 10 -and "$($s.VolumeStatus)" -like 'FullyEncrypted*')) { break }; if (-not $s -and $i -ge 15) { break }; Start-Sleep 2 }
+    # Une fois le volume en clair, Windows ne le connait plus comme volume BitLocker : seul le debut du disque le dit
+    $b = [Text.Encoding]::ASCII.GetString((Lit $numero $debut 4096), 0, 16) -replace '[^ -~]', '.'; $clair = "$($s.VolumeStatus)" -eq 'FullyDecrypted' -or ($b -notmatch 'FVE-FS|MSWIN' -and -not "$($s.VolumeStatus)")
+    Note "         etat '$($s.VolumeStatus)', debut du disque '$b', fichiers de BitLocker : '$(Fve)'"
     $c = [Plein]::Relit("${r}plein\"); Verifie 'dechiffrement : tout se relit' ($c -like '0 faux et 0 illisibles*') $c
-    if ("$($s.VolumeStatus)" -eq 'FullyDecrypted') {
+    if ($clair) {
         Dismount-DiskImage $d | Out-Null; Start-Sleep 2; $null = Diskpart "select vdisk file=$d", 'attach vdisk'; Start-Sleep 4
         $s = [Vol]::Systeme($r); Verifie 'dechiffre, rebranche : monte' ($s -like '*RFSD*') $s
         $c = [Plein]::Relit("${r}plein\"); Verifie 'dechiffre, rebranche : tout se relit' ($c -like '0 faux et 0 illisibles*') $c; Note "         $c"
@@ -59,7 +61,7 @@ if ($s -like 'FullyEncrypted*') {
         $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); Verifie 'dechiffre : reiserfsck' ($LASTEXITCODE -eq 0) "$LASTEXITCODE $o"
     } else { Verifie 'BitLocker desactive jusqu''au bout' $false "$($s.VolumeStatus)" }
     # Etude : et l'activer de nouveau sur ce volume rempli, maintenant en clair ?
-    if ("$($s.VolumeStatus)" -eq 'FullyDecrypted') {
+    if ($clair) {
         Remove-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\EtudeFsctl -Recurse; $null = New-Item HKLM:\SYSTEM\CurrentControlSet\Services\rfsd\EtudeFsctl -Force
         try { Enable-BitLocker $x -EncryptionMethod XtsAes128 -PasswordProtector -Password $secret -ErrorAction Stop | Out-Null; Note '         activation acceptee' } catch { Note "         activation refusee : $_" }
         for ($i = 0; $i -lt 30; $i++) { $q = Get-BitLockerVolume $x -ErrorAction SilentlyContinue; if ("$($q.VolumeStatus)" -in 'FullyEncrypted', 'FullyDecrypted') { break }; Start-Sleep 2 }

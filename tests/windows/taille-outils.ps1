@@ -46,7 +46,7 @@ function Attend { for ($i = 0; $i -lt 20 -and [Vol]::Systeme($r) -notlike '*RFSD
 function Fsck { $o = Lance "$outils\reiserfsck.exe" @('--check', '--yes', '--quiet', $x); if ($LASTEXITCODE) { "$LASTEXITCODE $((("$o" -split '[\r\n]+') | Where-Object { $_ -match 'vpf|bad|Zero|corrupt|rror' } | Select-Object -First 5) -join ' / ')" } else { '' } }
 function Controle($quoi, $mo) {
     $c = [Proto]::Relit($r); Verifie "$quoi : tous les fichiers sont identiques" ($c -eq '') $c
-    $v = [Proto]::Volume($x); $w = (New-Object IO.DriveInfo 'V').TotalSize / 1MB; Verifie "$quoi : taille $mo Mo" ($v -eq $mo -and $w -eq $mo) "superbloc $v, annonce $w"
+    $v = [Proto]::Volume($x); $w = (New-Object IO.DriveInfo 'V').TotalSize / 1MB; Verifie "$quoi : taille $mo Mo" ([Math]::Abs($v - $mo) -lt 0.1 -and $w -eq $v) "superbloc $v, annonce $w"
     $c = Fsck; Verifie "$quoi : reiserfsck" ($c -eq '') $c
 }
 # Notre commande. $code recoit son code de sortie

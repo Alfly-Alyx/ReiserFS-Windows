@@ -413,9 +413,15 @@ static int bad_badblocks_item(reiserfs_filsys_t fs, struct buffer_head *bh,
 		return 1;
 	}
 
-	/* All valid badblocks are given in badblock bitmap. Nothing to check anymore. */
-	if (fs->fs_badblocks_bm)
+	/* All valid badblocks are given in badblock bitmap. Nothing to check anymore.
+	   Blocks that BitLocker has left since are still in the list: used for nothing, but not an
+	   error. --fix-fixable writes the list again, without them */
+	if (fs->fs_badblocks_bm) {
+		for (i = 0; fve_reserved && fsck_mode(fs) != FSCK_FIX_FIXABLE && i < I_UNFM_NUM(ih); i++)
+			if (d32_get(ind, i) && !bad_block_number(fs, d32_get(ind, i)))
+				we_met_it(d32_get(ind, i));
 		return 0;
+	}
 
 	for (i = 0; i < I_UNFM_NUM(ih); i++) {
 		if (!d32_get(ind, i)) {
@@ -473,6 +479,25 @@ static int bad_badblocks_item(reiserfs_filsys_t fs, struct buffer_head *bh,
 	return 0;
 }
 
+/* BitLocker moves its keys out of the blocks that mkreiserfs reserved, into files of its own folder:
+   these files then own the blocks that the volume cannot write. The name of the folder is met before
+   its files. 0: not met */
+static __u32 bitlocker_folder;
+static const char bitlocker_name[] = "System Volume Information";
+
+/* 1 if this block of BitLocker belongs to one of its files, and to no other place of the tree: it
+   leaves the list of bad blocks */
+static int owned_by_bitlocker(reiserfs_filsys_t fs, struct item_head *ih,
+			      unsigned long block)
+{
+	if (!fve_reserved || !bitlocker_folder ||
+	    get_key_dirid(&ih->ih_key) != bitlocker_folder ||
+	    !reiserfs_bitmap_test_bit(fs->fs_badblocks_bm, block))
+		return 0;
+	reiserfs_bitmap_clear_bit(fs->fs_badblocks_bm, block);
+	return 1;
+}
+
 /* for each unformatted node pointer: make sure it points to data area and
    that it is not in the tree yet */
 static int bad_indirect_item(reiserfs_filsys_t fs, struct buffer_head *bh,
@@ -509,6 +534,9 @@ static int bad_indirect_item(reiserfs_filsys_t fs, struct buffer_head *bh,
 			fsck_log("\n");
 			continue;
 		}
+
+		if (owned_by_bitlocker(fs, ih, d32_get(ind, i)))
+			continue;
 
 		if (got_already(fs, d32_get(ind, i))) {
 			fsck_log
@@ -622,6 +650,12 @@ static int bad_directory_item(reiserfs_filsys_t fs,
 	state = (1 << DEH_Visible2);
 	/* ok, items looks like a directory */
 	for (i = 0; i < count; i++, deh++) {
+		if (get_key_dirid(&ih->ih_key) == REISERFS_ROOT_PARENT_OBJECTID &&
+		    get_key_objectid(&ih->ih_key) == REISERFS_ROOT_OBJECTID &&
+		    name_in_entry_length(ih, deh, i) == (int)sizeof(bitlocker_name) - 1 &&
+		    !memcmp(name_in_entry(deh, i), bitlocker_name, sizeof(bitlocker_name) - 1))
+			bitlocker_folder = get_deh_objectid(deh);
+
 		if (get_deh_state(deh) != state) {
 			fsck_log
 			    ("bad_directory_item: block %lu: The directory item %k "

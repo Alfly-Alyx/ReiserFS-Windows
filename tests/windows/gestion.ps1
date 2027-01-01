@@ -58,7 +58,7 @@ Tout 'fin refusee : rien ne change' 450; Demandes 'fin refusee'
 $null = New-ItemProperty $pa MarqueFve -PropertyType DWord -Value 1 -Force; $o = Lance "$outils\rfsdopt.exe" @($x, '/SIZE:440'); $k = $LASTEXITCODE; Verifie 'marque BitLocker apres le montage : rfsdopt refuse' ($k -ne 0) "$k $o"
 $h = [IO.File]::Open("\\.\PhysicalDrive$n", 'Open', 'Read', 'ReadWrite'); $b = New-Object byte[] 4096; $null = $h.Seek((Get-Partition -DiskNumber $n -PartitionNumber $num).Offset, 'Begin'); $null = $h.Read($b, 0, 4096); $h.Dispose(); $m = [Text.Encoding]::ASCII.GetString($b, 3, 8); Verifie 'la marque est bien sur le disque' ($m -eq '-FVE-FS-') $m
 foreach ($q in 'extend size=50', 'shrink desired=50') { Dit (Diskpart 'select volume V', $q); Verifie "marque BitLocker, diskpart $q : partition inchangee" ((Partition) -eq 450) (Partition) }
-$null = New-ItemProperty $pa MarqueFve -PropertyType DWord -Value 2 -Force; $null = Diskpart 'select volume V', 'detail volume', 'filesystems'; $null = Lance "$outils\rfsdopt.exe" @($x, '/SIZE:445'); $null = Diskpart 'select volume V', 'filesystems'; $null = Lance "$outils\rfsdopt.exe" @($x, '/SIZE:MAX'); Remove-ItemProperty $pa MarqueFve
+$null = New-ItemProperty $pa MarqueFve -PropertyType DWord -Value 2 -Force; $null = Diskpart 'select volume V', 'detail volume', 'filesystems'; $null = Lance "$outils\rfsdopt.exe" @($x, '/SIZE:445'); $null = Diskpart 'select volume V', 'filesystems'; $null = Lance "$outils\rfsdopt.exe" @($x, '/SIZE:450'); Remove-ItemProperty $pa MarqueFve
 Tout 'marque BitLocker enlevee : rien n a change' 450; Demandes 'marque BitLocker'; Rebranche; Tout 'marque BitLocker enlevee, rebranche' 450
 Dit (Diskpart 'select volume V', 'shrink desired=5000'); Tout 'diskpart, trop retrecir : refuse' 450
 Dit (Diskpart 'select volume V', 'extend size=50'); Tout 'diskpart, de nouveau 500' 500; Demandes 'le reste'
@@ -73,7 +73,7 @@ Note '[gestion] la fenetre'
 Get-Service vds | Stop-Service -Force -ErrorAction SilentlyContinue
 FenetreOuvre; $k = FenetreMenu 'V' '^Extend Volume'; Note "         ligne du volume : $ligne"; Verifie 'fenetre : Etendre le volume est propose' ($k -eq 'choisie') $k
 if ($k -eq 'choisie') { [Proto]::Travaille($r); $o = FenetreAssistant 'Extend Volume'; Note "         $o"; for ($i = 0; $i -lt 60 -and [Proto]::Volume($x) -eq 500; $i++) { Start-Sleep -Milliseconds 500 }; $e = [Proto]::Cesse($r); Verifie 'fenetre : un programme ecrit toujours' ($e -eq '') $e
-    $p = Partition; $v = [Proto]::Volume($x); Verifie 'fenetre : agrandi jusqu au bout' ($p -gt 1150 -and $v -eq $p) "$p, volume $v"; Tout 'fenetre, agrandi' $p; Start-Sleep 2; Note "         apres : $(Noms $fen)" }
+    $p = Partition; $v = [Proto]::Volume($x); Verifie 'fenetre : agrandi jusqu au bout' ($p -gt 1150 -and [Math]::Abs($p - $v) -lt 0.1) "$p, volume $v"; Tout 'fenetre, agrandi' $p; Start-Sleep 2; Note "         apres : $(Noms $fen)" }
 FenetreFerme; if ($p -gt 1150) { Rebranche; Tout 'fenetre, agrandi, rebranche' $p; [Proto]::Fichier($r, 'neuf', 77, 400000000); Controle '400 Mo de plus' $p }
 Demandes 'la fenetre, agrandir'
 FenetreOuvre; $k = FenetreMenu 'V' '^Shrink Volume'; Verifie 'fenetre : Reduire le volume est propose' ($k -eq 'choisie') $k; $avant = Partition
@@ -95,7 +95,7 @@ foreach ($tour in 1..4) {
     Fabrique 300; $null = [Proto]::Remplit($r, 10, 20); [IO.File]::WriteAllText($dp, "select volume V`r`nextend`r`n"); $j = Start-Process diskpart.exe "/s $dp" -PassThru -WindowStyle Hidden
     if ($tour % 2) { Start-Sleep -Milliseconds (150 * $tour + 500); Dismount-DiskImage $f | Out-Null } else { for ($i = 0; $i -lt 400 -and (Get-Partition -DiskNumber $n -PartitionNumber $num -ErrorAction SilentlyContinue).Size -eq 300MB; $i++) { Start-Sleep -Milliseconds 5 }; Stop-Process -Name vds -Force -ErrorAction SilentlyContinue }
     if (-not $j.WaitForExit(30000)) { $j.Kill() }; Rebranche; $p = Partition; $v = [Proto]::Volume($x); Note "         tour $tour : partition $p Mo, volume $v Mo"
-    Verifie "coupe $tour : l'ancienne taille ou la nouvelle" ($v -eq 300 -or $v -eq $p) $v; Controle "coupe $tour" $v; Taille ':MAX'; Verifie "coupe $tour : repris et fini" ($code -eq 0) $code; Controle "coupe $tour, repris" (Partition)
+    Verifie "coupe $tour : l'ancienne taille ou la nouvelle" ($v -eq 300 -or [Math]::Abs($p - $v) -lt 0.1) $v; Controle "coupe $tour" $v; Taille ':MAX'; Verifie "coupe $tour : repris et fini" ($code -eq 0) $code; Controle "coupe $tour, repris" (Partition)
 }
 Dismount-DiskImage $f | Out-Null
 
