@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Un lecteur de cartes dont le disque change pendant des ecritures. Rien de l'ancien disque ne doit arriver sur le nouveau.
 Usage : hote.py DOSSIER (voir prepare.sh)"""
+Le premier tour se fait avec NTFS, comme temoin.
 import base64, os, queue, random, re, shutil, socket, struct, subprocess, sys, threading, time
 W = sys.argv[1]; D = '/dev/shm/echange'; os.makedirs(D, exist_ok=True)
 TAILLE, DEBUT, FICHIERS = 96 << 20, 1 << 20, 40
