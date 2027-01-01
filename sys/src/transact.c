@@ -224,17 +224,17 @@ RfsdCheckDisk (IN PRFSD_VCB Vcb)
 }
 
 /* Windows asks whether the volume is still the one that is mounted.  The caller holds Vcb->MainResource exclusively. */
-BOOLEAN
+NTSTATUS
 RfsdIsSameDisk (IN PRFSD_VCB Vcb)
 {
-    BOOLEAN Same;
+    NTSTATUS Status;
 
     PAGED_CODE();
 
     ExAcquireResourceExclusiveLite(&Vcb->TreeResource, TRUE);
-    Same = Vcb->JournalReady && Vcb->DiskKnown && NT_SUCCESS(RfsdCompareDisk(Vcb));
+    Status = Vcb->JournalReady && Vcb->DiskKnown ? RfsdCompareDisk(Vcb) : STATUS_WRONG_VOLUME;
     ExReleaseResourceLite(&Vcb->TreeResource);
-    return Same;
+    return Status;
 }
 
 /*

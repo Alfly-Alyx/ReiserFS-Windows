@@ -1448,13 +1448,16 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
 
         IoctlSize = sizeof(PARTITION_INFORMATION);
         
-        Status = RfsdDiskIoControl(
+        Status = RfsdAskDisk(
             TargetDevice,
             IOCTL_DISK_GET_PARTITION_INFO,
-            NULL,
-            0,
             &Vcb->PartitionInformation,
             &IoctlSize );
+
+        // Without an answer, the volume would be taken for another one: see RfsdMountVolume
+        if (RfsdIsMemoryShort(Status)) {
+            __leave;
+        }
 
         PartSize = Vcb->PartitionInformation.PartitionLength.QuadPart;
         
@@ -1477,13 +1480,15 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
 
         IoctlSize = sizeof(GET_LENGTH_INFORMATION);
 
-        Status = RfsdDiskIoControl(
+        Status = RfsdAskDisk(
             TargetDevice,
             IOCTL_DISK_GET_LENGTH_INFO,
-            NULL,
-            0,
             &LengthInformation,
             &IoctlSize );
+
+        if (RfsdIsMemoryShort(Status)) {
+            __leave;
+        }
 
         if (NT_SUCCESS(Status) && LengthInformation.Length.QuadPart > 0) {
             Vcb->PartitionInformation.PartitionLength = LengthInformation.Length;
@@ -1491,11 +1496,9 @@ RfsdInitializeVcb( IN PRFSD_IRP_CONTEXT IrpContext,
         }
 
         IoctlSize = sizeof(ULONG);
-        Status = RfsdDiskIoControl(
+        Status = RfsdAskDisk(
                 TargetDevice,
                 IOCTL_DISK_CHECK_VERIFY,
-                NULL,
-                0,
                 &ChangeCount,
                 &IoctlSize );
 

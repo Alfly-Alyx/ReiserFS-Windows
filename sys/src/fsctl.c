@@ -18,7 +18,7 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 /* DEFINITIONS *************************************************************/
 
-BOOLEAN
+NTSTATUS
 RfsdIsMediaWriteProtected (
     IN PRFSD_IRP_CONTEXT  IrpContext,
     IN PDEVICE_OBJECT     TargetDevice);
@@ -634,7 +634,7 @@ RfsdUserFsRequest (IN PRFSD_IRP_CONTEXT IrpContext)
     return Status;
 }
 
-BOOLEAN
+NTSTATUS
 RfsdIsMediaWriteProtected (
     IN PRFSD_IRP_CONTEXT   IrpContext,
     IN PDEVICE_OBJECT TargetDevice
@@ -660,7 +660,7 @@ RfsdIsMediaWriteProtected (
                                          &IoStatus );
 
     if (Irp == NULL) {
-        return FALSE;
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
 
     SetFlag(IoGetNextIrpStackLocation(Irp)->Flags, SL_OVERRIDE_VERIFY_VOLUME);
@@ -678,7 +678,7 @@ RfsdIsMediaWriteProtected (
         Status = IoStatus.Status;
     }
 
-    return (BOOLEAN)(Status == STATUS_MEDIA_WRITE_PROTECTED);
+    return Status;
 }
 
 __drv_mustHoldCriticalRegion
@@ -699,6 +699,8 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
     PLIST_ENTRY                 ListEntry;
     int                         Other = 0;
     PFILE_OBJECT                Mounted = NULL;
+    NTSTATUS                    Protected;
+    ULONG                       Try = 0;
 
     __try {
 
@@ -805,7 +807,7 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         Vcb->TargetDeviceObject = TargetDeviceObject;
         Vcb->DiskGeometry = DiskGeometry;
 
-        RfsdSb = RfsdLoadSuper(Vcb, FALSE);
+        RfsdSb = RfsdLoadSuper(Vcb, FALSE, &Status);
 
         if (RfsdSb) {
             // The block size is used for every offset and length from here on.
@@ -817,7 +819,7 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             } else  {
                 Status = STATUS_UNRECOGNIZED_VOLUME;
             }
-        } else {
+        } else if (!RfsdIsMemoryShort(Status)) {
             // Not readable: the disk may have just been unplugged
             Status = STATUS_UNRECOGNIZED_VOLUME;
         }
@@ -827,6 +829,8 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
             Other = RfsdBelongsToOther(TargetDeviceObject);
             if (Other > 0) {
                 Status = STATUS_UNRECOGNIZED_VOLUME;
+            } else if (Other == -2) {
+                Status = STATUS_INSUFFICIENT_RESOURCES;     // Not mounted now, rather than mounted on a guess
             }
         }
 
@@ -848,11 +852,19 @@ RfsdMountVolume (IN PRFSD_IRP_CONTEXT IrpContext)
 			__leave;
 		}
 
+        do {
+            Protected = RfsdIsMediaWriteProtected(IrpContext, TargetDeviceObject);
+        } while (RfsdAskAgain(Protected, &Try));
+        if (RfsdIsMemoryShort(Protected)) {
+            Status = Protected;
+            __leave;
+        }
+
 		Status = RfsdInitializeVcb(IrpContext, Vcb, RfsdSb, TargetDeviceObject, 
                     VolumeDeviceObject, IoStackLocation->Parameters.MountVolume.Vpb);
 
         if (NT_SUCCESS(Status))  {
-            if (RfsdIsMediaWriteProtected(IrpContext, TargetDeviceObject)) {
+            if (Protected == STATUS_MEDIA_WRITE_PROTECTED) {
                 SetFlag(Vcb->Flags, VCB_WRITE_PROTECTED);
             } else {
                 ClearFlag(Vcb->Flags, VCB_WRITE_PROTECTED);
@@ -940,6 +952,8 @@ RfsdVerifyVolume (IN PRFSD_IRP_CONTEXT IrpContext)
     ULONG                   ChangeCount = 0;
     ULONG                   dwReturn;
     BOOLEAN                 Same;
+    NTSTATUS                Protected, Answer;
+    ULONG                   Try = 0;
 
     PAGED_CODE();
 
@@ -989,26 +1003,40 @@ RfsdVerifyVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         }
 
         dwReturn = sizeof(ULONG);
-        Status = RfsdDiskIoControl(
+        Status = RfsdAskDisk(
                 Vcb->TargetDeviceObject,
                 IOCTL_DISK_CHECK_VERIFY,
-                NULL,
-                0,
                 &ChangeCount,
                 &dwReturn );
+        do {
+            Protected = RfsdIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject);
+        } while (RfsdAskAgain(Protected, &Try));
 
         Irp = IrpContext->Irp;
 
         IoStackLocation = IoGetCurrentIrpStackLocation(Irp);
         
-        rfsd_sb = RfsdLoadSuper(Vcb, TRUE);
+        do {
+            rfsd_sb = RfsdLoadSuper(Vcb, TRUE, &Answer);
+        } while (RfsdAskAgain(Answer, &Try));
+
+        // Not known: Windows will ask again, and nothing that waits to be written is given up
+        if (RfsdIsMemoryShort(Status) || RfsdIsMemoryShort(Protected) || RfsdIsMemoryShort(Answer)) {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            __leave;
+        }
 
         // Another ReiserFS volume is not this one: this number is drawn when it is formatted.  A copy of this one
         // has the same: what we write must find the disk as we left it.
         Same = rfsd_sb != NULL && rfsd_sb->s_journal.jp_journal_magic == Vcb->SuperBlock->s_journal.jp_journal_magic;
 #if RFSD_JOURNAL_WRITE
         if (Same && Vcb->JournalReady) {
-            Same = RfsdIsSameDisk(Vcb);
+            Answer = RfsdIsSameDisk(Vcb);
+            if (RfsdIsMemoryShort(Answer)) {
+                Status = Answer;
+                __leave;
+            }
+            Same = NT_SUCCESS(Answer);
             if (Same && NT_SUCCESS(Status)) {
                 Vcb->ChangeCount = ChangeCount;
             }
@@ -1020,7 +1048,7 @@ RfsdVerifyVolume (IN PRFSD_IRP_CONTEXT IrpContext)
         if (Same) {
             ClearFlag(Vcb->TargetDeviceObject->Flags, DO_VERIFY_VOLUME);
 
-            if (RfsdIsMediaWriteProtected(IrpContext, Vcb->TargetDeviceObject)) {
+            if (Protected == STATUS_MEDIA_WRITE_PROTECTED) {
                 SetFlag(Vcb->Flags, VCB_WRITE_PROTECTED);
             } else {
                 ClearFlag(Vcb->Flags, VCB_WRITE_PROTECTED);

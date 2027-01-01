@@ -940,6 +940,7 @@ RfsdSuspendWriting (IN PRFSD_VCB Vcb, IN BOOLEAN ForGood)
 
         // A program can still be writing: once its file is flushed, nothing more may wait
         Vcb->NoAhead = TRUE;
+        Vcb->Unwritten = FALSE;
         RfsdFlushFiles(Vcb, FALSE);
 
         InterlockedOr((LONG *) &Vcb->Flags, VCB_READ_ONLY);
