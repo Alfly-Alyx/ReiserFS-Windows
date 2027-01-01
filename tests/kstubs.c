@@ -251,7 +251,8 @@ int k_mount(void)
 {
     static int Ready = 0;
     if (!Ready++) { RfsdInitializeTrims(); }
-    TestVcb.JournalReady = FALSE;
+    TestVcb.JournalReady = TestVcb.GroupFailed = FALSE;
+    TestVcb.ChangeCount = (ULONG) MediaCount;
     TestVcb.TrimWorker = FALSE;
     TestVcb.ShrinkTo = TestVcb.ShrinkLost = 0;
     memset(&Resize, 0, sizeof(Resize));
