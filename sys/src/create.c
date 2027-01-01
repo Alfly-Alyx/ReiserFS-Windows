@@ -503,6 +503,20 @@ RfsdCreateFile(PRFSD_IRP_CONTEXT IrpContext, PRFSD_VCB Vcb)
 
         if (IrpSp->FileObject->RelatedFileObject) {
             ParentFcb = (PRFSD_FCB)(IrpSp->FileObject->RelatedFileObject->FsContext);
+
+            // A name is looked for in a directory only, and from there
+            if (!ParentFcb || ParentFcb->Identifier.Type != RFSDFCB ||
+                (FileName.Length > 0 && (!IsFlagOn(ParentFcb->RfsdMcb->FileAttr, FILE_ATTRIBUTE_DIRECTORY) ||
+                                         IsFlagOn(ParentFcb->RfsdMcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT)))) {
+                ParentFcb = NULL;
+                Status = STATUS_OBJECT_PATH_NOT_FOUND;
+                __leave;
+            }
+            if (FileName.Length > 0 && FileName.Buffer[0] == L'\\') {
+                ParentFcb = NULL;
+                Status = STATUS_INVALID_PARAMETER;
+                __leave;
+            }
         }
 
         if ((FileName.Length > sizeof(WCHAR)) &&
@@ -1287,7 +1301,10 @@ RfsdCreate (IN PRFSD_IRP_CONTEXT IrpContext)
     
     IrpSp = IoGetCurrentIrpStackLocation(Irp);
 
-    Xcb = (PRFSD_FCBVCB) (IrpSp->FileObject->FsContext);
+    // The volume, opened again from a handle of it, is the only object that is relative to it
+    if (IrpSp->FileObject->RelatedFileObject && IrpSp->FileObject->FileName.Length == 0) {
+        Xcb = (PRFSD_FCBVCB) (IrpSp->FileObject->RelatedFileObject->FsContext);
+    }
     
     if (DeviceObject == RfsdGlobal->DeviceObject) {
         RfsdPrint((DBG_INFO, "RfsdCreate: Create on main device object.\n"));
