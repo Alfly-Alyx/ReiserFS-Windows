@@ -631,7 +631,8 @@ typedef struct _RFSD_VCB {
     BOOLEAN                     GroupFailed;            // The disk refused them: nothing more is written
     BOOLEAN                     DataWritten;            // Contents of files since the last flush of the disk
     BOOLEAN                     CommitSent;             // The disk may still have the last commit block in its cache
-    BOOLEAN                     FreedSent;              // The same, and that commit frees blocks
+    BOOLEAN                     FreedSent;              // The same, and that commit frees blocks, or cuts a file inside one
+    BOOLEAN                     GroupCut;               // The group makes a file end inside a block that had more of it
     BOOLEAN                     MayGather;              // The contents being written may wait for the commit
     BOOLEAN                     KeepHoles;              // The next write leaves a block of zeros out where the file has none
     PUCHAR                      Gather;                 // Small contents that wait, one block after another
@@ -766,6 +767,7 @@ typedef struct _RFSD_FCB {
     LONGLONG                        AheadSafe;      // Up to there, every block that will be needed exists
     ULONG                           AheadTime;      // When a program last wrote: the disk hears of it later
     LONGLONG                        DiskSize;       // Size of the file on the disk
+    LONGLONG                        CacheEnd;       // What the cache may still have after AllocationSize, see RfsdPurgeCache
     LONG                            PagesLost;      // Status of a refused page that Windows may have forgotten: for the next flush
 
 #if DBG
@@ -1805,6 +1807,9 @@ RfsdFastIoCheckIfPossible (
               OUT PIO_STATUS_BLOCK    IoStatus,
               IN PDEVICE_OBJECT       DeviceObject );
 
+FAST_IO_PREPARE_MDL_WRITE RfsdFastIoPrepareMdlWrite;
+FAST_IO_MDL_WRITE_COMPLETE RfsdFastIoMdlWriteComplete;
+
 #ifdef _PREFAST_
 FAST_IO_READ RfsdFastIoRead;
 #endif // _PREFAST_
@@ -2017,6 +2022,12 @@ NTSTATUS
 RfsdPurgeVolume (IN PRFSD_VCB Vcb,
          IN BOOLEAN  FlushBeforePurge);
 
+BOOLEAN
+RfsdPurgeRange (IN PSECTION_OBJECT_POINTERS Section, IN LONGLONG From, IN LONGLONG End);
+
+BOOLEAN
+RfsdPurgeCache (IN PRFSD_FCB Fcb);
+
 __drv_mustHoldCriticalRegion
 NTSTATUS
 RfsdPurgeFile (IN PRFSD_FCB Fcb,
@@ -2155,6 +2166,7 @@ typedef struct _RFSD_TRANSACTION {
     PRFSD_VCB                   Vcb;
     ULONG                       Count;
     ULONG                       Released;
+    BOOLEAN                     Cut;                    // See GroupCut
     PRFSD_TRANSACTION_BLOCK     Entry;
     PRFSD_TRANSACTION_MEMORY    Memory;
 } RFSD_TRANSACTION, *PRFSD_TRANSACTION;

@@ -877,7 +877,7 @@ Openit:
                         Fcb->DiskSize = (LONGLONG) Inode->i_size;
                         if (!IsFlagOn(RfsdMcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT) &&
                             Fcb->Header.FileSize.QuadPart != (LONGLONG) Inode->i_size) {
-                            CcPurgeCacheSection(&Fcb->SectionObject, NULL, 0, FALSE);
+                            RfsdPurgeCache(Fcb);
                             Fcb->Header.FileSize.QuadPart = Inode->i_size;
                             Fcb->Header.AllocationSize.QuadPart =
                                 CEILING_ALIGNED(Fcb->Header.FileSize.QuadPart, (ULONGLONG)Vcb->BlockSize);
@@ -960,10 +960,7 @@ Openit:
                                     ClearFlag(Fcb->Flags, FCB_FILE_MODIFIED);
                                 }
 
-                                CcPurgeCacheSection(&Fcb->SectionObject,
-                                                     NULL,
-                                                     0,
-                                                     FALSE );
+                                RfsdPurgeCache(Fcb);
                             }
                         }
                     }

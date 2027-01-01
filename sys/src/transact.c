@@ -740,6 +740,7 @@ RfsdEmptyGroup (IN PRFSD_VCB Vcb)
         }
     }
     Vcb->GroupReleased = 0;
+    Vcb->GroupCut = FALSE;
 }
 
 static FAST_MUTEX TrimMutex;            // See RfsdTrimGroup
@@ -1424,7 +1425,7 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb, IN BOOLEAN Wait)
         }
         if (Late || !(Wait || (Vcb->TrimFreed && Vcb->GroupReleased > 0))) {
             Vcb->CommitSent = TRUE;
-            Vcb->FreedSent = Vcb->GroupReleased > 0;
+            Vcb->FreedSent = Vcb->GroupReleased > 0 || Vcb->GroupCut;
         }
     }
     if (!NT_SUCCESS(Status) && !Late) {
@@ -1456,6 +1457,7 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb, IN BOOLEAN Wait)
     }
     Vcb->GroupCount = 0;
     Vcb->GroupReleased = 0;
+    Vcb->GroupCut = FALSE;
     Vcb->LoggedLength += Count + 2;
     Vcb->LoggedIdle = FALSE;
 
@@ -1574,6 +1576,8 @@ RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction)
     }
     Vcb->GroupReleased += Transaction->Released;
     Transaction->Released = 0;
+    Vcb->GroupCut |= Transaction->Cut;
+    Transaction->Cut = FALSE;
 
     if (Vcb->GroupReleased > 0 && Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + Vcb->ShrinkLost + RFSD_FEW_BLOCKS) {
         Status = RfsdCommitGroup(Vcb, TRUE);

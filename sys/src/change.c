@@ -334,6 +334,9 @@ RfsdSetSizes (IN PRFSD_FCB Fcb, IN LONGLONG Size)
 {
     PAGED_CODE();
 
+    if (Size < Fcb->Header.FileSize.QuadPart) {
+        Fcb->CacheEnd = max(Fcb->CacheEnd, Fcb->Header.AllocationSize.QuadPart);
+    }
     Fcb->Header.FileSize.QuadPart = Size;
     Fcb->Header.AllocationSize.QuadPart = CEILING_ALIGNED(Size, (ULONGLONG) Fcb->Vcb->BlockSize);
 }
@@ -1471,7 +1474,7 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
                 Status = IoStatus.Status;
                 __leave;
             }
-            Purged = CcPurgeCacheSection(&Fcb->SectionObject, Range ? &First : NULL, (ULONG) Range, FALSE);
+            Purged = Range ? RfsdPurgeRange(&Fcb->SectionObject, First.QuadPart, First.QuadPart + Range) : RfsdPurgeCache(Fcb);
         }
 
         ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
@@ -1508,8 +1511,10 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
                 }
 
                 // Pages that a program has mapped cannot be dropped: change them too
-                if ((!Purged || !CcPurgeCacheSection(&Fcb->SectionObject, Range ? &First : NULL, (ULONG) Range, FALSE)) &&
-                    Written > 0) {
+                if (Purged) {
+                    Purged = Range ? RfsdPurgeRange(&Fcb->SectionObject, First.QuadPart, First.QuadPart + Range) : RfsdPurgeCache(Fcb);
+                }
+                if (!Purged && Written > 0) {
                     if (!FileObject->PrivateCacheMap) {
                         CcInitializeCacheMap(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize, FALSE,
                                              &RfsdGlobal->CacheManagerCallbacks, Fcb);
@@ -1651,7 +1656,7 @@ RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size, 
 
             // The page with the end of the file: what followed it must read as zeros
             First.QuadPart = min(Size, OldSize) & ~((LONGLONG) PAGE_SIZE - 1);
-            if (!ForSection && !CcPurgeCacheSection(&Fcb->SectionObject, &First, 0, FALSE) && NT_SUCCESS(Status)) {
+            if (!ForSection && !RfsdPurgeRange(&Fcb->SectionObject, First.QuadPart, max(OldSize, Fcb->CacheEnd)) && NT_SUCCESS(Status)) {
                 if (!FileObject->PrivateCacheMap) {
                     CcInitializeCacheMap(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize, FALSE,
                                          &RfsdGlobal->CacheManagerCallbacks, Fcb);
@@ -1711,7 +1716,7 @@ Again:
         Other->ReferenceCount++;
         ExAcquireResourceExclusiveLite(&Other->MainResource, TRUE);
         RfsdFlushContents(Other);
-        Purged = CcPurgeCacheSection(&Other->SectionObject, NULL, 0, FALSE);
+        Purged = RfsdPurgeCache(Other);
         ExReleaseResourceLite(&Other->MainResource);
         Other->ReferenceCount--;
 
@@ -1882,7 +1887,7 @@ RfsdFindReplaced (
         Fcb->ReferenceCount++;
         ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
         RfsdFlushContents(Fcb);
-        CcPurgeCacheSection(&Fcb->SectionObject, NULL, 0, FALSE);
+        RfsdPurgeCache(Fcb);
         ExReleaseResourceLite(&Fcb->MainResource);
         Fcb->ReferenceCount--;
     }

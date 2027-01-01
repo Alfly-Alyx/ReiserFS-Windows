@@ -1420,6 +1420,7 @@ RfsdPurgeVolume (IN PRFSD_VCB Vcb,
     LIST_ENTRY      FcbList;
     PLIST_ENTRY     ListEntry;
     PFCB_LIST_ENTRY FcbListEntry;
+    ULONG           Tries = 0;
 
     PAGED_CODE();
 
@@ -1479,6 +1480,17 @@ RfsdPurgeVolume (IN PRFSD_VCB Vcb,
 
                 RfsdPurgeFile(Fcb, FlushBeforePurge);
 
+                // Windows can hold a page of a closed file for a moment.  A little time for the whole volume, no more:
+                // a file that stays in the cache keeps its Fcb, and the Vcb
+                while (Fcb->CacheEnd > 0 && !Fcb->OpenHandleCount && Fcb->SectionObject.DataSectionObject && Tries < 100) {
+                    LARGE_INTEGER Delay;
+
+                    Delay.QuadPart = -10 * 10000;       // 10 ms
+                    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+                    Tries++;
+                    RfsdPurgeCache(Fcb);
+                }
+
                 if (!Fcb->OpenHandleCount && Fcb->ReferenceCount == 1) {
                     RemoveEntryList(&Fcb->Next);
                     RfsdFreeFcb(Fcb);
@@ -1506,7 +1518,7 @@ RfsdPurgeVolume (IN PRFSD_VCB Vcb,
         }
     
         if (Vcb->SectionObject.DataSectionObject) {
-            CcPurgeCacheSection(&Vcb->SectionObject, NULL, 0, FALSE);
+            RfsdPurgeRange(&Vcb->SectionObject, 0, Vcb->Header.AllocationSize.QuadPart);
         }
 
         Vcb->ReferenceCount--;
@@ -1561,7 +1573,7 @@ RfsdPurgeFile ( IN PRFSD_FCB Fcb,
         RfsdPrint((DBG_INFO, "RfsdPurgeFile: CcPurgeCacheSection on %s.\n",
                              Fcb->AnsiFileName.Buffer));
 
-        CcPurgeCacheSection(&Fcb->SectionObject, NULL, 0, FALSE);
+        RfsdPurgeCache(Fcb);
     }
 
     return STATUS_SUCCESS;
