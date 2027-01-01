@@ -37,12 +37,23 @@ public static class Coupe {
     }
     if (sur) lock (surs) surs.Add(i);
   }
-  public static void Demarre(string d, bool toutSur) { tout = toutSur; Finis = 0; Erreur = ""; surs.Clear(); partis.Clear(); documents.Clear();
-    fil = new Thread(() => { try { for (int i = 0; i < 1000000; i++) { Un(d, i); Finis = i + 1; if (i >= 700) lock (surs) { surs.Remove(i - 700); partis.Remove(i - 700); } if (i >= 700) File.Delete(d + "a" + (i - 700)); } } catch (Exception e) { Erreur = e.Message; } }); fil.Start(); }
+  // Un fichier plein de 5A est raccourci, puis rallonge plus loin qu'avant, par sa taille ou par des 3C : rien de ce qui etait
+  // apres la coupe ne doit revenir. Sa taille dit ou il en etait.
+  static void Bornes(int i, out int plein, out int court, out int grand) { var r = new Random(i + 5); plein = 3000 + r.Next(200000); court = r.Next(3) == 0 ? r.Next(plein / 4096 + 1) * 4096 : r.Next(plein); grand = plein + 1 + r.Next(100000); }
+  public static int Coupes; static Thread fil2;
+  static void Raccourcit(string d) { for (int i = 0; i < 1000000; i++) { int p, c, g; Bornes(i, out p, out c, out g); var v = new byte[p]; var n = new byte[g - c]; for (int k = 0; k < p; k++) v[k] = 0x5A; for (int k = 0; k < n.Length; k++) n[k] = 0x3C;
+      using (var f = new FileStream(d + "r" + i, FileMode.Create, FileAccess.Write, FileShare.Read, 1)) { f.Write(v, 0, p); if (i % 4 != 0) f.Flush(true); f.SetLength(c); if (i % 2 == 0) { f.SetLength(g); if (i % 3 == 0) { f.Position = c + n.Length / 2; f.Write(n, 0, n.Length / 3); } } else { f.Position = c; f.Write(n, 0, n.Length); } }
+      Coupes = i + 1; if (i >= 200) File.Delete(d + "r" + (i - 200)); } }
+  static string Retrouve(string d, out string compte) { int avant = 0, courts = 0, longs = 0; compte = ""; foreach (var nom in Directory.GetFiles(d, "r*")) { int i = int.Parse(Path.GetFileName(nom).Substring(1)), p, c, g; Bornes(i, out p, out c, out g); var x = File.ReadAllBytes(nom);
+      if (x.Length > g) return nom + " trop long"; bool apres = x.Length > p || x.Length < p && i % 4 != 0; if (x.Length == p) avant++; else if (x.Length <= c) courts++; else longs++;
+      for (int k = 0; k < x.Length; k++) { byte o = x[k]; if (o == 0) continue; if (k < c ? o != 0x5A : o == 0x5A ? apres : o != 0x3C) return nom + " : octet " + k + " = " + o.ToString("x") + ", taille " + x.Length + ", plein " + p + ", coupe a " + c + ", rallonge a " + g; } }
+    compte = " ; raccourcis puis rallonges : " + avant + " avant la coupe, " + courts + " courts, " + longs + " rallonges"; return ""; }
+  public static void Demarre(string d, bool toutSur) { Coupes = 0; fil2 = new Thread(() => { try { Raccourcit(d); } catch (Exception e) { Erreur = e.Message; } }); tout = toutSur; Finis = 0; Erreur = ""; surs.Clear(); partis.Clear(); documents.Clear();
+    fil = new Thread(() => { try { for (int i = 0; i < 1000000; i++) { Un(d, i); Finis = i + 1; if (i >= 700) lock (surs) { surs.Remove(i - 700); partis.Remove(i - 700); } if (i >= 700) File.Delete(d + "a" + (i - 700)); } } catch (Exception e) { Erreur = e.Message; } }); fil.Start(); fil2.Start(); }
   static HashSet<int> surs0, partis0; static int documents0;
   // Ce qui est deja promis maintenant : une image du disque prise ensuite doit le contenir
   public static void Fige() { lock (surs) { surs0 = new HashSet<int>(surs); partis0 = new HashSet<int>(partis); documents0 = documents.Count; } }
-  public static bool Arrete() { return fil.Join(60000); }
+  public static bool Arrete() { return fil.Join(60000) && fil2.Join(60000); }
   static bool Egal(byte[] a, byte[] b) { if (a.Length != b.Length) return false; for (int k = 0; k < a.Length; k++) if (a[k] != b[k]) return false; return true; }
   // "" si tout ce qui devait etre sur le disque y est, et si rien d'ancien ne se voit
   public static string Relit(string d, bool image, out string compte) { var surs = image ? surs0 : Coupe.surs; var partis = image ? partis0 : Coupe.partis; int promis = image ? documents0 : documents.Count;
@@ -56,7 +67,7 @@ public static class Coupe {
     foreach (int i in partis) if (File.Exists(d + "s" + i) || File.Exists(d + "t" + i)) return "l'ancien nom de " + i + " est revenu";
     if (File.Exists(d + "document")) { var x = File.ReadAllBytes(d + "document"); int v = documents.FindLastIndex(i => Egal(x, Attendu(i))); if (v < 0) return "le document enregistre n'est aucune de ses versions"; if (tout && v < promis - 2) return "le document est une vieille version"; compte = "document : version " + (v + 1) + " sur " + documents.Count + " ; "; }
     else if (promis > 300 || tout && promis > 1) return "le document manque";
-    compte += entiers + " entiers, " + courts + " plus courts, " + zeros + " finis par des zeros, " + absents + " absents"; return ""; }
+    string aussi, faute = Retrouve(d, out aussi); compte += entiers + " entiers, " + courts + " plus courts, " + zeros + " finis par des zeros, " + absents + " absents" + aussi; return faute; }
   // Remplit le disque par le cache ; rend ce que le programme croit avoir ecrit
   public static long Plein(string n) { long t = 0; var b = Contenu(5); try { using (var f = new FileStream(n, FileMode.Create, FileAccess.Write, FileShare.None, 1)) for (; ; ) { f.Write(b, 0, b.Length); t += b.Length; } } catch (IOException e) { Erreur = e.Message; } return t; }
   public static string RelitPlein(string n, long t) { var b = Contenu(5); var x = new byte[b.Length]; using (var f = File.OpenRead(n)) { if (f.Length < t) return f.Length + " octets, attendu " + t; for (long p = 0; p < t; p += b.Length) { int k = 0, j; while (k < x.Length && (j = f.Read(x, k, x.Length - k)) > 0) k += j; if (!Egal(x, b)) return "different vers " + p; } } return ""; }
@@ -126,7 +137,7 @@ foreach ($mode in 'interne', 'USB') {
         Fsck $d "$mode, coupure $n"
         $r = Rattache $d; $k = ''
         $c = try { [Coupe]::Relit("${r}c$n\", $false, [ref]$k) } catch { "$_" }
-        Verifie "$mode, coupure $n apres $ms ms, $([Coupe]::Finis) fichiers" ($c -eq '' -and [Coupe]::Finis -gt 0) $c; Note "         $k"
+        Verifie "$mode, coupure $n apres $ms ms, $([Coupe]::Finis) fichiers, $([Coupe]::Coupes) raccourcis" ($c -eq '' -and [Coupe]::Finis -gt 0 -and [Coupe]::Coupes -gt 0) $c; Note "         $k"
         $c = Pareil "${r}hasard\" $m; Verifie "$mode, coupure $n : les autres fichiers" ($c -eq '') $c
         $null = Lance 'cmd.exe' @('/c', "rd /s /q ${r}c$n")
     }
