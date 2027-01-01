@@ -17,9 +17,13 @@ public static class Reste {
   // Un dossier, un dossier et un fichier a supprimer a la fermeture, trois fichiers ouverts de trois facons, et un fichier projete
   public static void Ouvre(string r) { foreach (var q in new[] { "ouvert", "parti", "ouvert\\sous" }) Directory.CreateDirectory(r + q);
     foreach (var q in new[] { "efface", "cache", "direct", "projete", "lie" }) File.WriteAllBytes(r + q, new byte[1000000]);
-    dossier = Ouvre(r + "ouvert", 3, 0); parti = Ouvre(r + "parti", 3, 0x04000000); effface = Ouvre(r + "efface", 3, 0x04000000); cache = Ouvre(r + "cache", 3, 0); direct = Ouvre(r + "direct", 3, 0x20000000); lie = Ouvre(r + "lie", 3, 0);
-    carte = MemoryMappedFile.CreateFromFile(new FileStream(r + "projete", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete), null, 0, MemoryMappedFileAccess.ReadWrite, null, HandleInheritability.None, false); vue = carte.CreateViewAccessor(); vue.Write(0, (byte)1); }
+    dossier = CreateFileW(r + "ouvert", 0xC0000000, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);      // sans DELETE, qui empecherait de renommer dedans, comme avec NTFS
+    parti = Ouvre(r + "parti", 3, 0x04000000); effface = Ouvre(r + "efface", 3, 0x04000000); cache = Ouvre(r + "cache", 3, 0); direct = Ouvre(r + "direct", 3, 0x20000000); lie = Ouvre(r + "lie", 3, 0);
+    carte = MemoryMappedFile.CreateFromFile(new FileStream(r + "projete", FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete), null, 0, MemoryMappedFileAccess.ReadWrite, null, HandleInheritability.None, false); vue = carte.CreateViewAccessor(); vue.Write(0, (byte)1); int t = 0; for (int i = 0; i < 1000000; i += 4096) t += vue.ReadByte(i); }
   static string Dit(bool b) { return b ? "0" : Marshal.GetLastWin32Error().ToString(); }
+  // Une page deja relue peut etre absente : la memoire projetee echoue alors, et c'est juste
+  [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions, System.Security.SecurityCritical]
+  static string Projete() { int i = 0; try { for (; i < 1000000; i += 4096) vue.Write(i, (byte)9); vue.Flush(); return "0"; } catch (Exception e) { return e.GetType().Name + " a la page " + i / 4096; } }
   // Chaque chemin d'ecriture, par les identifiants deja ouverts. Rend les codes d'erreur ; 0 : accepte
   public static string Ecrit(string r) { int n; var b = new byte[65536]; for (int i = 0; i < b.Length; i++) b[i] = (byte)(i * 7 + 1); string s = "";
     var d = new byte[40]; BitConverter.GetBytes(DateTime.UtcNow.AddDays(-3).ToFileTimeUtc()).CopyTo(d, 16); BitConverter.GetBytes(0x10).CopyTo(d, 32);
@@ -27,7 +31,7 @@ public static class Reste {
     var ea = new byte[16]; ea[5] = 2; ea[6] = 2; ea[8] = 65; ea[9] = 66; ea[11] = 1; ea[12] = 2; s += ", attribut etendu du dossier " + NtSetEaFile(dossier, new IntPtr[2], ea, 13).ToString("x");
     s += ", cache " + Dit(WriteFile(cache, b, b.Length, out n, IntPtr.Zero)) + ", vidage " + Dit(FlushFileBuffers(cache));
     IntPtr p = VirtualAlloc(IntPtr.Zero, (IntPtr)65536, 0x3000, 4); Marshal.Copy(b, 0, p, 65536); s += ", direct " + Dit(Direct(direct, p, 65536, out n, IntPtr.Zero));
-    try { for (int i = 0; i < 1000000; i += 4096) vue.Write(i, (byte)9); vue.Flush(); s += ", projete 0"; } catch (Exception e) { s += ", projete " + e.Message.Trim(); }
+    s += ", projete " + Projete();
     var nom = System.Text.Encoding.Unicode.GetBytes(r + "ouvert\\renomme"); var l = new byte[24 + nom.Length]; BitConverter.GetBytes(nom.Length).CopyTo(l, 16); nom.CopyTo(l, 20); s += ", renommer " + Dit(SetFileInformationByHandle(lie, 3, l, l.Length));
     var j = new byte[24]; BitConverter.GetBytes(0xA0000003u).CopyTo(j, 0); BitConverter.GetBytes((ushort)16).CopyTo(j, 4); s += ", fin " + Dit(SetFileInformationByHandle(cache, 6, BitConverter.GetBytes(500000L), 8)); return s; }
   public static string Ferme() { string s = ""; try { vue.Dispose(); } catch (Exception e) { s = e.Message; } carte.Dispose(); foreach (var h in new[] { dossier, parti, effface, cache, direct, lie }) h.Dispose(); return s; }

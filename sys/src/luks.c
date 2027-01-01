@@ -52,6 +52,7 @@ extern PRFSD_GLOBAL RfsdGlobal;
 #define LUKS_THREADS    4
 #define LUKS_BUFFER     (256 * 1024)
 #define LUKS_SECTOR     512                 // What LUKS counts in
+#define LUKS_MEDIA_DELAY    2500000         // A quarter of a second: nobody changes a card faster
 
 typedef struct _LUKS_ENTRY *PLUKS_ENTRY;
 
@@ -70,6 +71,7 @@ typedef struct _LUKS_WORKER {
     PUCHAR              Buffer;
     PMDL                Mdl;
     PIRP                Irp;
+    ULONG               Count;              // What the reader of cards answers
     BCRYPT_KEY_HANDLE   Cipher;
     BCRYPT_KEY_HANDLE   Essiv;
 } LUKS_WORKER, *PLUKS_WORKER;
@@ -91,6 +93,11 @@ typedef struct _LUKS_ENTRY {
     PDEVICE_OBJECT      Lower;              // Its device
     ULONGLONG           Length;             // Of the decrypted volume, in bytes
     PVOID               Notification;       // Plug and play: the disk goes away
+    BOOLEAN             Removable;          // A card, that can be changed without plug and play
+    BOOLEAN             MediaKnown;
+    ULONG               MediaCount;         // How many times the reader had seen its card change
+    LONG                Changed;            // It did since: nothing more is read nor written until it is unlocked again
+    LONGLONG            MediaAsked;
 
     IO_REMOVE_LOCK      Guard;              // One count for each request in progress
     LONG                Closing;            // Set once, by the only call of RfsdLuksShut that does the work
@@ -263,6 +270,51 @@ RfsdLuksDone (PDEVICE_OBJECT DeviceObject, PIRP Irp, PVOID Context)
     return STATUS_MORE_PROCESSING_REQUIRED;         // The thread owns the request
 }
 
+/*
+ * Encrypted data must not go to the card that took the place of this one.  Windows would only say so to the
+ * file system of the encrypted volume, and there is none.
+ */
+static NTSTATUS
+RfsdLuksAskMedia (IN PLUKS_WORKER Worker)
+{
+    PLUKS_ENTRY         Entry = Worker->Entry;
+    LONGLONG            Now = (LONGLONG) KeQueryInterruptTime();
+    PIO_STACK_LOCATION  Next;
+    KEVENT              Event;
+    PIRP                Irp = Worker->Irp;
+
+    if (ReadNoFence(&Entry->Changed)) {
+        return STATUS_NO_SUCH_DEVICE;
+    }
+    if (!Entry->Removable || Now - ReadNoFence64(&Entry->MediaAsked) < LUKS_MEDIA_DELAY) {
+        return STATUS_SUCCESS;
+    }
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    IoReuseIrp(Irp, STATUS_NOT_SUPPORTED);
+    Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+    Irp->AssociatedIrp.SystemBuffer = &Worker->Count;
+    Next = IoGetNextIrpStackLocation(Irp);
+    Next->MajorFunction = IRP_MJ_DEVICE_CONTROL;
+    Next->FileObject = Entry->Disk->File;
+    Next->Flags = SL_OVERRIDE_VERIFY_VOLUME;
+    Next->Parameters.DeviceIoControl.IoControlCode = IOCTL_DISK_CHECK_VERIFY;
+    Next->Parameters.DeviceIoControl.OutputBufferLength = sizeof(ULONG);
+    IoSetCompletionRoutine(Irp, RfsdLuksDone, &Event, TRUE, TRUE, TRUE);
+    (VOID) IoCallDriver(Entry->Lower, Irp);
+    KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+    Irp->AssociatedIrp.SystemBuffer = NULL;
+
+    if (!NT_SUCCESS(Irp->IoStatus.Status)) {
+        return Irp->IoStatus.Status;
+    }
+    if (Irp->IoStatus.Information >= sizeof(ULONG) && Entry->MediaKnown && Worker->Count != Entry->MediaCount) {
+        InterlockedExchange(&Entry->Changed, TRUE);
+        return STATUS_NO_SUCH_DEVICE;
+    }
+    WriteNoFence64(&Entry->MediaAsked, Now);
+    return STATUS_SUCCESS;
+}
+
 /* Position: in the encrypted volume.  The request and the memory of the thread are used again. */
 static NTSTATUS
 RfsdLuksDisk (IN PLUKS_WORKER Worker, IN UCHAR Function, IN ULONGLONG Position, IN ULONG Length, IN UCHAR Flags)
@@ -270,7 +322,11 @@ RfsdLuksDisk (IN PLUKS_WORKER Worker, IN UCHAR Function, IN ULONGLONG Position, 
     PIO_STACK_LOCATION  Next;
     KEVENT              Event;
     PIRP                Irp = Worker->Irp;
+    NTSTATUS            Status = RfsdLuksAskMedia(Worker);
 
+    if (!NT_SUCCESS(Status)) {
+        return Status;
+    }
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
 
     IoReuseIrp(Irp, STATUS_NOT_SUPPORTED);
@@ -289,6 +345,7 @@ RfsdLuksDisk (IN PLUKS_WORKER Worker, IN UCHAR Function, IN ULONGLONG Position, 
     if (Function == IRP_MJ_WRITE) {
         // The encrypted volume is open here without sharing: nobody else writes there
         Next->Flags |= SL_FORCE_DIRECT_WRITE;
+        Next->Flags &= ~SL_OVERRIDE_VERIFY_VOLUME;  // Another card must refuse it
         Next->Parameters.Write.Length = Length;
         Next->Parameters.Write.ByteOffset.QuadPart = (LONGLONG) Position;
     } else if (Function == IRP_MJ_READ) {
@@ -301,6 +358,10 @@ RfsdLuksDisk (IN PLUKS_WORKER Worker, IN UCHAR Function, IN ULONGLONG Position, 
     KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
 
     Irp->MdlAddress = NULL;                         // Ours, not to be freed with the request
+    if (Irp->IoStatus.Status == STATUS_VERIFY_REQUIRED) {
+        InterlockedExchange(&Worker->Entry->Changed, TRUE);
+        return STATUS_NO_SUCH_DEVICE;
+    }
     if (NT_SUCCESS(Irp->IoStatus.Status) && Function != IRP_MJ_FLUSH_BUFFERS && Irp->IoStatus.Information != Length) {
         return STATUS_IO_DEVICE_ERROR;
     }
@@ -561,7 +622,7 @@ RfsdLuksIoctl (IN PLUKS_ENTRY Entry, IN ULONG Code, IN PVOID Buffer, IN ULONG In
         case IOCTL_DISK_CHECK_VERIFY:
         case IOCTL_STORAGE_CHECK_VERIFY:
         case IOCTL_STORAGE_CHECK_VERIFY2:
-            return STATUS_SUCCESS;
+            return Entry->Changed ? STATUS_NO_SUCH_DEVICE : STATUS_SUCCESS;
 
         case IOCTL_DISK_IS_WRITABLE:
             return Entry->ReadOnly ? STATUS_MEDIA_WRITE_PROTECTED :
@@ -1147,7 +1208,13 @@ RfsdLuksOpenLower (IN PLUKS_ENTRY Entry)
     if (Entry->Lower->DeviceType != FILE_DEVICE_DISK || Entry->Lower->DriverObject == RfsdGlobal->DriverObject) {
         return STATUS_UNRECOGNIZED_VOLUME;              // A volume in a volume would only use up the stack
     }
+    Entry->Removable = BooleanFlagOn(Entry->Lower->Characteristics, FILE_REMOVABLE_MEDIA);
     Entry->Lower = IoGetAttachedDevice(Entry->Lower);
+    if (Entry->Removable) {
+        Size = sizeof(Entry->MediaCount);
+        Entry->MediaKnown = NT_SUCCESS(RfsdDiskIoControl(Entry->Lower, IOCTL_DISK_CHECK_VERIFY, NULL, 0, &Entry->MediaCount, &Size)) &&
+                            Size == sizeof(Entry->MediaCount);
+    }
 
     if (Entry->InLvm) {
         Start.QuadPart = (LONGLONG) Entry->Extent[0].Start;     // The LUKS header is at the start of the logical volume
