@@ -2226,9 +2226,9 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
             // Only the last part: the I/O manager has opened the directory
             Name.Length = Name.MaximumLength = (USHORT) Rename->FileNameLength;
             Name.Buffer = Rename->FileName;
-            if (S_ISDIR(Fcb->Inode->i_mode) && Name.Length > sizeof(WCHAR) &&
+            if (Name.Length > sizeof(WCHAR) &&
                 Name.Buffer[Name.Length / sizeof(WCHAR) - 1] == L'\\') {
-                Name.Length -= sizeof(WCHAR);               // "name\", as NTFS
+                Name.Length -= sizeof(WCHAR);               // "name\", as NTFS, even for a file
             }
             for (Needed = Name.Length / sizeof(WCHAR); Needed > 0 && Name.Buffer[Needed - 1] != L'\\'; Needed--);
             Name.Buffer += Needed;
@@ -2565,6 +2565,15 @@ RfsdResize (IN PRFSD_VCB Vcb, IN OUT PRFSD_OPTIMIZE Optimize, IN PFILE_OBJECT Fi
     Blocks = min((ULONGLONG) Length.Length.QuadPart / Vcb->BlockSize, 0xFFFFFFFF);
     if (Blocks % (Vcb->BlockSize * 8) == 1) {
         Blocks--;                                                   // Its bitmap would be alone
+    }
+    // mkreiserfs and reiserfsck, here and under Linux, count a disk in steps of 64 KiB: a volume that goes
+    // further than what they count is refused by them
+    Size = 0x10000 / Vcb->BlockSize;
+    if (Blocks - Blocks % Size >= Vcb->SuperBlock->s_blocks_count) {
+        Blocks -= Blocks % Size;
+    }
+    if (Optimize->Block > Vcb->SuperBlock->s_blocks_count && Optimize->Block - Optimize->Block % Size >= Vcb->SuperBlock->s_blocks_count) {
+        Optimize->Block -= Optimize->Block % Size;
     }
     if (Optimize->Block == 0) {
         Optimize->Block = (ULONG) Blocks;
