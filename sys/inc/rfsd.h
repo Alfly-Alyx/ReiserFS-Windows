@@ -643,6 +643,8 @@ typedef struct _RFSD_VCB {
     LONGLONG                    DiskSleep;              // RfsdSleepTime when the disk was last known to be ours
     struct _RFSD_JOURNAL_HEADER *DiskHeader;            // As we left them on the disk
     PRFSD_SUPER_BLOCK           DiskSuper;
+    PVOID                       Spare[3];               // So that a commit never fails for lack of memory: see transact.c
+    struct _RFSD_RESERVE        *Reserve;               // The same, for each exchange with the disk: see blockio.c
     BOOLEAN                     SyncOnClose;            // The disk may be unplugged at any time
     BOOLEAN                     SyncAppends;    // Study: what makes a file longer is sent at once
     BOOLEAN                     NoAhead;                // Writing is about to stop: nothing more waits in the cache
@@ -1089,6 +1091,14 @@ RfsdReadDisk(
          IN BOOLEAN         bVerify  );
 
 #if RFSD_JOURNAL_WRITE
+
+NTSTATUS
+RfsdPrepareReserve(
+    IN PRFSD_VCB    Vcb );
+
+VOID
+RfsdFreeReserve(
+    IN PRFSD_VCB    Vcb );
 
 NTSTATUS
 RfsdWriteDisk(
