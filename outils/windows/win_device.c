@@ -593,8 +593,17 @@ int win_fve_areas(int fd, unsigned __int64 areas[4][2])
 	if (!files[i].target->volume)
 		return 0;
 	/* Sans disque connu dessous, comme avec VeraCrypt, ce n'est pas BitLocker. */
-	if (!DeviceIoControl(files[i].handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &disks, sizeof(disks), &got, NULL) ||
-	    !disks.e.NumberOfDiskExtents)
+	if (!DeviceIoControl(files[i].handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &disks, sizeof(disks), &got, NULL)) {
+		DWORD error = GetLastError();
+
+		if (error == ERROR_INVALID_FUNCTION || error == ERROR_NOT_SUPPORTED || error == ERROR_INVALID_PARAMETER)
+			return 0;
+		/* Une question sans reponse n'est pas un non */
+		fprintf(stderr, "Windows ne dit pas sur quel disque est ce volume (erreur %lu) : refuse, rien n'a ete ecrit.\n"
+			"Windows does not say which disk this volume is on (error %lu): refused, nothing was written.\n", error, error);
+		return -1;
+	}
+	if (!disks.e.NumberOfDiskExtents)
 		return 0;
 	sprintf(name, "\\\\.\\PhysicalDrive%lu", disks.e.Extents[0].DiskNumber);
 	part.start = disks.e.Extents[0].StartingOffset.QuadPart;

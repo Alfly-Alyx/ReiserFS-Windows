@@ -68,6 +68,7 @@ static DWORD find_partition(HANDLE volume, PARTITION *p, DWORD *kind)
     error = control(volume, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, NULL, 0, &extents, sizeof(extents));
     *kind = RESIZE_UNKNOWN;
     if (error == ERROR_MORE_DATA) return 0;                                 /* Plusieurs morceaux */
+    if (error && error != ERROR_INVALID_FUNCTION && error != ERROR_NOT_SUPPORTED && error != ERROR_INVALID_PARAMETER) return error;
     if (error || extents.NumberOfDiskExtents == 0) {
         *kind = RESIZE_NO_PARTITION;
         return 0;

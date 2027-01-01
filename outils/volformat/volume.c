@@ -144,7 +144,8 @@ DWORD VolumeAcquire(const VOLFMT_REQUEST *Request, PVOLUME Volume)
     }
 
     rc = Control(Volume->Handle, IOCTL_DISK_IS_WRITABLE, NULL, 0, NULL, 0);
-    if (rc != ERROR_WRITE_PROTECT) {
+    /* no answer, for instance without memory, is not a yes */
+    if (rc == ERROR_SUCCESS || rc == ERROR_INVALID_FUNCTION || rc == ERROR_NOT_SUPPORTED) {
         /* spanned volumes only support the old geometry request */
         rc = Control(Volume->Handle, IOCTL_DISK_GET_DRIVE_GEOMETRY, NULL, 0,
                      &Geometry, sizeof(Geometry));
