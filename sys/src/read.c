@@ -927,6 +927,9 @@ RfsdReadFile(IN PRFSD_IRP_CONTEXT IrpContext)
 
                     RfsdPrint((DBG_INFO, "RfsdReadFile: Zero read buffer: Offset=%I64xh Size=%xh ... \n",
                                ByteOffset.QuadPart, Length));
+                } else {
+                    Status = STATUS_INSUFFICIENT_RESOURCES;
+                    __leave;
                 }
 
             } else {
