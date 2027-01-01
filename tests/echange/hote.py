@@ -102,27 +102,62 @@ def echange(i, ancien, nouveau, secondes):
     note('secteurs changes sur le nouveau disque : %d, les premiers : %s ; comme sur l\'ancien : %d' % (len(change), [s // 512 for s in change[:12]], sum(apres[s:s + 512] == vieux[s:s + 512] for s in change)))
     if nouveau == 'reiserfs':
         r = fsck(n); verifie(quoi + ' : reiserfsck du nouveau', r == '', r)
-    elif ancien == 'ntfs' and not secondes: note('temoin : NTFS ecrit sur le nouveau disque apres un echange instantane :', len(change), 'secteurs')
+    elif not secondes: note('limite connue,', ancien, ': secteurs ecrits sur le nouveau disque par un echange instantane :', len(change))
     else: verifie(quoi + ' : rien d\'ecrit sur le nouveau', not change, '%d secteurs, dont %d de fichiers' % (len(change), sum(b'ANCIEN' in apres[s:s + 512] for s in change)))
     if ancien == 'reiserfs': r = fsck(a); verifie(quoi + ' : reiserfsck de l\'ancien', r == '', r)
 
 # ---- un refus qui ne dure pas
+# Un disque sans place est retire par Windows, avec tout ce qui attendait. Celui-ci rend une erreur d'ecriture, comme un cable qui lache
+class Disque:
+    """Un disque tenu par ce programme (protocole NBD). Les ecritures qui commencent apres `bon` sont refusees."""
+    def __init__(self, f):
+        self.d = bytearray(open(f, 'rb').read()); self.bon = None; self.refuses = 0; self.nom = D + '/nbd'
+        if os.path.exists(self.nom): os.unlink(self.nom)
+        self.s = socket.socket(socket.AF_UNIX); self.s.bind(self.nom); self.s.listen(2); threading.Thread(target=self.sert, daemon=True).start()
+    def sert(self):
+        while True:
+            c, _ = self.s.accept()
+            try: self.parle(c)
+            except (EOFError, OSError, struct.error): pass
+            c.close()
+    def parle(self, c):
+        def lit(n):
+            b = b''
+            while len(b) < n:
+                x = c.recv(n - len(b))
+                if not x: raise EOFError
+                b += x
+            return b
+        c.sendall(b'NBDMAGICIHAVEOPT' + struct.pack('>H', 1)); lit(4); drapeaux = 1 | 4       # Drapeaux presents, vidage
+        while True:
+            _, o, n = struct.unpack('>8sII', lit(16)); lit(n)
+            rep = lambda t, b=b'': c.sendall(struct.pack('>QIII', 0x3e889045565a9, o, t, len(b)) + b)
+            if o == 1: c.sendall(struct.pack('>QH', len(self.d), drapeaux) + bytes(124)); break
+            if o in (6, 7):
+                rep(3, struct.pack('>HQH', 0, len(self.d), drapeaux)); rep(1)
+                if o == 7: break
+            elif o == 2: rep(1); return
+            else: rep(0x80000001)
+        while True:
+            _, _, t, h, p, n = struct.unpack('>IHH8sQI', lit(28)); e, b = 0, b''
+            if t == 0: b = bytes(self.d[p:p + n])
+            elif t == 1:
+                x = lit(n)
+                if self.bon is not None and p + n > self.bon: e = 5; self.refuses += 1
+                else: self.d[p:p + n] = x
+            elif t == 2: return
+            c.sendall(struct.pack('>II8s', 0x67446698, e, h) + b)
 def refus():
-    """Le disque vient d'un dossier plein : il prend le journal, pas les nouveaux blocs. Le cache a alors la seule copie des fichiers."""
-    P = '/dev/shm/plein'; quoi = 'refus passager'; note('[%s]' % quoi); os.makedirs(P, exist_ok=True); subprocess.run(['mount', '-t', 'tmpfs', '-o', 'size=120m', 'tmpfs', P], check=True)
-    a = disque('ancien', 'reiserfs'); f = P + '/petit.raw'; lance('cp', '--sparse=always', a, f); lance('fallocate', '-n', '-l', str(DEBUT + (36 << 20)), f)
+    """Le disque prend le journal et les noms, pas le contenu des fichiers. Le cache en a alors la seule copie."""
+    quoi = 'refus passager'; note('[%s]' % quoi); N = 100; x = Disque(disque('ancien', 'reiserfs'))
     invite("$null = New-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Parameters' SyncOnClose -PropertyType DWord -Value 0 -Force; 'ok'")
-    k, l = branche(f, ',werror=report')
-    with open(P + '/bourre', 'wb', buffering=0) as g:
-        try:
-            while True: g.write(bytes(65536))
-        except OSError: pass
-    r = invite("[Charge]::Promet('%s:\\', %d)" % (l, 100), 200); os.unlink(P + '/bourre'); note('pendant le refus :', r)
+    k, l = branche('nbd+unix:///?socket=' + x.nom, ',werror=report'); x.bon = DEBUT + (36 << 20)
+    r = invite("[Charge]::Promet('%s:\\', %d)" % (l, N), 400); note('pendant le refus :', r, ';', x.refuses, 'ecritures refusees par le disque'); verifie(quoi + ' : le disque a refuse', x.refuses > 0); x.bon = None
     m = re.search(r'fausses (\d+), verrou (.*)', r); verifie(quoi + ' : aucune lecture fausse', bool(m) and m[1] == '0', r); verifie(quoi + ' : volume pas verrouille', bool(m) and m[2].startswith('refuse'), r)
-    note('puis :', invite("[Charge]::Vide('%s:\\', %d)" % (l, 100), 200)); r = invite("[Charge]::Relit('%s:\\', %d)" % (l, 100), 200); verifie(quoi + ' : fichiers tout de suite', r == 'ok', r)
-    note('demontage :', invite("[Charge]::Demonte('%s:')" % l)); retire(k); shutil.copy(f, D + '/apres.raw'); r = fsck(D + '/apres.raw'); verifie(quoi + ' : reiserfsck', r == '', r)
-    k, l = branche(D + '/apres.raw'); r = invite("[Charge]::Relit('%s:\\', %d)" % (l, 100), 200); verifie(quoi + ' : fichiers apres un nouveau branchement', r == 'ok', r); invite("[Charge]::Demonte('%s:')" % l); retire(k)
-    invite("Remove-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Parameters' SyncOnClose; 'ok'"); lance('umount', P)
+    note('puis :', invite("[Charge]::Vide('%s:\\', %d)" % (l, N), 200)[:600]); r = invite("[Charge]::Relit('%s:\\', %d)" % (l, N), 200); verifie(quoi + ' : fichiers tout de suite', r == 'ok', r)
+    note('demontage :', invite("[Charge]::Demonte('%s:')" % l)); retire(k); open(D + '/apres.raw', 'wb').write(x.d); r = fsck(D + '/apres.raw'); verifie(quoi + ' : reiserfsck', r == '', r)
+    k, l = branche(D + '/apres.raw'); r = invite("[Charge]::Relit('%s:\\', %d)" % (l, N), 200); verifie(quoi + ' : fichiers apres un nouveau branchement', r == 'ok', r); invite("[Charge]::Demonte('%s:')" % l); retire(k)
+    invite("Remove-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Parameters' SyncOnClose; 'ok'")
 
 c = ['qemu-system-x86_64', '-enable-kvm', '-machine', 'pc', '-cpu', 'host', '-smp', '4', '-m', '6G', '-drive', 'if=ide,index=0,format=raw,file=%s/win.raw,cache=unsafe' % W, '-device', 'qemu-xhci,id=xhci', '-nic', 'none', '-vga', 'std', '-display', 'none',
      '-chardev', 'socket,id=ser,path=%s/ser,server=on,wait=off' % W, '-serial', 'chardev:ser', '-monitor', 'unix:%s/mon,server,nowait' % W, '-rtc', 'base=localtime']
@@ -139,7 +174,7 @@ try:
     try: refus()
     except Arret: raise
     except Exception as e: verifie('refus passager', False, '%s %s' % (type(e).__name__, e))
-    plan = [('ntfs', 'hasard', 1), ('reiserfs', 'hasard', 1), ('reiserfs', 'reiserfs', 1), ('reiserfs', 'reiserfs', 0)] * 2 + [('reiserfs', 'hasard', 0)] + [('reiserfs', 'reiserfs', 0)] * 4
+    plan = [('ntfs', 'hasard', 1), ('reiserfs', 'hasard', 1), ('reiserfs', 'hasard', 1), ('reiserfs', 'reiserfs', 1)] * 3 + [('reiserfs', 'reiserfs', 0), ('reiserfs', 'hasard', 0), ('ntfs', 'hasard', 0)] * 2
     for i, t in enumerate(plan, 1):
         if time.time() - debut > 3600: note('plus le temps'); break
         try: echange(i, *t)

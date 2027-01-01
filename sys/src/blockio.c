@@ -704,9 +704,12 @@ RfsdAskMedia (IN PRFSD_VCB Vcb, OUT PULONG ChangeCount)
     return Status;
 }
 
-/* Another card may have taken the place of this one: nothing that is there is ours, until Windows has checked. */
-BOOLEAN
-RfsdIsMediaReplaced (IN PRFSD_VCB Vcb)
+/*
+ * Another card may have taken the place of this one: nothing that is there is ours, until Windows has checked.
+ * Any other failure: no card, and the next one can come before the request that the caller was about to send.
+ */
+NTSTATUS
+RfsdCheckMedia (IN PRFSD_VCB Vcb)
 {
     ULONG       ChangeCount;
     NTSTATUS    Status = RfsdAskMedia(Vcb, &ChangeCount);
@@ -714,7 +717,7 @@ RfsdIsMediaReplaced (IN PRFSD_VCB Vcb)
     if (Status == STATUS_VERIFY_REQUIRED) {
         Status = RfsdAskMedia(Vcb, &ChangeCount);       // The reader says it once, then answers
     }
-    return NT_SUCCESS(Status) && ChangeCount != Vcb->ChangeCount;
+    return NT_SUCCESS(Status) && ChangeCount != Vcb->ChangeCount ? STATUS_WRONG_VOLUME : Status;
 }
 
 /* Writes whole sectors, and drops them from the cache that the reads go through. */
