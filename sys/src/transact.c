@@ -1576,7 +1576,10 @@ RfsdCommitTransaction (IN OUT PRFSD_TRANSACTION Transaction)
     Transaction->Released = 0;
 
     if (Vcb->GroupReleased > 0 && Vcb->SuperBlock->s_free_blocks_count < (ULONGLONG) Vcb->GroupReleased + Vcb->ShrinkLost + RFSD_FEW_BLOCKS) {
-        return RfsdCommitGroup(Vcb, TRUE);
+        Status = RfsdCommitGroup(Vcb, TRUE);
+
+        // The change is made: without memory the group only waits, and this is not a refusal
+        return Status == STATUS_INSUFFICIENT_RESOURCES ? STATUS_SUCCESS : Status;
     }
     return STATUS_SUCCESS;
 }

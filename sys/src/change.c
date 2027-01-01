@@ -190,7 +190,7 @@ RfsdEndChange (IN PRFSD_VCB Vcb, IN NTSTATUS Status)
         if (!CommitThread) {
             NTSTATUS SyncStatus = RfsdSyncVolume(Vcb);
 
-            if (NT_SUCCESS(Status)) {
+            if (NT_SUCCESS(Status) && !RfsdIsMemoryShort(SyncStatus)) {      // Then it only waits
                 Status = SyncStatus;
             }
         } else if (!KeReadStateEvent(&CommitWake)) {
