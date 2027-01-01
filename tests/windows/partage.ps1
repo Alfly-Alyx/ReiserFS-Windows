@@ -39,6 +39,20 @@ public static class Partage {
     if (File.GetLastWriteTimeUtc(ici + "D3\\e\\C2").Year != 2011) s += "date; "; File.Copy(loin + "D3\\e\\C2", loin + "copie"); s += Relit(ici + "copie", v); File.Delete(loin + "copie"); if (File.Exists(ici + "copie")) s += "pas supprime; "; return s; }
   // Par le reseau : un dossier qui contient des fichiers est refuse, puis supprime avec eux
   public static string Supprime(string loin, string ici) { string s = ""; Directory.CreateDirectory(loin + @"vide\sous"); for (int i = 0; i < 60; i++) File.WriteAllText(loin + @"vide\sous\" + i, "z"); try { Directory.Delete(loin + @"vide\sous", false); s += "dossier plein supprime ; "; } catch (IOException) { } Directory.Delete(loin + "vide", true); if (Directory.Exists(ici + "vide")) s += "encore la ; "; return s; }
+  // 15 Mio ecrits, ferme, rouvert aussitot pour lire et changer : relu par le reseau, puis sur place, a chaque fois
+  public static string Grand(string loin, string ici) { string s = ""; for (int k = 0; k < 12 && s == ""; k++) { string n = "grand" + k % 3; var v = Octets(5000 + k, 15 << 20); int pas = new[] { 65536, 1 << 20, 15 << 20, 4096 }[k % 4];
+      using (var f = new FileStream(loin + n, FileMode.Create, FileAccess.Write, FileShare.None, 1)) for (int i = 0; i < v.Length; i += pas) f.Write(v, i, pas);
+      using (var f = new FileStream(loin + n, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, 1)) { var r = new byte[v.Length]; int i = 0, l; while (i < r.Length && (l = f.Read(r, i, Math.Min(r.Length - i, 1 << 20))) > 0) i += l; string p = i == r.Length ? Pareil(v, r) : "lu " + i; if (p != "") s += "tour " + k + ", rouvert : " + p + " ; "; f.Position = 7000001; f.Write(v, 0, 900000); Array.Copy(v, 0, v, 7000001, 900000); }
+      foreach (var d in new[] { loin, ici }) { string p = Relit(d + n, v); if (p != "") s += "tour " + k + " : " + p + " ; "; } } return s; }
+  // Ecrire sans cache dans un fichier que le cache vient de garder, ferme : Windows lache alors l'ancien objet au milieu de
+  // l'ecriture. Pendant ce temps, d'autres creent et suppriment des dossiers. Personne ne doit rester fige
+  public static string Lache(string ici) { string s = ""; int tours = 0, autres = 0; bool fin = false; var v = new object(); var fils = new Thread[8]; for (int i = 0; i < 8; i++) { int g = i; fils[i] = new Thread(() => { try { IntPtr p = VirtualAlloc(IntPtr.Zero, (IntPtr)65536, 0x3000, 4); for (int k = 0; !fin; k++) {
+        if (g >= 4) { string q = ici + "u" + g + "_" + k % 20; Directory.CreateDirectory(q); Directory.Delete(q); Interlocked.Increment(ref autres); continue; }
+        string n = ici + "l" + g + "_" + k % 5; var b = Octets(g * 1000 + k, 65536 * (1 + k % 3)); File.WriteAllBytes(n, b); int f; var o = new NativeOverlapped(); Marshal.Copy(b, 100, p, 65536); Array.Copy(b, 100, b, 0, 65536);
+        using (var h = CreateFileW(n, 0xC0000000, 3, IntPtr.Zero, 3, 0x20000000, IntPtr.Zero)) if (h.IsInvalid || !WriteFile(h, p, 65536, out f, ref o)) throw new Exception("erreur " + Marshal.GetLastWin32Error());
+        string e = Relit(n, b); if (e != "") throw new Exception(e); Interlocked.Increment(ref tours); } } catch (Exception x) { lock (v) s += x.Message + " ; "; } }); fils[i].IsBackground = true; fils[i].Start(); }
+    Thread.Sleep(30000); fin = true; int figes = 0; foreach (var f in fils) if (!f.Join(figes == 0 ? 60000 : 100)) figes++; Dit = tours + " ecritures, " + autres + " dossiers"; return s + (figes > 0 ? figes + " programmes figes" : ""); }
+  public static string Dit = "";
   // Quatre programmes, chacun son fichier, et un cinquieme ecrit sur place en meme temps
   public static string Ensemble(string loin, string ici) { string s = ""; var v = new object(); var fils = new Thread[5]; for (int i = 0; i < 5; i++) { int g = i; fils[i] = new Thread(() => { string e = ""; try { for (int k = 0; k < 12 && e == ""; k++) { var b = Octets(g * 100 + k, 1 + (k * 7919 + g) % 9 * 300000); string n = "e" + g + "_" + k % 3; File.WriteAllBytes((g == 4 ? ici : loin) + n, b); e = Relit((g == 4 ? loin : ici) + n, b); } } catch (Exception x) { e = x.Message; } lock (v) s += e; }); fils[i].Start(); }
     foreach (var f in fils) if (!f.Join(120000)) return s + " fige"; return s; }
@@ -78,13 +92,14 @@ foreach ($s in 'NTFS', 'ReiserFS') {
     if ($s -eq 'ReiserFS') { $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Attend }
     Note "[partage] $s : $([Vol]::Systeme($r))"
     $c = try { [Relatif]::Essaie($r) } catch { "$($_.Exception.InnerException)" }; Verifie "$s : ouvrir depuis un objet deja ouvert" ($c -eq '') $c; Note "         $([Relatif]::Dit)"
+    $c = [Partage]::Lache($r); Verifie "$s : ecrire sans cache ce que le cache gardait, pendant que d'autres creent" ($c -eq '') "$c, $([Partage]::Dit)"; Note "         $([Partage]::Dit)"
     # La racine du volume, puis un dossier : deux partages a la fois
     $null = New-Item -ItemType Directory "${r}dossier partage"
     foreach ($ou in @("rfsd$s", $r, $r, 'racine'), @("rfsd$s dossier", "${r}dossier partage", "${r}dossier partage\", 'dossier')) {
         $nom, $chemin, $ici, $quoi = $ou; $l = "\\localhost\$nom\"
         Essaie "$s partage, $quoi : ouvrir le partage" { $null = New-SmbShare -Name $nom -Path $chemin -FullAccess 'Everyone' -ErrorAction Stop; if (-not (Test-Path $l)) { throw 'pas de dossier' } }
         $c = [Partage]::Racine($l); Verifie "$s partage, $quoi : s'ouvre et se liste" ($c -eq '') $c
-        foreach ($q in 'Ecrit', 'Change', 'Ensemble', 'Listes', 'Supprime') { $c = try { [Partage]::$q($l, $ici) } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_ })" }; Verifie "$s partage, $quoi : $q" ($c -eq '') $c }
+        foreach ($q in 'Ecrit', 'Change', 'Ensemble', 'Listes', 'Supprime', 'Grand') { $c = try { [Partage]::$q($l, $ici) } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_ })" }; Verifie "$s partage, $quoi : $q" ($c -eq '') $c }
     }
     Note "         $([Partage]::Retient($r))"; $null = Remove-SmbShare "rfsd$s", "rfsd$s dossier" -Force
     Dismount-DiskImage $f | Out-Null; Start-Sleep 1; $null = Mount-DiskImage $f; Start-Sleep 3
