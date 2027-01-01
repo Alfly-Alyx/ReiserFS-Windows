@@ -8,7 +8,7 @@ Windows file system driver for ReiserFS v3 partitions. Version 0.28, in preparat
 - `integration/0.28`: 0.27b plus the prepared fixes and tests. It builds for x64 and passes its read, write and repair tests on Windows Server 2022.
 - The original 2005 code by Mark W Piper is not in this repository: https://sourceforge.net/projects/rfsd/
 - Before installing: [remaining bugs and known limits](docs/bugs-et-limites.md).
-- Plans: [roadmap](docs/feuille-de-route.md), [prepared pull requests](docs/propositions-pr), [useful Ext4Fsd fixes](docs/correctifs-ext4fsd.md), [64-bit assessment of the 2005 code](docs/etat-des-lieux-64-bits.md)
+- Plans: [roadmap](docs/feuille-de-route.md), [useful Ext4Fsd fixes](docs/correctifs-ext4fsd.md), [64-bit assessment of the 2005 code](docs/etat-des-lieux-64-bits.md)
 - Old SourceForge tickets: [docs/issues-sourceforge](docs/issues-sourceforge)
 
 To build: open `sys/rfsd.sln` with Visual Studio 2022 and the WDK, platform x64.

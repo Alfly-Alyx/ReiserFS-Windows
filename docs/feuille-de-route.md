@@ -30,9 +30,9 @@ Written on 27 December 2026. Base: rfsd 0.27b by Bo Brantén (24 June 2024). The
 | `fix/noms` | Wrong accents, invalid names, `Makefile` mistaken for `makefile` | Tests and Windows Server 2022 |
 | `fix/taille-partition-gpt` | Approximate partition size on GPT disks | Build only |
 
-`integration/0.28` holds them all, with writing and link creation: every test passes and the x64 build gives no warning. The pull request texts are in [propositions-pr](propositions-pr).
+`integration/0.28` holds them all, with writing and link creation: every test passes and the x64 build gives no warning.
 
-Bo Brantén has no public repository for rfsd, only archives on his site. Pull requests can therefore be opened in this repository, and the fixes offered to him by e-mail.
+Bo Brantén has no public repository for rfsd, only archives on his site. The fixes can therefore only be offered to him by e-mail, as patches taken from `integration/0.28`.
 
 ## Requested features
 

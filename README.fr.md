@@ -8,7 +8,7 @@ Pilote de système de fichiers Windows pour les partitions ReiserFS v3. La versi
 - `integration/0.28` : la 0.27b avec les corrections et les tests préparés. Elle compile en x64 et passe ses essais de lecture, d'écriture et de réparation sous Windows Server 2022.
 - Le code d'origine de 2005, de Mark W Piper, n'est pas dans ce dépôt : https://sourceforge.net/projects/rfsd/
 - Avant d'installer : [bugs restants et limites connues](docs/bugs-et-limites.fr.md).
-- Suite : [feuille de route](docs/feuille-de-route.fr.md), [PR préparées](docs/propositions-pr), [correctifs d'Ext4Fsd utiles](docs/correctifs-ext4fsd.fr.md), [état des lieux 64 bits du code de 2005](docs/etat-des-lieux-64-bits.fr.md)
+- Suite : [feuille de route](docs/feuille-de-route.fr.md), [correctifs d'Ext4Fsd utiles](docs/correctifs-ext4fsd.fr.md), [état des lieux 64 bits du code de 2005](docs/etat-des-lieux-64-bits.fr.md)
 - Anciens tickets SourceForge : [docs/issues-sourceforge](docs/issues-sourceforge)
 
 Pour compiler : ouvrir `sys/rfsd.sln` avec Visual Studio 2022 et le WDK, plateforme x64.

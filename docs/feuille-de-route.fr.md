@@ -30,9 +30,9 @@
 | `fix/noms` | Accents faux, noms invalides, `Makefile` confondu avec `makefile` | Tests et Windows Server 2022 |
 | `fix/taille-partition-gpt` | Taille de partition approximative sur les disques GPT | Compilation seulement |
 
-`integration/0.28` les réunit toutes, avec l'écriture et la création de liens : tous les tests passent, compilation x64 sans avertissement. Les textes des PR sont dans [propositions-pr](propositions-pr).
+`integration/0.28` les réunit toutes, avec l'écriture et la création de liens : tous les tests passent, compilation x64 sans avertissement.
 
-Bo Brantén n'a pas de dépôt public pour rfsd, seulement des archives sur son site. Les PR peuvent donc être ouvertes dans ce dépôt, et les correctifs lui être proposés par e-mail.
+Bo Brantén n'a pas de dépôt public pour rfsd, seulement des archives sur son site. Les correctifs ne peuvent donc lui être proposés que par e-mail, sous forme de fichiers tirés d'`integration/0.28`.
 
 ## Fonctions demandées
 
