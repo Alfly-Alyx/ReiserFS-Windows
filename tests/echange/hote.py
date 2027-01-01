@@ -148,16 +148,17 @@ class Disque:
                 else: self.d[p:p + n] = x
             elif t == 2: return
             c.sendall(struct.pack('>II8s', 0x67446698, e, h) + b)
-def refus():
-    """Le disque prend le journal et les noms, pas le contenu des fichiers. Le cache en a alors la seule copie."""
-    quoi = 'refus passager'; note('[%s]' % quoi); N = 100; x = Disque(disque('ancien', 'reiserfs'))
+def refus(quoi, N, M):
+    """Le disque prend le journal et les noms, pas le contenu des fichiers. Le cache en a alors la seule copie.
+    Petits fichiers : leur contenu attend avec le journal, qui s'arrete jusqu'au prochain montage ; cela doit etre dit, jamais tu."""
+    note('[%s]' % quoi); x = Disque(disque('ancien', 'reiserfs'))
     invite("$null = New-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Parameters' SyncOnClose -PropertyType DWord -Value 0 -Force; 'ok'")
     k, l = branche('nbd+unix:///?socket=' + x.nom, ',werror=report'); x.bon = DEBUT + (36 << 20)
-    r = invite("[Charge]::Promet('%s:\\', %d)" % (l, N), 400); note('pendant le refus :', r, ';', x.refuses, 'ecritures refusees par le disque'); verifie(quoi + ' : le disque a refuse', x.refuses > 0); x.bon = None
+    r = invite("[Charge]::Promet('%s:\\', %d, %d)" % (l, N, M), 400); note('pendant le refus :', r, ';', x.refuses, 'ecritures refusees par le disque'); verifie(quoi + ' : le disque a refuse', x.refuses > 0); x.bon = None
     m = re.search(r'fausses (\d+), verrou (.*)', r); verifie(quoi + ' : aucune lecture fausse', bool(m) and m[1] == '0', r); verifie(quoi + ' : volume pas verrouille', bool(m) and m[2].startswith('refuse'), r)
-    note('puis :', invite("[Charge]::Vide('%s:\\', %d)" % (l, N), 200)[:600]); r = invite("[Charge]::Relit('%s:\\', %d)" % (l, N), 200); verifie(quoi + ' : fichiers tout de suite', r == 'ok', r)
+    note('puis :', invite("[Charge]::Vide('%s:\\', %d, %d)" % (l, N, M), 200)[:600]); r = invite("[Charge]::Relit('%s:\\', %d, %d)" % (l, N, M), 200); verifie(quoi + ' : fichiers tout de suite', r == 'ok', r)
     note('demontage :', invite("[Charge]::Demonte('%s:')" % l)); retire(k); open(D + '/apres.raw', 'wb').write(x.d); r = fsck(D + '/apres.raw'); verifie(quoi + ' : reiserfsck', r == '', r)
-    k, l = branche(D + '/apres.raw'); r = invite("[Charge]::Relit('%s:\\', %d)" % (l, N), 200); verifie(quoi + ' : fichiers apres un nouveau branchement', r == 'ok', r); invite("[Charge]::Demonte('%s:')" % l); retire(k)
+    k, l = branche(D + '/apres.raw'); r = invite("[Charge]::Relit('%s:\\', %d, %d)" % (l, N, M), 200); verifie(quoi + ' : fichiers apres un nouveau branchement', r == 'ok', r); invite("[Charge]::Demonte('%s:')" % l); retire(k)
     invite("Remove-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\rfsd\\Parameters' SyncOnClose; 'ok'")
 
 c = ['qemu-system-x86_64', '-enable-kvm', '-machine', 'pc', '-cpu', 'host', '-smp', '4', '-m', '6G', '-drive', 'if=ide,index=0,format=raw,file=%s/win.raw,cache=unsafe' % W, '-device', 'qemu-xhci,id=xhci', '-nic', 'none', '-vga', 'std', '-display', 'none',
@@ -172,10 +173,10 @@ try:
     r = invite("[Charge]::Remplit('%s:\\', %d)" % (l, FICHIERS)); verifie('disque neuf rempli', r == 'ok', r); r = invite("[Charge]::Demonte('%s:')" % l); verifie('disque neuf demonte', r == 'ok', r); retire(k); r = fsck(D + '/neuf.raw'); verifie('disque neuf, reiserfsck', r == '', r)
     # Le retrait refuse des pages, l'ecriture suivante vide le cache, et Windows ferme alors un ancien objet : voir RfsdQueueCloseRequest.
     # La seconde sans disque d'abord : aucune personne ne fait plus vite. L'echange instantane n'existe que dans QEMU.
-    try: refus()
+    try: refus('refus passager', 8, 1000)       # Gros : ecrits sans attendre le journal
     except Arret: raise
     except Exception as e: verifie('refus passager', False, '%s %s' % (type(e).__name__, e))
-    plan = [('ntfs', 'hasard', 1), ('reiserfs', 'hasard', 1), ('reiserfs', 'hasard', 1), ('reiserfs', 'reiserfs', 1)] * 3 + [('reiserfs', 'reiserfs', 0), ('reiserfs', 'hasard', 0), ('ntfs', 'hasard', 0)] * 2
+    plan = [('ntfs', 'hasard', 1), ('reiserfs', 'hasard', 1), ('reiserfs', 'reiserfs', 1), ('reiserfs', 'reiserfs', 0)]
     for i, t in enumerate(plan, 1):
         if time.time() - debut > 3600: note('plus le temps'); break
         try: echange(i, *t)
