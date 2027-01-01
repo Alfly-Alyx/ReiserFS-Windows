@@ -57,6 +57,7 @@ RfsdMediaEjectControlCompletion (
 #pragma alloc_text(PAGE, RfsdReadDisk)
 #pragma alloc_text(PAGE, RfsdDiskIoControl)
 #pragma alloc_text(PAGE, RfsdAskAgain)
+#pragma alloc_text(PAGE, RfsdTryPagesAgain)
 #pragma alloc_text(PAGE, RfsdAskDisk)
 #if RFSD_JOURNAL_WRITE
 #pragma alloc_text(PAGE, RfsdWriteDisk)
@@ -854,6 +855,25 @@ RfsdAskAgain (IN NTSTATUS Status, IN OUT PULONG Try)
         return FALSE;
     }
     Delay.QuadPart = -50 * 1000 * 10;
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    return TRUE;
+}
+
+/*
+ * The same for what Windows does not ask twice: pages that its cache writes, a file that closes.  It can
+ * forget a page that was refused, although the program was told that it is written.  Five seconds at most.
+ */
+BOOLEAN
+RfsdTryPagesAgain (IN NTSTATUS Status, IN OUT PULONG Try)
+{
+    LARGE_INTEGER Delay;
+
+    PAGED_CODE();
+
+    if (!RfsdIsMemoryShort(Status) || ++*Try > RFSD_PAGE_TRIES) {
+        return FALSE;
+    }
+    Delay.QuadPart = -10 * 1000 * 10;
     KeDelayExecutionThread(KernelMode, FALSE, &Delay);
     return TRUE;
 }

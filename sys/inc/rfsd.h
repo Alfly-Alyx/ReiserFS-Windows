@@ -773,6 +773,7 @@ typedef struct _RFSD_FCB {
     LONGLONG                        AheadSafe;      // Up to there, every block that will be needed exists
     ULONG                           AheadTime;      // When a program last wrote: the disk hears of it later
     LONGLONG                        DiskSize;       // Size of the file on the disk
+    LONG                            PagesLost;      // Status of a refused page that Windows may have forgotten: for the next flush
 
 #if DBG
     // The Ansi Filename for debugging
@@ -1128,6 +1129,11 @@ RfsdFlushDisk(IN PRFSD_VCB Vcb);
 
 BOOLEAN
 RfsdAskAgain (IN NTSTATUS Status, IN OUT PULONG Try);
+
+#define RFSD_PAGE_TRIES 500
+
+BOOLEAN
+RfsdTryPagesAgain (IN NTSTATUS Status, IN OUT PULONG Try);
 
 NTSTATUS
 RfsdAskDisk (
