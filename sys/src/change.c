@@ -91,6 +91,7 @@ static VOID RfsdCatchUp(IN PRFSD_FCB Fcb, IN LONGLONG Offset, IN LONGLONG End);
 static VOID RfsdMakeRoom(IN PRFSD_VCB Vcb, IN ULONG Blocks);
 static VOID RfsdSetSizeAhead(IN PRFSD_FCB Fcb, IN LONGLONG Size);
 static NTSTATUS RfsdWriteAhead(IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN PLARGE_INTEGER Offset, IN ULONG Length, IN PVOID Buffer);
+static VOID RfsdZeroOldEnd(IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG OldSize, IN LONGLONG Next);
 static VOID RfsdForgetMcb(IN PRFSD_VCB Vcb, IN PRFSD_MCB Mcb);
 static BOOLEAN RfsdIsBelow(IN PRFSD_MCB Mcb, IN PRFSD_MCB Top);
 static VOID RfsdNotifyName(IN PRFSD_VCB Vcb, IN PRFSD_MCB Directory, IN PUNICODE_STRING Name, IN ULONG Filter, IN ULONG Action);
@@ -171,6 +172,7 @@ static NTSTATUS RfsdLinkTarget(IN PRFSD_MCB Directory, IN PUNICODE_STRING Path, 
 #pragma alloc_text(PAGE, RfsdAbandonWriting)
 #pragma alloc_text(PAGE, RfsdResumeWriting)
 #pragma alloc_text(PAGE, RfsdWriteFile)
+#pragma alloc_text(PAGE, RfsdZeroOldEnd)
 #pragma alloc_text(PAGE, RfsdChangeSize)
 #pragma alloc_text(PAGE, RfsdNewObject)
 #pragma alloc_text(PAGE, RfsdCheckOtherNames)
@@ -1557,6 +1559,9 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
                         CcInitializeCacheMap(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize, FALSE,
                                              &RfsdGlobal->CacheManagerCallbacks, Fcb);
                     }
+                    if (Offset.QuadPart > OldSize) {
+                        RfsdZeroOldEnd(Fcb, FileObject, OldSize, Offset.QuadPart);
+                    }
                     CcCopyWrite(FileObject, &Offset, Written, TRUE, Buffer);
                 }
             } __except (FsRtlIsNtstatusExpected(GetExceptionCode()) ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
@@ -1613,9 +1618,36 @@ RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext)
     return Status;
 }
 
-/* The caller holds Fcb->MainResource. */
+/*
+ * The cache could not give back the page that holds the old end of the file.  What it has after that end was never
+ * part of the file, and now it is: it must read as zeros, as on the disk.  The caller holds Fcb->MainResource
+ * exclusively, catches exceptions, and has told the cache the new size.
+ */
+static VOID
+RfsdZeroOldEnd (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG OldSize, IN LONGLONG Next)
+{
+    static const UCHAR  Zeros[PAGE_SIZE];
+    LARGE_INTEGER       From;
+    ULONG               Count;
+    IO_STATUS_BLOCK     IoStatus;
+
+    PAGED_CODE();
+
+    From.QuadPart = OldSize;
+    Count = (ULONG) min(Next - OldSize, (PAGE_SIZE - OldSize % PAGE_SIZE) % PAGE_SIZE);
+    if (Count > 0) {
+        CcCopyWrite(FileObject, &From, Count, TRUE, (PVOID) Zeros);
+        CcFlushCache(&Fcb->SectionObject, &From, Count, &IoStatus);     // If it fails, the page still waits
+    }
+}
+
+/*
+ * The caller holds Fcb->MainResource.  ForSection: Windows makes the file longer while it creates a section on
+ * it, in this thread.  DataSectionObject may already be there, but unfinished: a cache made now would wait for
+ * it, that is for us, for ever.  Without a cache there is nothing to tell either.
+ */
 NTSTATUS
-RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size)
+RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size, IN BOOLEAN ForSection)
 {
     PRFSD_VCB       Vcb = Fcb->Vcb;
     LONGLONG        OldSize = Fcb->Header.FileSize.QuadPart;
@@ -1637,7 +1669,8 @@ RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size)
         return STATUS_USER_MAPPED_FILE;
     }
 
-    if (Fcb->SectionObject.DataSectionObject) {
+    if (Fcb->SectionObject.DataSectionObject &&
+        (!ForSection || Fcb->SectionObject.SharedCacheMap || IsFlagOn(Fcb->Flags, FCB_AHEAD))) {
         Status = RfsdFlushFile(Fcb);
         if (!NT_SUCCESS(Status)) {
             return Status;
@@ -1656,7 +1689,7 @@ RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size)
     SetFlag(FileObject->Flags, FO_FILE_MODIFIED | FO_FILE_SIZE_CHANGED);
     SetFlag(Fcb->Flags, FCB_FILE_MODIFIED);
 
-    if (Fcb->SectionObject.DataSectionObject) {
+    if (Fcb->SectionObject.DataSectionObject && (!ForSection || Fcb->SectionObject.SharedCacheMap)) {
         __try {
             if (!Fcb->SectionObject.SharedCacheMap) {
                 CcInitializeCacheMap(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize, FALSE,
@@ -1667,7 +1700,13 @@ RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size)
 
             // The page with the end of the file: what followed it must read as zeros
             First.QuadPart = min(Size, OldSize) & ~((LONGLONG) PAGE_SIZE - 1);
-            CcPurgeCacheSection(&Fcb->SectionObject, &First, 0, FALSE);
+            if (!CcPurgeCacheSection(&Fcb->SectionObject, &First, 0, FALSE) && NT_SUCCESS(Status) && Size > OldSize) {
+                if (!FileObject->PrivateCacheMap) {
+                    CcInitializeCacheMap(FileObject, (PCC_FILE_SIZES) &Fcb->Header.AllocationSize, FALSE,
+                                         &RfsdGlobal->CacheManagerCallbacks, Fcb);
+                }
+                RfsdZeroOldEnd(Fcb, FileObject, OldSize, Size);
+            }
 
             if (Initialized) {
                 CcUninitializeCacheMap(FileObject, NULL, NULL);
@@ -2321,7 +2360,7 @@ RfsdChangeInformation (IN PRFSD_IRP_CONTEXT IrpContext)
             } else if (Class == FileAllocationInformation && Size >= Fcb->Header.FileSize.QuadPart) {
                 Status = STATUS_SUCCESS;                // Blocks are not reserved
             } else {
-                Status = RfsdChangeSize(Fcb, FileObject, Size);
+                Status = RfsdChangeSize(Fcb, FileObject, Size, BooleanFlagOn(IrpContext->Irp->Flags, IRP_PAGING_IO));
                 Filter = FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE;
             }
             break;

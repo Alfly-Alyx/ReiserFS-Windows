@@ -1089,7 +1089,7 @@ Openit:
                     }
 
                     ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
-                    Status = RfsdChangeSize(Fcb, IrpSp->FileObject, 0);
+                    Status = RfsdChangeSize(Fcb, IrpSp->FileObject, 0, FALSE);
                     ExReleaseResourceLite(&Fcb->MainResource);
 
                     if (!NT_SUCCESS(Status)) {

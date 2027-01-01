@@ -2638,7 +2638,7 @@ NTSTATUS
 RfsdWriteFile (IN PRFSD_IRP_CONTEXT IrpContext);
 
 NTSTATUS
-RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size);
+RfsdChangeSize (IN PRFSD_FCB Fcb, IN PFILE_OBJECT FileObject, IN LONGLONG Size, IN BOOLEAN ForSection);
 
 NTSTATUS
 RfsdNewObject (
