@@ -318,6 +318,13 @@ RfsdFlush (IN PRFSD_IRP_CONTEXT IrpContext)
             }
         }
 
+#if RFSD_JOURNAL_WRITE
+        // While this waited for the lock, the disk may have gone with what had to be written
+        if (NT_SUCCESS(Status) && IsFlagOn(Vcb->Flags, VCB_READ_ONLY) && (Vcb->GroupFailed || Vcb->Unwritten)) {
+            Status = STATUS_IO_DEVICE_ERROR;
+        }
+#endif
+
     } __finally {
 
         if (MainResourceAcquired) {
