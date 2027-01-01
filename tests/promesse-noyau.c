@@ -17,7 +17,7 @@ typedef struct { RFSD_FCB Fcb; RFSD_MCB Mcb; RFSD_INODE Inode; FILE_OBJECT File;
 static SLOT Slot[SLOTS];
 static NTSTATUS Last;
 unsigned long Lost = 0, Promises = 0;      /* blocs refuses a l'ecrivain differe ; ecritures acceptees d'avance */
-int Forgets = 0;                           /* 1 : et le vidage dit alors que tout va bien */
+int Forgets = 0;                           /* 1 : et le vidage dit alors que tout va bien ; 2 : Windows garde la page et la redemandera */
 static SLOT *of_section(PSECTION_OBJECT_POINTERS S) { return CONTAINING_RECORD(S, SLOT, Fcb.SectionObject); }
 static SLOT *of_file(PFILE_OBJECT F) { return CONTAINING_RECORD(F, SLOT, File); }
 
@@ -74,7 +74,7 @@ static NTSTATUS flush_some(SLOT *s, ULONG Most)
     for (p = 0; p < Pages && Most; p++) if (s->Dirty[p]) {
         for (n = 1; n < 256 && p + n < Pages && s->Dirty[p + n]; n++) ;
         One = write_irp(s, p * PAGE_SIZE, s->Data + p * PAGE_SIZE, n * PAGE_SIZE, TRUE);
-        memset(s->Dirty + p, 0, n);                         /* Refusee ou non, Windows peut oublier la page */
+        if (NT_SUCCESS(One) || Forgets != 2) memset(s->Dirty + p, 0, n);    /* Refusee ou non, Windows peut oublier la page */
         if (!NT_SUCCESS(One)) { Lost += n; if (!Forgets) Status = One; }
         p += n - 1; Most--;
     }
@@ -118,6 +118,8 @@ unsigned long p_size(int i) { return Slot[i].Fcb.Header.FileSize.LowPart; }
 int  p_ahead(int i) { return Slot[i].Used && IsFlagOn(Slot[i].Fcb.Flags, FCB_AHEAD) != 0; }
 long p_flush(int i) { return RfsdFlushFile(&Slot[i].Fcb); }
 void p_lazy(int i) { if (Slot[i].Used && Slot[i].Data) flush_some(&Slot[i], 1); }
+/* Windows avait oublie les pages refusees : il les relit, puis un programme les change de nouveau */
+void p_reread(int i) { SLOT *s = &Slot[i]; RfsdNotePagesRead(&s->Fcb, 0, s->Room); memset(s->Dirty, 1, (s->Fcb.Header.FileSize.LowPart + PAGE_SIZE - 1) / PAGE_SIZE); }
 void p_close(int i) { SLOT *s = &Slot[i]; RemoveEntryList(&s->Fcb.Next); if (s->Data) { host_free(s->Data); host_free(s->Dirty); } s->Used = FALSE; }
 void p_room(void) { RfsdMakeRoom(k_vcb(), 0); }       /* avant un nouveau nom ou un changement de nom */
 unsigned long p_promised(void) { return k_vcb()->AheadBlocks; }

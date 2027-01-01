@@ -13,7 +13,7 @@ function Marque($m) {
 # Apres un plantage, la machine redemarre et cette tache envoie le code de l'arret
 $jeton = $env:GH_TOKEN
 if ($env:ETAPE -eq 'memoire') { $Ecriture = $true }       # l'etape n'est pas dans la liste du workflow
-if ($env:ETAPE -in 'plein', 'bitlocker', 'luks', 'vitesse', 'coupe', 'refus', 'taille', 'memoire', 'autres', 'arrachage') { $Total = 780 }
+if ($env:ETAPE -in 'plein', 'bitlocker', 'luks', 'vitesse', 'coupe', 'refus', 'taille', 'memoire', 'autres', 'arrachage', 'ecriture', 'abime') { $Total = 780 }
 if ($jeton) {
     $jeton | Set-Content "$t\jeton.txt"
     Copy-Item "$PSScriptRoot\apres-arret.ps1" $t

@@ -896,17 +896,24 @@ RfsdReadFile(IN PRFSD_IRP_CONTEXT IrpContext)
         } else {
 			// Attempt access without the cache...
 
-            if ((ByteOffset.QuadPart + (LONGLONG)Length) > Fcb->Header.AllocationSize.QuadPart) {
+            // A program gets the bytes of the file and no more, as with the cache.  Windows reads its pages whole
+            LONGLONG End = PagingIo ? Fcb->Header.AllocationSize.QuadPart : Fcb->Header.FileSize.QuadPart;
 
-                if (ByteOffset.QuadPart >= Fcb->Header.AllocationSize.QuadPart) {
+#if RFSD_JOURNAL_WRITE
+            if (PagingIo) {
+                RfsdNotePagesRead(Fcb, ByteOffset.QuadPart, ByteOffset.QuadPart + Length);
+            }
+#endif
+            if ((ByteOffset.QuadPart + (LONGLONG)Length) > End) {
+
+                if (ByteOffset.QuadPart >= End) {
                     Irp->IoStatus.Information = 0;
                     Status = STATUS_END_OF_FILE;
-                    DbgBreak();
                     __leave;
                 }
 
                 Length =
-                     (ULONG)(Fcb->Header.AllocationSize.QuadPart- ByteOffset.QuadPart);
+                     (ULONG)(End - ByteOffset.QuadPart);
             }
 
             ReturnedLength = Length;

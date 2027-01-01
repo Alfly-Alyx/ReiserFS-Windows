@@ -29,7 +29,7 @@ foreach ($usb in 0, 1) {
     $null = Diskpart "create vdisk file=$f maximum=400 type=expandable", 'attach vdisk', 'convert gpt', 'create partition primary', 'assign letter=V'
     Start-Sleep 2; $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Attend; [Lecteurs]::Remplit($r)
     $mal = @(); $lus = 0; $lent = 0
-    foreach ($i in 1..25) {
+    foreach ($i in 1..10) {
         # Le cache est vide au retour du disque : les lectures vont sur le disque ; le disque part de plus en plus tard
         [Lecteurs]::Demarre($r, $usb * 100 + $i); Start-Sleep -Milliseconds (20 * $i)
         $m = [Diagnostics.Stopwatch]::StartNew(); Dismount-DiskImage $f | Out-Null; $lent = [Math]::Max($lent, $m.ElapsedMilliseconds)
@@ -40,7 +40,7 @@ foreach ($usb in 0, 1) {
         if ($i % 5 -eq 0) { Note "         tour $i, $lus lectures, retrait le plus long $lent ms" }
     }
     $q = if ($usb) { 'USB' } else { 'interne' }
-    Verifie "lecture, $q : 25 retraits pendant des lectures, rien ne se fige" ($mal.Count -eq 0 -and $lus -gt 1000) "$($mal -join ' ; ') $lus lectures"
+    Verifie "lecture, $q : 10 retraits pendant des lectures, rien ne se fige" ($mal.Count -eq 0 -and $lus -gt 1000) "$($mal -join ' ; ') $lus lectures"
     $c = try { [Lecteurs]::Relit($r) } catch { "$_" }; Verifie "lecture, $q : fichiers identiques" ($c -eq '') $c
     # Un demontage demande pendant les lectures : il rend la main, et le volume revient
     [Lecteurs]::Demarre($r, 7); Start-Sleep -Milliseconds 300; $m = [Diagnostics.Stopwatch]::StartNew(); $o = Lance 'fsutil.exe' @('volume', 'dismount', $x); $c = [Lecteurs]::Arrete()

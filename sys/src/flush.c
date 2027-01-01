@@ -20,6 +20,7 @@ extern PRFSD_GLOBAL RfsdGlobal;
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, RfsdFlushFile)
+#pragma alloc_text(PAGE, RfsdFlushFileAnd)
 #pragma alloc_text(PAGE, RfsdFlushInList)
 #pragma alloc_text(PAGE, RfsdFlushFiles)
 #pragma alloc_text(PAGE, RfsdFlushVolume)
@@ -58,18 +59,13 @@ NTSTATUS
 RfsdFlushInList (IN PRFSD_VCB Vcb, IN PRFSD_FCB Fcb, IN BOOLEAN Tell, OUT PLIST_ENTRY *Next)
 {
     BOOLEAN     Used = Fcb->ReferenceCount != 0;
-    LONG        Lost;
     NTSTATUS    Status;
 
     PAGED_CODE();
 
     InterlockedIncrement((LONG *) &Fcb->ReferenceCount);
     ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
-    Lost = Fcb->PagesLost;
-    Status = RfsdFlushFile(Fcb);
-    if (!Tell && !NT_SUCCESS(Lost)) {
-        InterlockedExchange(&Fcb->PagesLost, Lost);     // Still to be told
-    }
+    Status = RfsdFlushFileAnd(Fcb, Tell);
 #if RFSD_JOURNAL_WRITE
     if (Tell && !NT_SUCCESS(Status) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
         RfsdTellLoss(Vcb, Fcb);         // Many callers have nobody to tell
@@ -157,6 +153,15 @@ RfsdFlushVolume (IN PRFSD_VCB Vcb, BOOLEAN bShutDown)
 NTSTATUS
 RfsdFlushFile (IN PRFSD_FCB Fcb)
 {
+    PAGED_CODE();
+
+    return RfsdFlushFileAnd(Fcb, TRUE);
+}
+
+/* Without Tell, the pages that were refused are still to be told by the next flush. */
+NTSTATUS
+RfsdFlushFileAnd (IN PRFSD_FCB Fcb, IN BOOLEAN Tell)
+{
     IO_STATUS_BLOCK    IoStatus;
 
     PAGED_CODE();
@@ -186,7 +191,7 @@ RfsdFlushFile (IN PRFSD_FCB Fcb)
 
 #if RFSD_JOURNAL_WRITE
     {
-        NTSTATUS Lost = InterlockedExchange(&Fcb->PagesLost, STATUS_SUCCESS);
+        NTSTATUS Lost = Tell ? RfsdTakeLoss(Fcb) : Fcb->PagesLost;
 
         // The cache may have forgotten the page, and then it says that all is well
         if (NT_SUCCESS(IoStatus.Status) && !NT_SUCCESS(Lost) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {

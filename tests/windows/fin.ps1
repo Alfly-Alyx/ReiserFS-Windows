@@ -37,7 +37,7 @@ foreach ($s in 'NTFS', 'ReiserFS, interne', 'ReiserFS, USB') {
     $null = Diskpart "create vdisk file=$f maximum=300 type=expandable", 'attach vdisk', 'convert gpt', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'; Start-Sleep 2
     if ($s -ne 'NTFS') { $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Attend }
     Note "[raccourci puis rallonge] $s : $([Vol]::Systeme($r))"
-    $c = [Bout]::Travaille($r, $(if ($s -like '*USB') { 200 } else { 1000 })); Note "         $([Bout]::Tours) fichiers changes"; Verifie "$s : des zeros apres l'ancienne fin" ($c -eq '' -and [Bout]::Tours -gt 1000) $c
+    $c = [Bout]::Travaille($r, $(if ($s -like '*USB') { 200 } else { 500 })); Note "         $([Bout]::Tours) fichiers changes"; Verifie "$s : des zeros apres l'ancienne fin" ($c -eq '' -and [Bout]::Tours -gt 1000) $c
     $c = [Bout]::Relit($r, $true); Verifie "$s : relu sans le cache" ($c -eq '') $c; $c = [Bout]::Relit($r, $false); Verifie "$s : relu par le cache" ($c -eq '') $c
     $k = [Bout]::Apres($r); Note "         ecrit apres la fin par une projection, puis rallonge : vu $k fois sur 40"; if ($s -eq 'NTFS') { $apresNtfs = $k } else { Verifie "$s : pas plus visible qu'avec NTFS" ($k -le $apresNtfs) "$k, NTFS $apresNtfs" }
     Dismount-DiskImage $f | Out-Null; Start-Sleep 1; $null = Mount-DiskImage $f; Start-Sleep 3

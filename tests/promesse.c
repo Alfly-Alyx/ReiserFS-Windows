@@ -61,7 +61,7 @@ static int sparse(unsigned long t, int mapped)
 /* La memoire manque pendant que le cache ecrit : courte, rien n'est perdu ; longue, le vidage suivant le dit, une fois */
 static int starved(unsigned long t)
 {
-    unsigned long root[2] = { 1, 2 }, key[2], i, again = 0, hit = 0, starve = 0, refused = 0; long st; char name[40];
+    unsigned long root[2] = { 1, 2 }, key[2], i, again = 0, hit = 0, starve = 0, refused = 0, asked = 0; long st; char name[40];
     sprintf(name, "faim %lu", t); if (k_create(root, name, 0, t, key) < 0) return bad("faim", 0);
     F[0].key[0] = key[0]; F[0].key[1] = key[1]; F[0].size = 0; F[0].seed = next_random(); if ((F[0].slot = p_open(key)) < 0) return bad("faim, ouvrir", 0);
     Forgets = 1;
@@ -88,6 +88,21 @@ static int starved(unsigned long t)
         MemoryFails = MemoryAsked + 1; MemoryShort = 100000000; p_lazy(F[0].slot); MemoryFails = 0;
         if (Lost) { hit++; Lost = 0; if (p_flush(F[0].slot) >= 0) return bad("PERTE CACHEE", i); if ((st = p_flush(F[0].slot)) < 0) return bad("perte dite deux fois", st); }
     }
+    /* Redemandee par Windows et ecrite : rien n'est perdu, rien n'est dit.  Oubliee, relue, recrite en partie : perdue */
+    for (i = 0; i < 40; i++) {
+        unsigned long k;
+        Forgets = i % 2 ? 1 : 2;
+        for (k = 0; k < 1 + i % 7; k++) {
+            if (!append(0, 1 + next_random() % 60000)) return 0;
+            MemoryFails = MemoryAsked + 1 + next_random() % 10; MemoryShort = 100000000; p_lazy(F[0].slot); MemoryFails = 0;
+        }
+        if (!Lost) continue;
+        Lost = 0; asked++;
+        if (i % 2) { p_reread(F[0].slot); if (p_flush(F[0].slot) >= 0) return bad("PAGE OUBLIEE PUIS RECRITE, NON DITE", i); }
+        else { if (i % 4) p_lazy(F[0].slot); if ((st = p_flush(F[0].slot)) < 0) return bad("perte dite a tort", st); }
+        if ((st = p_flush(F[0].slot)) < 0) return bad("perte dite deux fois", st);
+    }
+    if (asked < 10) return bad("faim jamais rencontree", asked);
     if (again < 50 || hit < 10) return bad("faim jamais rencontree", again);
     Forgets = 0; p_close(F[0].slot); printf("  faim : %lu manques courts sans perte, %lu longs, tous dits\n", again, hit);
     return check_tree("faim longue") && k_resize(key, 0, t) >= 0 && k_sync() >= 0;

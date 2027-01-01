@@ -778,7 +778,11 @@ typedef struct _RFSD_FCB {
     ULONG                           AheadTime;      // When a program last wrote: the disk hears of it later
     LONGLONG                        DiskSize;       // Size of the file on the disk
     LONGLONG                        CacheEnd;       // What the cache may still have after AllocationSize, see RfsdPurgeCache
-    LONG                            PagesLost;      // Status of a refused page that Windows may have forgotten: for the next flush
+
+    // Pages that were refused to Windows, for the next flush (see RfsdRefusePages): under Vcb->AheadMutex
+    struct { LONGLONG Start, End; } Refused[4];
+    LONG                            PagesLost;      // Status of the last refusal, or 0 when all those pages were written since
+    BOOLEAN                         PagesForgotten; // Windows read one of them again: what it had is gone
 
 #if DBG
     // The Ansi Filename for debugging
@@ -2594,6 +2598,18 @@ RfsdTellLoss (IN PRFSD_VCB Vcb, IN PRFSD_FCB Fcb OPTIONAL);
 
 VOID
 RfsdFlushContents (IN PRFSD_FCB Fcb);
+
+VOID
+RfsdNotePages (IN PRFSD_FCB Fcb, IN LONGLONG Start, IN LONGLONG End, IN NTSTATUS Status);
+
+VOID
+RfsdNotePagesRead (IN PRFSD_FCB Fcb, IN LONGLONG Start, IN LONGLONG End);
+
+NTSTATUS
+RfsdTakeLoss (IN PRFSD_FCB Fcb);
+
+NTSTATUS
+RfsdFlushFileAnd (IN PRFSD_FCB Fcb, IN BOOLEAN Tell);
 
 __drv_mustHoldCriticalRegion
 NTSTATUS

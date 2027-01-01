@@ -46,10 +46,11 @@ foreach ($s in 'NTFS', 'ReiserFS') {
     $null = Diskpart "create vdisk file=$f maximum=500 type=expandable", 'attach vdisk', 'convert gpt', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'; Start-Sleep 2
     if ($s -eq 'ReiserFS') { $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Attend }
     Note "[partage] $s : $([Vol]::Systeme($r))"
-    Essaie "$s partage : ouvrir le partage" { $null = New-SmbShare -Name rfsdessai -Path $r -FullAccess 'Everyone' -ErrorAction Stop; if (-not (Test-Path '\\localhost\rfsdessai\')) { throw 'pas de dossier' } }
-    $l = '\\localhost\rfsdessai\'
+    $nom = "rfsd$s"       # Windows pourrait garder un moment ce qu'il sait d'un partage supprime : pas deux fois le meme nom
+    Essaie "$s partage : ouvrir le partage" { $null = New-SmbShare -Name $nom -Path $r -FullAccess 'Everyone' -ErrorAction Stop; if (-not (Test-Path "\\localhost\$nom\")) { throw 'pas de dossier' } }
+    $l = "\\localhost\$nom\"
     foreach ($q in 'Ecrit', 'Change', 'Ensemble') { $c = try { [Partage]::$q($l, $r) } catch { "$(if ($_.Exception.InnerException) { $_.Exception.InnerException } else { $_ })" }; Verifie "$s partage : $q" ($c -eq '') $c }
-    Note "         $([Partage]::Retient($r))"; $null = Remove-SmbShare rfsdessai -Force
+    Note "         $([Partage]::Retient($r))"; $null = Remove-SmbShare $nom -Force
     Dismount-DiskImage $f | Out-Null; Start-Sleep 1; $null = Mount-DiskImage $f; Start-Sleep 3
     if (-not (Test-Path $r)) { $null = Diskpart "select vdisk file=$f", 'select partition 1', 'assign letter=V'; Start-Sleep 2 }
     $c = [Partage]::Compare(); Verifie "$s partage, rebranche : tous les fichiers sont identiques" ($c -eq '') $c
