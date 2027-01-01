@@ -63,9 +63,9 @@ Marque "FIGE apres : $ligne"
 "image du noyau : $([Noyau]::Image("$t\noyau.dmp")), $((Get-Item "$t\noyau.dmp").Length) octets"
 $kd = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\kd.exe"
 if (Test-Path $kd) {
-    $k = Start-Process $kd -PassThru -NoNewWindow -RedirectStandardOutput "$t\kd.txt" -ArgumentList "-z $t\noyau.dmp -y srv*$t\sym*https://msdl.microsoft.com/download/symbols;$t\pilote -c `".reload /f rfsd.sys; !stacks 2 rfsd; !locks; q`""
+    $k = Start-Process $kd -PassThru -NoNewWindow -RedirectStandardOutput "$t\kd.txt" -ArgumentList "-z $t\noyau.dmp -y srv*$t\sym*https://msdl.microsoft.com/download/symbols;$t\pilote -c `".reload /f rfsd.sys; !stacks 2 rfsd; !locks; !process 0 17 powershell.exe; !process 0 17 diskpart.exe; !process 0 17 vds.exe; q`""
     if (-not $k.WaitForExit(100000)) { $k.Kill() }
-    Get-Content "$t\kd.txt" | Select-Object -First 700
+    Get-Content "$t\kd.txt" | Select-Object -First 2500
 } else { "pas de kd.exe : $kd" }
 [Console]::Out.Flush()
 exit 1
