@@ -50,6 +50,7 @@ RfsdAllocateIrpContext (IN PDEVICE_OBJECT   DeviceObject,
 {
     PIO_STACK_LOCATION   IoStackLocation;
     PRFSD_IRP_CONTEXT    IrpContext;
+    ULONG                Try = 0;
 
     PAGED_CODE();
 
@@ -58,6 +59,7 @@ RfsdAllocateIrpContext (IN PDEVICE_OBJECT   DeviceObject,
     
     IoStackLocation = IoGetCurrentIrpStackLocation(Irp);
     
+Again:
     ExAcquireResourceExclusiveLite(
             &RfsdGlobal->LAResource,
             TRUE );
@@ -79,6 +81,16 @@ RfsdAllocateIrpContext (IN PDEVICE_OBJECT   DeviceObject,
         //  not region allocated
         //
 
+        if (IrpContext == NULL) {
+            // Windows does not send these again: a page or a reference would be lost
+            if (((IoStackLocation->MajorFunction == IRP_MJ_WRITE && IsFlagOn(Irp->Flags, IRP_PAGING_IO)) ||
+                 IoStackLocation->MajorFunction == IRP_MJ_CLEANUP || IoStackLocation->MajorFunction == IRP_MJ_CLOSE) &&
+                KeGetCurrentIrql() < DISPATCH_LEVEL && RfsdTryPagesAgain(STATUS_INSUFFICIENT_RESOURCES, &Try)) {
+                goto Again;
+            }
+            return NULL;
+        }
+
         RtlZeroMemory(IrpContext, sizeof(RFSD_IRP_CONTEXT));
 
         SetFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_FROM_POOL);
@@ -91,10 +103,6 @@ RfsdAllocateIrpContext (IN PDEVICE_OBJECT   DeviceObject,
         //
 
         RtlZeroMemory(IrpContext, sizeof(RFSD_IRP_CONTEXT) );
-    }
-    
-    if (!IrpContext) {
-        return NULL;
     }
     
     IrpContext->Identifier.Type = RFSDICX;
@@ -561,6 +569,9 @@ RfsdFreeFcb (IN PRFSD_FCB Fcb)
     Vcb = Fcb->Vcb;
 
 #if RFSD_JOURNAL_WRITE
+    if (!NT_SUCCESS(Fcb->PagesLost) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+        RfsdTellLoss(Vcb, Fcb);             // No flush came to hear of it
+    }
     RfsdLeaveAhead(Fcb);
 #endif
 

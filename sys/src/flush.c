@@ -58,13 +58,18 @@ NTSTATUS
 RfsdFlushInList (IN PRFSD_VCB Vcb, IN PRFSD_FCB Fcb, IN BOOLEAN Tell, OUT PLIST_ENTRY *Next)
 {
     BOOLEAN     Used = Fcb->ReferenceCount != 0;
+    LONG        Lost;
     NTSTATUS    Status;
 
     PAGED_CODE();
 
     InterlockedIncrement((LONG *) &Fcb->ReferenceCount);
     ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+    Lost = Fcb->PagesLost;
     Status = RfsdFlushFile(Fcb);
+    if (!Tell && !NT_SUCCESS(Lost)) {
+        InterlockedExchange(&Fcb->PagesLost, Lost);     // Still to be told
+    }
 #if RFSD_JOURNAL_WRITE
     if (Tell && !NT_SUCCESS(Status) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
         RfsdTellLoss(Vcb, Fcb);         // Many callers have nobody to tell
@@ -180,8 +185,20 @@ RfsdFlushFile (IN PRFSD_FCB Fcb)
     ClearFlag(Fcb->Flags, FCB_FILE_MODIFIED);
 
 #if RFSD_JOURNAL_WRITE
+    {
+        NTSTATUS Lost = InterlockedExchange(&Fcb->PagesLost, STATUS_SUCCESS);
+
+        // The cache may have forgotten the page, and then it says that all is well
+        if (NT_SUCCESS(IoStatus.Status) && !NT_SUCCESS(Lost) && !IsFlagOn(Fcb->Flags, FCB_FILE_DELETED)) {
+            IoStatus.Status = Lost;
+        }
+    }
     if (NT_SUCCESS(IoStatus.Status) && IsFlagOn(Fcb->Flags, FCB_AHEAD)) {
-        return RfsdSettleFile(Fcb);
+        ULONG Try = 0;
+
+        do {
+            IoStatus.Status = RfsdSettleFile(Fcb);      // The last close may be next, and the size would be lost
+        } while (RfsdTryPagesAgain(IoStatus.Status, &Try));
     }
 #endif
 
