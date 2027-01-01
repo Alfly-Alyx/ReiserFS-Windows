@@ -38,6 +38,28 @@ public static class Reste {
   public static string Ferme() { string s = ""; try { vue.Dispose(); } catch (Exception e) { s = e.Message; } carte.Dispose(); foreach (var h in new[] { dossier, parti, effface, cache, direct, lie }) h.Dispose(); return s; }
   // Demontage sans verrou, alors que des fichiers sont ouverts
   public static int Demonte(string v) { int n; using (var h = CreateFileW(@"\\.\" + v, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) return DeviceIoControl(h, 0x90020, null, 0, null, 0, out n, IntPtr.Zero) ? 0 : Marshal.GetLastWin32Error(); }
+  // Cinq programmes ecrivent sans arret pendant le demontage.  Ce que le driver a accepte doit etre la ensuite
+  static System.Threading.Thread[] fils; static volatile bool arret; static long[] bons = new long[5]; static SafeFileHandle[] suivis = new SafeFileHandle[4]; public static string Refus;
+  static byte[] Marque(int f, long k) { var b = new byte[4096]; for (int i = 0; i < 4096; i += 8) BitConverter.GetBytes(k * 1000003 + f * 7 + i + 1).CopyTo(b, i); return b; }
+  // 0 ajoute ; 1 ajoute sans cache ; 2 reecrit une place deja prise ; 3 change la taille ; 4 cree des fichiers
+  static void Un(string r, int f) { int n; long k = 0; string e = ""; IntPtr p = VirtualAlloc(IntPtr.Zero, (IntPtr)4096, 0x3000, 4);
+    for (; !arret; k++) { bool b = true;
+      if (f == 4) { try { File.WriteAllBytes(r + "suivi4_" + k, Marque(4, k)); } catch (Exception x) { e = x.GetType().Name; break; } }
+      else if (f == 3) b = SetFileInformationByHandle(suivis[3], 6, BitConverter.GetBytes((k + 1) * 100), 8);
+      else if (f == 1) { Marshal.Copy(Marque(1, k), 0, p, 4096); b = Direct(suivis[1], p, 4096, out n, IntPtr.Zero) && n == 4096; }
+      else b = WriteFile(suivis[f], Marque(f, k), 4096, out n, IntPtr.Zero) && n == 4096;
+      if (!b) { e = Marshal.GetLastWin32Error().ToString(); break; } if (f == 2 && k == 1999) { k++; break; } }
+    bons[f] = k; lock (bons) Refus += " " + f + ":" + k + (e == "" ? "" : "(" + e + ")"); }
+  public static void Suit(string r) { arret = false; Refus = ""; File.WriteAllBytes(r + "suivi2", new byte[2000 * 4096]); foreach (var q in new[] { 0, 1, 3 }) File.WriteAllBytes(r + "suivi" + q, new byte[0]);
+    for (int f = 0; f < 4; f++) suivis[f] = Ouvre(r + "suivi" + f, 3, f == 1 ? 0x20000000u : 0);
+    fils = new System.Threading.Thread[5]; for (int f = 0; f < 5; f++) { int g = f; fils[f] = new System.Threading.Thread(() => Un(r, g)); fils[f].Start(); } }
+  public static string Arrete() { arret = true; foreach (var q in fils) if (!q.Join(60000)) return "fige"; foreach (var h in suivis) h.Dispose(); return ""; }
+  public static string Verifie(string r) { string s = ""; for (int f = 0; f < 3; f++) { var b = File.ReadAllBytes(r + "suivi" + f); long faux = 0, premier = -1;
+      for (long k = 0; k < bons[f]; k++) { var m = Marque(f, k); bool bon = (k + 1) * 4096 <= b.Length; for (int i = 0; bon && i < 4096; i++) bon = b[k * 4096 + i] == m[i]; if (!bon) { faux++; if (premier < 0) premier = k; } }
+      if (faux > 0) s += " suivi" + f + " : " + faux + " blocs acceptes et perdus sur " + bons[f] + ", premier " + premier + ";"; }
+    long t = new FileInfo(r + "suivi3").Length; if (t < bons[3] * 100) s += " taille " + t + " au lieu de " + bons[3] * 100 + ";"; int absents = 0;
+    for (long k = 0; k < bons[4]; k++) { try { var b = File.ReadAllBytes(r + "suivi4_" + k); var m = Marque(4, k); bool bon = b.Length == 4096; for (int i = 0; bon && i < 4096; i++) bon = b[i] == m[i]; if (!bon) absents++; } catch (IOException) { absents++; } }
+    return absents > 0 ? s + " " + absents + " fichiers crees et perdus sur " + bons[4] : s; }
   public static string Somme(int disque, long debut, long taille) { using (var h = CreateFileW(@"\\.\PhysicalDrive" + disque, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) using (var f = new FileStream(h, FileAccess.Read, 4096)) using (var s = SHA256.Create()) {
     var b = new byte[1 << 20]; f.Position = debut; for (long i = 0; i < taille; i += b.Length) { int n = f.Read(b, 0, b.Length); s.TransformBlock(b, 0, n, null, 0); } s.TransformFinalBlock(b, 0, 0); return Convert.ToBase64String(s.Hash).Substring(0, 12); } }
 }
@@ -71,6 +93,11 @@ $o = [Reste]::Ecrit($r, $false); Note "           $o"; Verifie 'ce qui etait ouv
 $o = [Reste]::Ferme(); Start-Sleep 4; $c = Empreinte; Verifie 'apres ces ecritures et la fermeture : aucun octet du disque n''a change' ($b -eq $c) "$b $c"
 Attend; Controle 'demonte de force, remonte' ([Proto]::Volume($x))
 Verifie 'demonte de force : rien n''a ete supprime' ((Test-Path "${r}parti") -and (Test-Path "${r}efface") -and (Test-Path "${r}attend"))
+
+Note '[reste ouvert] demontage force pendant des ecritures'
+foreach ($ms in 50, 150, 400, 900, 1500, 2500) { foreach ($sens in 1, 2) {
+    Neuf 300; [Reste]::Suit($r); Start-Sleep -Milliseconds $ms; $k = [Reste]::Demonte($x); $o = [Reste]::Arrete(); $q = "demonte pendant des ecritures, $ms ms, tour $sens"; Note "           $q :$([Reste]::Refus)"; Verifie "$q : demonte, rien ne fige" ($k -eq 0 -and $o -eq '') "$k $o"
+    Attend; if ($sens -eq 2) { Rouvre }; $o = try { [Reste]::Verifie($r) } catch { "$_" }; Verifie "$q : tout ce qui a ete accepte est la" ($o -eq '') $o; $c = Fsck; Verifie "$q : reiserfsck" ($c -eq '') $c } }
 
 Note '[reste ouvert] volume invalide, comme quand Windows perd le disque'
 # Cette demande est reservee a SYSTEM : une tache planifiee l'envoie au driver, avec le volume pour argument
