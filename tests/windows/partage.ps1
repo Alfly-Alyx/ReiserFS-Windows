@@ -42,12 +42,37 @@ public static class Partage {
   public static string Compare() { string s = ""; foreach (var p in vu) try { using (var h = System.Security.Cryptography.SHA256.Create()) if (Convert.ToBase64String(h.ComputeHash(File.ReadAllBytes(p.Key))) != p.Value) s += p.Key + " faux; "; } catch (Exception x) { s += p.Key + " " + x.Message + "; "; } return s; }
 }
 '@
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+// Ouvrir depuis un objet deja ouvert : le meme avec un nom vide, ou un nom cherche dans ce qui n'est pas un dossier
+public static class Relatif {
+  [StructLayout(LayoutKind.Sequential)] struct Nom { public ushort L, M; public IntPtr B; }
+  [StructLayout(LayoutKind.Sequential)] struct Attributs { public int Taille; public IntPtr Racine, Nom; public uint A; public IntPtr D, Q; }
+  [DllImport("ntdll")] static extern uint NtCreateFile(out IntPtr h, uint acces, ref Attributs a, IntPtr[] io, IntPtr t, uint fa, uint partage, uint disposition, uint options, IntPtr ea, uint n);
+  [DllImport("kernel32")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string n, uint a, uint s, IntPtr p, uint d, uint f, IntPtr t);
+  [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern bool CreateHardLinkW(string n, string o, IntPtr s);
+  static uint Ouvre(string de, string nom, uint acces, uint disposition, uint options) { using (var h = CreateFileW(de, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) { if (h.IsInvalid) throw new Exception(de + " : erreur " + Marshal.GetLastWin32Error());
+      IntPtr t = Marshal.StringToHGlobalUni(nom), u = Marshal.AllocHGlobal(16), r; Marshal.StructureToPtr(new Nom { L = (ushort)(nom.Length * 2), M = (ushort)(nom.Length * 2), B = t }, u, false);
+      var a = new Attributs { Taille = Marshal.SizeOf(typeof(Attributs)), Racine = h.DangerousGetHandle(), Nom = u, A = 0x40 }; var io = new IntPtr[2];
+      uint s = NtCreateFile(out r, acces | 0x100000, ref a, io, IntPtr.Zero, 0x80, 7, disposition, options | 0x20, IntPtr.Zero, 0); if (s == 0) CloseHandle(r); Marshal.FreeHGlobal(u); Marshal.FreeHGlobal(t); return s; } }
+  public static string Dit = "";
+  public static string Essaie(string r) { string s = ""; Dit = ""; string volume = @"\\.\" + r.Substring(0, 2), d = r + "rel", f = d + @"\f", un = d + @"\un", deux = d + @"\deux"; Directory.CreateDirectory(d); File.WriteAllText(f, "x"); File.WriteAllText(un, "xy"); if (!CreateHardLinkW(deux, un, IntPtr.Zero)) return "lien : " + Marshal.GetLastWin32Error();
+    foreach (var de in new[] { r, d, f, volume }) { uint k = Ouvre(de, "", 0x80, 1, 0); Dit += de + " '' " + k.ToString("x") + " ; "; if (k != 0) s += de + ", nom vide : " + k.ToString("x") + " ; "; }
+    if (Ouvre(d, "f", 0x80, 1, 0) != 0) s += "nom dans le dossier ; ";
+    foreach (var de in new[] { volume, f }) foreach (var n in new[] { "f", "rel", @"rel\f", @"\", @"\rel" }) foreach (uint q in new uint[] { 1, 3 }) { uint k = Ouvre(de, n, 0x80, q, 0); Dit += de + " '" + n + "' " + k.ToString("x") + " ; "; if (k < 0x80000000) s += de + ", '" + n + "' : " + k.ToString("x") + " ; "; }
+    foreach (var n in new[] { @"\", @"\rel" }) { uint k = Ouvre(d, n, 0x80, 1, 0); Dit += "dossier '" + n + "' " + k.ToString("x") + " ; "; if (k < 0x80000000) s += "dossier, '" + n + "' : " + k.ToString("x") + " ; "; }
+    { uint k = Ouvre(deux, "", 0x10000, 1, 0x1000); if (k != 0) s += "supprimer par un nom vide : " + k.ToString("x") + " ; "; if (File.Exists(deux)) s += "le nom ouvert existe encore ; "; if (!File.Exists(un) || File.ReadAllText(un) != "xy") s += "l'autre nom est perdu ; "; }
+    return s; }
+}
+'@
 $f = "$t\partage.vhdx"; Start-Service LanmanServer, LanmanWorkstation
 foreach ($s in 'NTFS', 'ReiserFS') {
     if (Test-Path $f) { Dismount-DiskImage $f | Out-Null; Remove-Item $f }
     $null = Diskpart "create vdisk file=$f maximum=500 type=expandable", 'attach vdisk', 'convert gpt', 'create partition primary', 'format fs=ntfs quick', 'assign letter=V'; Start-Sleep 2
     if ($s -eq 'ReiserFS') { $null = Lance "$outils\mkreiserfs.exe" @('-f', '-f', '-q', $x); Attend }
     Note "[partage] $s : $([Vol]::Systeme($r))"
+    $c = try { [Relatif]::Essaie($r) } catch { "$($_.Exception.InnerException)" }; Verifie "$s : ouvrir depuis un objet deja ouvert" ($c -eq '') $c; Note "         $([Relatif]::Dit)"
     $nom = "rfsd$s"
     Essaie "$s partage : ouvrir le partage" { $null = New-SmbShare -Name $nom -Path $r -FullAccess 'Everyone' -ErrorAction Stop; if (-not (Test-Path "\\localhost\$nom\")) { throw 'pas de dossier' } }
     $l = "\\localhost\$nom\"
