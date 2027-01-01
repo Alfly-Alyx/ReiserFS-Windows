@@ -68,7 +68,7 @@ function Series($quoi, $fois, $code, $chauffe = 5) {
     $debut = Get-Date; & $refait $chauffe; $a = Memoire; & $refait $fois; $b = Memoire; & $refait $fois; $c = Memoire; $duree = [int]((Get-Date) - $debut).TotalSeconds
     $l = foreach ($e in $c.T.Keys) { $u = (Combien $b $e) - (Combien $a $e); $v = (Combien $c $e) - (Combien $b $e); if ($u -ge $fois / 2 -and $v -ge $fois / 2) { '{0} +{1:n1} par tour, {2} octets' -f $e.Trim(), ($v / $fois), ((Combien $c $e 1) - (Combien $b $e 1)) } }
     $k = foreach ($e in $notre) { '{0} {1} > {2} > {3} blocs, {4} > {5} > {6} octets' -f $e, (Combien $a $e), (Combien $b $e), (Combien $c $e), (Combien $a $e 1), (Combien $b $e 1), (Combien $c $e 1) }
-    Note "  $quoi : 2 x $fois tours en $duree s ; $($k -join ' ; ') ; identifiants du noyau $($a.P) > $($b.P) > $($c.P)"
+    Note "  $quoi : 2 x $fois tours en $duree s ; $($k -join ' ; ') ; identifiants du noyau $($a.P) > $($b.P) > $($c.P) ; IoFc $(Combien $a 'IoFc') > $(Combien $b 'IoFc') > $(Combien $c 'IoFc') blocs"
     if ($l) { Note "         grossissent : $($l -join ' | ')" }
     $script:fuite = @($notre | Where-Object { (Combien $c $_) - (Combien $b $_) -ge [Math]::Max(2, $fois / 4) -and (Combien $b $_) -ge (Combien $a $_) }) -join ' '
     $script:garde = ($c.P - $b.P -ge $fois / 2) -and ($b.P - $a.P -ge $fois / 2); $script:grossit = @($l)
