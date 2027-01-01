@@ -47,7 +47,12 @@
 
 /* DEFINITIONS **************************************************************/
 
+static BOOLEAN RfsdWaitForMemory(IN OUT PULONG Try);
+static NTSTATUS RfsdWriteForJournal(IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buffer);
+
 #ifdef ALLOC_PRAGMA
+#pragma alloc_text(PAGE, RfsdWaitForMemory)
+#pragma alloc_text(PAGE, RfsdWriteForJournal)
 #pragma alloc_text(PAGE, RfsdWriteBlocks)
 #pragma alloc_text(PAGE, RfsdWriteBlock)
 #pragma alloc_text(PAGE, RfsdBeginTransaction)
@@ -202,15 +207,37 @@ RfsdIsSameDisk (IN PRFSD_VCB Vcb)
     return Same;
 }
 
+/*
+ * Each exchange with the disk needs a little memory.  In the middle of a commit, a short wait is better
+ * than to give up: one second at most, as other programs can wait for this volume.
+ */
+#define MEMORY_TRIES    20
+
+static BOOLEAN
+RfsdWaitForMemory (IN OUT PULONG Try)
+{
+    LARGE_INTEGER Delay;
+
+    PAGED_CODE();
+
+    if (++*Try > MEMORY_TRIES) {
+        return FALSE;
+    }
+    Delay.QuadPart = -50 * 1000 * 10;
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    return TRUE;
+}
+
 /* Returns once everything written so far is on the disk, and not only in its cache. */
 NTSTATUS
 RfsdWaitForDisk (IN PRFSD_VCB Vcb)
 {
-    NTSTATUS Status;
+    ULONG       Try = 0;
+    NTSTATUS    Status;
 
     PAGED_CODE();
 
-    Status = RfsdFlushDisk(Vcb);
+    while ((Status = RfsdFlushDisk(Vcb)) == STATUS_INSUFFICIENT_RESOURCES && RfsdWaitForMemory(&Try));
     if (NT_SUCCESS(Status)) {
         Vcb->DataWritten = FALSE;
         Vcb->CommitSent = FALSE;
@@ -238,6 +265,18 @@ RfsdWriteAnywhere (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Bu
     }
     Vcb->DataWritten = TRUE;
     return RfsdWriteDisk(Vcb, (ULONGLONG) Block * Vcb->BlockSize, Count * Vcb->BlockSize, Buffer);
+}
+
+static NTSTATUS
+RfsdWriteForJournal (IN PRFSD_VCB Vcb, IN ULONG Block, IN ULONG Count, IN PVOID Buffer)
+{
+    ULONG       Try = 0;
+    NTSTATUS    Status;
+
+    PAGED_CODE();
+
+    while ((Status = RfsdWriteAnywhere(Vcb, Block, Count, Buffer)) == STATUS_INSUFFICIENT_RESOURCES && RfsdWaitForMemory(&Try));
+    return Status;
 }
 
 static PUCHAR
@@ -381,7 +420,7 @@ RfsdWriteJournalHeader (IN PRFSD_VCB Vcb, IN ULONG LastTransaction, IN ULONG Off
 
     Status = RfsdWaitForDisk(Vcb);
     if (NT_SUCCESS(Status)) {
-        Status = RfsdWriteAnywhere(Vcb, Block, 1, Buffer);
+        Status = RfsdWriteForJournal(Vcb, Block, 1, Buffer);
     }
     return Status;
 }
@@ -1176,8 +1215,9 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb)
     ULONG                   Count = Vcb->LoggedCount;
     ULONG                   PartBlocks = max(RFSD_COMMIT_PART / Vcb->BlockSize, 1);
     PUCHAR                  Part;
+    BOOLEAN                 Sent = FALSE;
     NTSTATUS                Status;
-    ULONG                   i, Blocks;
+    ULONG                   i, j, Blocks;
 
     PAGED_CODE();
 
@@ -1208,25 +1248,35 @@ RfsdPutInPlace (IN PRFSD_VCB Vcb)
         for (Blocks = 0; Blocks < PartBlocks && i + Blocks < Count && Entry[i + Blocks].Block == Entry[i].Block + Blocks; Blocks++) {
             RtlCopyMemory(Part + Blocks * Vcb->BlockSize, Entry[i + Blocks].Buffer, Vcb->BlockSize);
         }
-        Status = RfsdWriteAnywhere(Vcb, Entry[i].Block, Blocks, Part);
+        Status = RfsdWriteForJournal(Vcb, Entry[i].Block, Blocks, Part);
+
+        // What follows can be put off for lack of memory: the disk is compared with this one meanwhile
+        j = SUPER_BLOCK_OFFSET / Vcb->BlockSize - Entry[i].Block;
+        if (NT_SUCCESS(Status) && j < Blocks && Vcb->DiskKnown) {
+            RtlCopyMemory(Vcb->DiskSuper, Part + j * Vcb->BlockSize + SUPER_BLOCK_OFFSET % Vcb->BlockSize, SUPER_BLOCK_SIZE);
+        }
     }
     if (NT_SUCCESS(Status)) {
         Status = RfsdWriteJournalHeader(Vcb, Vcb->JournalTransaction - 1, Vcb->JournalOffset, Part);
     }
     if (NT_SUCCESS(Status)) {
+        Sent = TRUE;
         Status = RfsdWaitForDisk(Vcb);
     }
 
-    if (NT_SUCCESS(Status)) {
+    if (NT_SUCCESS(Status) || Sent) {
         // The changes made since then are not in this super block
         Super = RfsdFindLogged(Vcb, SUPER_BLOCK_OFFSET / Vcb->BlockSize);
         RfsdRememberDisk(Vcb, (PRFSD_JOURNAL_HEADER) Part, Super ? Super->Buffer + SUPER_BLOCK_OFFSET % Vcb->BlockSize : NULL);
-
+    }
+    if (NT_SUCCESS(Status)) {
         while (Vcb->LoggedCount > 0) {
             ExFreePool(Entry[--Vcb->LoggedCount].Buffer);
         }
         Vcb->LoggedLength = 0;
         Vcb->JournalReady = TRUE;
+    } else if (Status == STATUS_INSUFFICIENT_RESOURCES) {
+        Vcb->JournalReady = TRUE;       // All of it is still in memory: done again later
     } else {
         Vcb->GroupFailed = TRUE;
     }
@@ -1254,6 +1304,7 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb, IN BOOLEAN Wait)
     PRFSD_JOURNAL_COMMIT    Commit;
     PUCHAR                  Part;
     NTSTATUS                Status;
+    BOOLEAN                 Late = FALSE;       // Complete, but the disk could not be waited for
     ULONG                   i, j, Position, Blocks;
 
     PAGED_CODE();
@@ -1311,7 +1362,7 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb, IN BOOLEAN Wait)
         for (j = 0; j < Blocks; j++) {
             RtlCopyMemory(Part + j * Vcb->BlockSize, i + j == 0 ? (PVOID) Desc : Entry[i + j - 1].Buffer, Vcb->BlockSize);
         }
-        Status = RfsdWriteAnywhere(Vcb, First + Position, Blocks, Part);
+        Status = RfsdWriteForJournal(Vcb, First + Position, Blocks, Part);
     }
     if (NT_SUCCESS(Status)) {
         Status = RfsdWaitForDisk(Vcb);
@@ -1325,16 +1376,18 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb, IN BOOLEAN Wait)
     RtlZeroMemory(Commit, Vcb->BlockSize);
     Commit->TransactionId = Vcb->JournalTransaction;
     Commit->Length = Count;
-    Status = RfsdWriteAnywhere(Vcb, First + (Start + 1 + Count) % Size, 1, Commit);
+    Status = RfsdWriteForJournal(Vcb, First + (Start + 1 + Count) % Size, 1, Commit);
     if (NT_SUCCESS(Status)) {
         if (Wait || (Vcb->TrimFreed && Vcb->GroupReleased > 0)) {
             Status = RfsdWaitForDisk(Vcb);
-        } else {
+            Late = Status == STATUS_INSUFFICIENT_RESOURCES;
+        }
+        if (Late || !(Wait || (Vcb->TrimFreed && Vcb->GroupReleased > 0))) {
             Vcb->CommitSent = TRUE;
             Vcb->FreedSent = Vcb->GroupReleased > 0;
         }
     }
-    if (!NT_SUCCESS(Status)) {
+    if (!NT_SUCCESS(Status) && !Late) {
         goto errorout;
     }
 
@@ -1344,7 +1397,7 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb, IN BOOLEAN Wait)
     Vcb->LastCommitLength = Count;
     Vcb->JournalTransaction++;
     Vcb->JournalReady = TRUE;
-    if (Vcb->TrimFreed && Vcb->GroupReleased > 0) {
+    if (Vcb->TrimFreed && Vcb->GroupReleased > 0 && !Late) {
         RfsdTrimGroup(Vcb);
     }
     for (i = 0; i < Count; i++) {
@@ -1368,7 +1421,9 @@ RfsdCommitGroup (IN PRFSD_VCB Vcb, IN BOOLEAN Wait)
 
 errorout:
 
-    if (!NT_SUCCESS(Status)) {
+    if (Status == STATUS_INSUFFICIENT_RESOURCES) {
+        Vcb->JournalReady = TRUE;       // Nothing says yet that this group is complete: written again later
+    } else if (!NT_SUCCESS(Status)) {
         Vcb->GroupFailed = TRUE;
     }
     ExFreePool(Part);
