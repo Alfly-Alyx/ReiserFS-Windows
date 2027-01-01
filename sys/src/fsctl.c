@@ -462,7 +462,7 @@ RfsdInvalidateVolumes ( IN PRFSD_IRP_CONTEXT IrpContext )
                 if (ListEntry->Blink == &Vcb->Next)
                 {
                     RfsdPrint((DBG_INFO, "RfsdInvalidateVolumes: RfsdCheckDismount...\n"));
-                    RfsdCheckDismount(IrpContext, Vcb, FALSE);
+                    RfsdCheckDismount(IrpContext, Vcb, TRUE);     // Files still open keep the old Vcb, not the disk
                 }
             }
         }
